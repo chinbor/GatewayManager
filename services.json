@@ -1,0 +1,116 @@
+[
+  {
+    "id": "aistudio2api",
+    "name": "AIStudio2API",
+    "desc": "Google AI Studio 网关",
+    "port": 2048,
+    "folder": "AIStudio2API",
+    "admin_url": "http://127.0.0.1:2048/",
+    "start_target": "AIStudio2API\\启动网关.ps1",
+    "stop_target": "AIStudio2API\\停止网关.ps1",
+    "shortcut_name": "AIStudio2API.lnk",
+    "log_files": [
+      "AIStudio2API\\service.stderr.log",
+      "AIStudio2API\\service.stdout.log"
+    ],
+    "version_source": {
+      "type": "git",
+      "repo": "Mag1cFall/AIStudio2API",
+      "branch": "main",
+      "dir_rel": "AIStudio2API",
+      "build_kind": "go_aistudio",
+      "exe_rel": "AIStudio2API\\aistudio2api.exe"
+    },
+    "default_test_model": "gemini-3.5-flash-lite"
+  },
+  {
+    "id": "gemini2api",
+    "name": "Gemini2API",
+    "desc": "Gemini Web 网页网关",
+    "port": 8007,
+    "folder": "Gemini2API",
+    "admin_url": "http://127.0.0.1:8007/",
+    "start_target": "Gemini2API\\启动网关.ps1",
+    "stop_target": "Gemini2API\\停止网关.ps1",
+    "shortcut_name": "Gemini2API.lnk",
+    "log_files": [
+      "Gemini2API\\service.stderr.log",
+      "Gemini2API\\service.stdout.log"
+    ],
+    "version_source": {
+      "type": "git",
+      "repo": "Mag1cFall/Gemini-Web2API",
+      "branch": "fix/video-semaphore-panic",
+      "upstream_branch": "main",
+      "dir_rel": "Gemini2API",
+      "build_kind": "go_gemini",
+      "exe_rel": "Gemini2API\\gemini-web2api.exe"
+    },
+    "default_test_model": "gemini-3.5-flash-lite"
+  },
+  {
+    "id": "flowmusic2api",
+    "name": "FlowMusic2API",
+    "desc": "Flow Music (Lyria) 音乐网关",
+    "port": 8008,
+    "folder": "FlowMusic2API",
+    "admin_url": "http://127.0.0.1:8008/manage",
+    "start_target": "FlowMusic2API\\启动网关.ps1",
+    "stop_target": "FlowMusic2API\\停止网关.ps1",
+    "shortcut_name": "FlowMusic2API.lnk",
+    "log_files": [
+      "FlowMusic2API\\service.stderr.log",
+      "FlowMusic2API\\service.stdout.log"
+    ],
+    "version_source": {
+      "type": "git",
+      "repo": "genz27/FlowMusic2API",
+      "branch": "main",
+      "dir_rel": "FlowMusic2API"
+    },
+    "default_test_model": "lyria"
+  },
+  {
+    "id": "flow2api",
+    "name": "Flow2API",
+    "desc": "Google Flow 生图/视频网关",
+    "port": 8009,
+    "folder": "Flow2API",
+    "admin_url": "http://127.0.0.1:8009/manage",
+    "start_target": "Flow2API\\启动网关.ps1",
+    "stop_target": "Flow2API\\停止网关.ps1",
+    "shortcut_name": "Flow2API.lnk",
+    "log_files": [
+      "Flow2API\\service.stderr.log",
+      "Flow2API\\service.stdout.log",
+      "Flow2API\\logs.txt"
+    ],
+    "version_source": {
+      "type": "git",
+      "repo": "TheSmallHanCat/flow2api",
+      "branch": "main",
+      "dir_rel": "Flow2API"
+    },
+    "default_test_model": "gemini-3.1-flash-image-landscape"
+  },
+  {
+    "id": "muse2api",
+    "name": "Muse2API",
+    "desc": "Muse AI 生图/视频/对话网关",
+    "port": 18610,
+    "folder": "muse2api",
+    "admin_url": "http://127.0.0.1:18610/",
+    "start_target": "muse2api\\启动网关.ps1",
+    "stop_target": "muse2api\\停止网关.ps1",
+    "shortcut_name": "Muse2API.lnk",
+    "log_glob": "muse2api\\data\\logs\\*.log",
+    "version_source": {
+      "type": "git",
+      "repo": "czg86389-hub/muse2api",
+      "branch": "main",
+      "dir_rel": "muse2api",
+      "version_json_rel": "muse2api\\version.json"
+    },
+    "default_test_model": "muse-image"
+  }
+]

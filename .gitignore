@@ -1,0 +1,14 @@
+# Python 缓存与虚拟环境
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+.ruff_cache/
+.pytest_cache/
+
+# 本地运行态与测试产物
+.app-profile/
+model-health.json
+test-results/
+settings.json
+*.log

@@ -1,0 +1,356 @@
+from __future__ import annotations
+
+import base64
+import contextlib
+import http.client
+import io
+import json
+import re
+import time
+import urllib.parse
+import wave
+from collections.abc import Callable
+from typing import Any
+
+from core import model_health
+from core.model_catalog import classify_model_meta
+
+
+def _http_json(
+    port: int,
+    method: str,
+    path: str,
+    headers: dict[str, str],
+    body: dict[str, Any] | None = None,
+    timeout: int = 120,
+) -> dict[str, Any]:
+    conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=timeout)
+    try:
+        payload = json.dumps(body).encode("utf-8") if body is not None else None
+        conn.request(method, path, body=payload, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", "replace")
+        if resp.status >= 400:
+            raise _LocalHttpError(resp.status, resp.reason or "", raw[:400])
+        return json.loads(raw)
+    finally:
+        conn.close()
+
+
+class _LocalHttpError(Exception):
+    def __init__(self, status: int, reason: str, detail: str) -> None:
+        super().__init__(detail or reason)
+        self.status = status
+        self.reason = reason
+        self.detail = detail
+
+
+def _extract_media_from_text(full_text: str) -> tuple[list[str], list[str], list[str], str]:
+    out_imgs: list[str] = []
+    out_vids: list[str] = []
+    out_auds: list[str] = []
+    out_imgs += re.findall(r"!\[[^\]]*\]\((https?://[^)\s]+|data:image/[^)\s]+)\)", full_text)
+    out_imgs += re.findall(r"<img[^>]+src=['\"]([^'\"]+)['\"]", full_text, re.I)
+    out_imgs += re.findall(r"(data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+)", full_text)
+    out_vids += re.findall(r"<video[^>]+src=['\"]([^'\"]+)['\"]", full_text, re.I)
+    out_vids += re.findall(r"(https?://[^\s)\"']+\.(?:mp4|webm|mov)(?:\?[^\s)\"']*)?)", full_text, re.I)
+    out_vids += re.findall(r"(data:video/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+)", full_text)
+    raw_aud_uris: list[str] = []
+    raw_aud_uris += re.findall(r"<audio[^>]+src=['\"]([^'\"]+)['\"]", full_text, re.I)
+    raw_aud_uris += re.findall(r"(https?://[^\s)\"']+\.(?:mp3|wav|ogg|m4a|flac)(?:\?[^\s)\"']*)?)", full_text, re.I)
+    raw_aud_uris += re.findall(r"(data:audio/[^)\"'\s]+;base64,[A-Za-z0-9+/=]+)", full_text)
+    raw_aud_uris += re.findall(r"(data:audio/[^)\"']+?;base64,[A-Za-z0-9+/=]+)", full_text)
+    for aud_uri in dict.fromkeys(raw_aud_uris):
+        if "audio/l16" in aud_uri.lower() or "audio/pcm" in aud_uri.lower():
+            try:
+                header_part, b64_part = aud_uri.split(";base64,", 1)
+                rate_m = re.search(r"rate=(\d+)", header_part)
+                ch_m = re.search(r"channels=(\d+)", header_part)
+                sr = int(rate_m.group(1)) if rate_m else 24000
+                ch = int(ch_m.group(1)) if ch_m else 1
+                pcm_bytes = base64.b64decode(b64_part)
+                buf = io.BytesIO()
+                with wave.open(buf, "wb") as wf:
+                    wf.setnchannels(ch)
+                    wf.setsampwidth(2)
+                    wf.setframerate(sr)
+                    wf.writeframes(pcm_bytes)
+                out_auds.append("data:audio/wav;base64," + base64.b64encode(buf.getvalue()).decode("ascii"))
+            except Exception:
+                out_auds.append(aud_uri)
+        else:
+            out_auds.append(aud_uri)
+
+    display_text = re.sub(
+        r"data:(image|video|audio)/[^;\"')]+(?:;[^;\"')]+)*;base64,[A-Za-z0-9+/=]{120,}",
+        lambda m: f"[已渲染内联 {m.group(1)} 媒体，base64 长度 {len(m.group(0))} 字符]",
+        full_text,
+    )
+    return (
+        list(dict.fromkeys(out_imgs)),
+        list(dict.fromkeys(out_auds)),
+        list(dict.fromkeys(out_vids)),
+        display_text,
+    )
+
+
+def _run_model_test(
+    payload: dict[str, Any],
+    services: list[dict[str, Any]],
+    get_api_key: Callable[[str], str],
+) -> dict[str, Any]:
+    service_id = payload.get("service_id") or payload.get("id") or ""
+    model = (payload.get("model") or "").strip()
+    prompt = (payload.get("prompt") or "").strip()
+    images: list[str] = payload.get("images") or []
+    aspect_ratio = (payload.get("aspect_ratio") or "").strip()
+    duration_str = (payload.get("duration") or "").strip()
+    temperature_val = payload.get("temperature")
+    video_media_id = (payload.get("video_media_id") or "").strip()
+    protocol = (payload.get("protocol") or "auto").strip()
+
+    svc = next((s for s in services if s["id"] == service_id), None)
+    if not svc:
+        return {"ok": False, "error": "未知网关"}
+    if not model:
+        return {"ok": False, "error": "请选择模型"}
+    if not prompt:
+        return {"ok": False, "error": "请输入测试提示词"}
+
+    meta = classify_model_meta(service_id, model)
+    if meta.get("min_images", 0) > len(images):
+        return {
+            "ok": False,
+            "error": f"当前模型 ({model}) 为 {meta['badge']}，至少需要上传 {meta['min_images']} 张参考图！",
+        }
+    if meta.get("requires_video_id") and not video_media_id:
+        return {
+            "ok": False,
+            "error": f"当前模型 ({model}) 为视频延长模型，请填写源视频的 mediaGenerationId！",
+        }
+
+    port = int(svc["port"])
+    key = get_api_key(service_id)
+    t0 = time.time()
+
+    if protocol == "auto":
+        protocol = (meta.get("protocols") or ["chat_completions"])[0]
+
+    try:
+        if protocol == "gemini_native":
+            path = f"/v1beta/models/{urllib.parse.quote(model)}:generateContent"
+            headers = {"Content-Type": "application/json"}
+            if key:
+                headers["x-goog-api-key"] = key
+                headers["Authorization"] = f"Bearer {key}"
+            parts_req: list[dict[str, Any]] = [{"text": prompt}]
+            for data_url in images:
+                if data_url.startswith("data:") and ";base64," in data_url:
+                    head, b64 = data_url.split(";base64,", 1)
+                    mime = head[5:] or "image/jpeg"
+                    parts_req.append({"inlineData": {"mimeType": mime, "data": b64}})
+            body: dict[str, Any] = {"contents": [{"parts": parts_req}]}
+            if aspect_ratio:
+                body["generationConfig"] = {"imageConfig": {"aspectRatio": aspect_ratio}}
+            data = _http_json(port, "POST", path, headers, body, timeout=240)
+            out_imgs, out_txts = [], []
+            for cand in data.get("candidates") or []:
+                for part in (cand.get("content") or {}).get("parts") or []:
+                    if "inlineData" in part:
+                        mime = part["inlineData"].get("mimeType", "image/jpeg")
+                        b64 = part["inlineData"].get("data", "")
+                        if b64:
+                            out_imgs.append(f"data:{mime};base64,{b64}")
+                    elif "text" in part:
+                        out_txts.append(part["text"])
+            return {
+                "ok": True,
+                "elapsed_sec": round(time.time() - t0, 2),
+                "text": "\n".join(out_txts) or f"Gemini 原生接口成功返回 {len(out_imgs)} 张图片",
+                "images": out_imgs,
+                "audios": [],
+                "videos": [],
+            }
+
+        if protocol == "openai_images":
+            headers = {"Content-Type": "application/json"}
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+            body = {"model": model, "prompt": prompt, "n": 1}
+            if aspect_ratio:
+                body["aspect_ratio"] = aspect_ratio
+            if images:
+                body["images"] = images
+            data = _http_json(port, "POST", "/v1/images/generations", headers, body, timeout=300)
+            out_imgs = [
+                it.get("url") or f"data:image/png;base64,{it['b64_json']}"
+                for it in (data.get("data") or [])
+                if it.get("url") or it.get("b64_json")
+            ]
+            return {
+                "ok": True,
+                "elapsed_sec": round(time.time() - t0, 2),
+                "text": f"生图完成（模式: {'图生图' if images else '文生图'}{', 比例: ' + aspect_ratio if aspect_ratio else ''}）",
+                "images": out_imgs,
+                "audios": [],
+                "videos": [],
+            }
+
+        if protocol == "openai_videos":
+            headers = {"Content-Type": "application/json"}
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+            body = {"model": model, "prompt": prompt}
+            if aspect_ratio:
+                body["aspect_ratio"] = aspect_ratio
+            if duration_str and duration_str.isdigit():
+                body["duration"] = int(duration_str)
+            if images:
+                body["images"] = images
+            data = _http_json(port, "POST", "/v1/videos", headers, body, timeout=600)
+
+            video_url = data.get("video_url") or data.get("url")
+            if not video_url and isinstance(data.get("data"), list) and data["data"]:
+                video_url = data["data"][0].get("url")
+            task_id = data.get("id") or data.get("task_id")
+
+            poll_headers = {"Authorization": f"Bearer {key}"} if key else {}
+            while not video_url and task_id and (time.time() - t0) < 480:
+                time.sleep(3)
+                pdata = _http_json(
+                    port,
+                    "GET",
+                    f"/v1/videos/{urllib.parse.quote(str(task_id))}",
+                    poll_headers,
+                    timeout=15,
+                )
+                st = (pdata.get("status") or "").lower()
+                if st in ("failed", "error", "cancelled"):
+                    return {"ok": False, "elapsed_sec": round(time.time() - t0, 2), "error": f"视频任务失败: {pdata}"}
+                video_url = pdata.get("video_url") or pdata.get("url")
+                if not video_url and isinstance(pdata.get("data"), list) and pdata["data"]:
+                    video_url = pdata["data"][0].get("url")
+
+            return {
+                "ok": True,
+                "elapsed_sec": round(time.time() - t0, 2),
+                "text": f"视频生成完成: {video_url or ''}",
+                "images": [],
+                "audios": [],
+                "videos": [video_url] if video_url else [],
+            }
+
+        headers = {"Content-Type": "application/json"}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+
+        final_prompt = prompt
+        if aspect_ratio and service_id in ("aistudio2api", "gemini2api"):
+            final_prompt = f"{prompt} (aspect ratio {aspect_ratio})"
+
+        content_items: list[dict[str, Any]] = [{"type": "text", "text": final_prompt}]
+        for data_url in images:
+            content_items.append({"type": "image_url", "image_url": {"url": data_url}})
+        if video_media_id and service_id == "flow2api" and "extend" in model.lower():
+            content_items.append({"type": "image_url", "image_url": {"url": f"extend://{video_media_id}"}})
+
+        msg_content: Any = final_prompt if len(content_items) == 1 else content_items
+        use_stream = service_id in ("flow2api", "flowmusic2api")
+        body = {
+            "model": model,
+            "messages": [{"role": "user", "content": msg_content}],
+            "stream": use_stream,
+        }
+        if temperature_val is not None and str(temperature_val) != "":
+            with contextlib.suppress(ValueError):
+                body["temperature"] = float(temperature_val)
+
+        parts_text: list[str] = []
+        reasoning_text: list[str] = []
+        if use_stream:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=360)
+            try:
+                conn.request("POST", "/v1/chat/completions", body=json.dumps(body).encode("utf-8"), headers=headers)
+                resp = conn.getresponse()
+                if resp.status >= 400:
+                    raise _LocalHttpError(resp.status, resp.reason or "", resp.read().decode("utf-8", "replace")[:400])
+                while True:
+                    raw_line = resp.readline()
+                    if not raw_line:
+                        break
+                    line = raw_line.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    ds = line[5:].strip()
+                    if ds == "[DONE]":
+                        break
+                    with contextlib.suppress(json.JSONDecodeError):
+                        chunk = json.loads(ds)
+                        if chunk.get("error"):
+                            return {"ok": False, "error": str(chunk["error"]), "elapsed_sec": round(time.time() - t0, 2)}
+                        delta = ((chunk.get("choices") or [{}])[0]).get("delta") or {}
+                        if delta.get("reasoning_content"):
+                            reasoning_text.append(delta["reasoning_content"])
+                        if delta.get("content"):
+                            parts_text.append(delta["content"])
+            finally:
+                conn.close()
+        else:
+            data = _http_json(port, "POST", "/v1/chat/completions", headers, body, timeout=360)
+            if data.get("error"):
+                return {"ok": False, "error": str(data["error"])}
+            msg = ((data.get("choices") or [{}])[0]).get("message") or {}
+            if msg.get("content"):
+                if isinstance(msg["content"], str):
+                    parts_text.append(msg["content"])
+                elif isinstance(msg["content"], list):
+                    for p in msg["content"]:
+                        if isinstance(p, dict) and p.get("text"):
+                            parts_text.append(p["text"])
+
+        full_text = "".join(parts_text).strip() or "".join(reasoning_text).strip()
+        out_imgs, out_auds, out_vids, display_text = _extract_media_from_text(full_text)
+
+        if full_text.startswith("[错误:") and not out_imgs and not out_vids and not out_auds:
+            return {
+                "ok": False,
+                "elapsed_sec": round(time.time() - t0, 2),
+                "error": full_text,
+            }
+
+        return {
+            "ok": True,
+            "elapsed_sec": round(time.time() - t0, 2),
+            "text": display_text,
+            "images": out_imgs,
+            "audios": out_auds,
+            "videos": out_vids,
+        }
+    except _LocalHttpError as he:
+        return {"ok": False, "elapsed_sec": round(time.time() - t0, 2), "error": f"HTTP {he.status}: {he.detail or he.reason}"}
+    except Exception as e:
+        return {"ok": False, "elapsed_sec": round(time.time() - t0, 2), "error": str(e)}
+
+
+def run_model_test(
+    payload: dict[str, Any],
+    services: list[dict[str, Any]],
+    get_api_key: Callable[[str], str],
+) -> dict[str, Any]:
+    service = payload.get("service_id") or payload.get("id") or ""
+    model = (payload.get("model") or "").strip()
+    meta = classify_model_meta(service, model)
+    images = payload.get("images") or []
+    if not model or not (payload.get("prompt") or "").strip():
+        return {"ok": False, "error": "请选择模型并填写提示词"}
+    if not any(s["id"] == service for s in services):
+        return {"ok": False, "error": "未知网关"}
+    if len(images) < meta.get("min_images", 0) or len(images) > meta.get("max_images", 0):
+        return {"ok": False, "error": f"该模型需要 {meta.get('min_images', 0)}~{meta.get('max_images', 0)} 张参考图"}
+    if meta.get("requires_video_id") and not payload.get("video_media_id"):
+        return {"ok": False, "error": "视频延长模型需要源视频 Media ID"}
+    if payload.get("protocol", "auto") not in ["auto", *meta["protocols"]]:
+        return {"ok": False, "error": "当前模型不支持所选协议"}
+    result = model_health.validate_result(meta["category"], _run_model_test(payload, services, get_api_key))
+    result["health"] = model_health.record(service, model, payload, result)
+    return result
