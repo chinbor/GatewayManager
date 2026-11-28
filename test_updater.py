@@ -311,3 +311,29 @@ class DiagnoseUpdateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AlignBuildIntegrationTests(unittest.TestCase):
+    """对齐后应触发重编译：验证 commits_match 门控逻辑。"""
+
+    def test_commits_match_gate_for_align_rebuild(self):
+        # 对齐后 HEAD 与 built_commit 不同 → 需要编译
+        self.assertFalse(updater.commits_match("abc1234", "def5678"))
+        self.assertTrue(updater.commits_match("abc1234", "abc"))
+        # built_commit 为空（从未编译过）→ commits_match 为 False → 需要编译
+        self.assertFalse(updater.commits_match("", "def5678"))
+
+    def test_check_message_distinguishes_failure_from_timeout(self):
+        # 网络断开时 update_message 应含具体错误而非统一「超时」
+        svc = {
+            "id": "test",
+            "version_source": {"type": "git", "repo": "x/y", "branch": "main", "dir_rel": "nonexistent"},
+        }
+        with patch.object(
+            updater.subprocess,
+            "check_output",
+            side_effect=subprocess.CalledProcessError(128, "git ls-remote", output="fatal: unable to access 'https://github.com/': Could not resolve host"),
+        ):
+            res = updater.check_single_remote_update(svc, {}, ".", "")
+        self.assertIn("检查失败", res["update_message"])
+        self.assertIn("Could not resolve host", res["update_message"])

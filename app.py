@@ -678,6 +678,23 @@ def _check_watchdog() -> None:
             _notify_tray("🛡 进程守护自动自愈", f"检测到 {svc['name']} 意外退出，已自动重新拉起。")
 
 
+def _auto_check_remote_updates() -> None:
+    """每日一次后台自动检查更新，有新版本时托盘提醒（不打扰、不自动拉取）。"""
+    try:
+        before = {sid: (v or {}).get("remote_version") for sid, v in _VERSION_CACHE.items()}
+        check_remote_updates(None)
+        newly = []
+        for svc in SERVICES:
+            sid = svc["id"]
+            v = _VERSION_CACHE.get(sid) or {}
+            if v.get("has_update") and v.get("remote_version") != before.get(sid):
+                newly.append(f"{svc['name']} → {v.get('remote_version')}")
+        if newly:
+            _notify_tray("⬆ 发现新版本", "、".join(newly) + "。打开管家点击更新。")
+    except Exception:
+        pass
+
+
 def _background_monitor_loop() -> None:
     _refresh_local_versions_once()
     _refresh_runtime_once()
@@ -685,6 +702,10 @@ def _background_monitor_loop() -> None:
     last_wails_pids = tuple((_RUNTIME_CACHE.get(sid) or {}).get("pid") for sid in ("aistudio2api", "gemini2api"))
     _refresh_accounts_once()
     _rotate_logs_if_needed(force_trim=False)
+    # 启动 5 分钟后首查，之后每 24h 查一次（tick 2s：150=5min，43200=24h）
+    _UPDATE_CHECK_TICKS = 150
+    _UPDATE_CHECK_INTERVAL = 43200
+    update_check_at = _UPDATE_CHECK_TICKS
     tick = 0
     while not _FORCE_EXIT:
         time.sleep(2.0)
@@ -699,6 +720,9 @@ def _background_monitor_loop() -> None:
             _refresh_accounts_once()
         if tick % 15 == 0:
             _rotate_logs_if_needed(force_trim=False)
+        if tick >= update_check_at:
+            update_check_at = tick + _UPDATE_CHECK_INTERVAL
+            threading.Thread(target=_auto_check_remote_updates, daemon=True).start()
 
 
 # ======================== 启停与版本更新 ========================
@@ -1062,6 +1086,43 @@ def align_git_remote(service_id: str) -> tuple[bool, str]:
     except subprocess.CalledProcessError as e:
         return False, f"fetch 失败: {updater.tail_of_output(e)}"
     ok, msg = updater.align_to_remote(repo_dir, f"origin/{upstream_branch}")
+    if ok and vs.get("build_kind"):
+        # 对齐后源码变了但 exe 还是旧的：复用编译链路重编译并重启，一次到底
+        built_before = updater.get_built_commit(repo_dir)
+        cur_head = subprocess.check_output(
+            ["git", "-C", repo_dir, "rev-parse", "HEAD"],
+            text=True,
+            env=env,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        ).strip()
+        if not updater.commits_match(built_before, cur_head):
+            was_running = bool((_RUNTIME_CACHE.get(svc["id"]) or {}).get("running"))
+            ok_build, msg_build = updater.build_go_gateway(
+                svc,
+                vs,
+                repo_dir,
+                WORKSPACE_DIR,
+                env,
+                was_running,
+                control_service,
+                prev_head=built_before or cur_head,
+                cur_head=cur_head,
+                force_frontend=not bool(built_before),
+            )
+            if not ok_build:
+                _refresh_local_versions_once()
+                check_remote_updates(service_id)
+                return False, f"{svc['name']} 对齐完成，但{msg_build}"
+            msg = f"{msg}；已重新编译并重启"
+    elif ok and not vs.get("build_kind"):
+        # 非 Go 项目：对齐后重启进程让新源码生效
+        was_running = bool((_RUNTIME_CACHE.get(svc["id"]) or {}).get("running"))
+        if was_running:
+            ok_restart, msg_restart = _restart_service_sync(svc)
+            if ok_restart:
+                msg = f"{msg}；已重启生效"
+            else:
+                msg = f"{msg}；但{msg_restart}，请手动重启"
     _refresh_local_versions_once()
     check_remote_updates(service_id)
     prefix = f"{svc['name']} " if ok else ""

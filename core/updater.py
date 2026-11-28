@@ -319,8 +319,14 @@ def check_single_remote_update(
                 "update_message": msg,
             }
         )
-    except Exception:
-        updated.update({"update_message": "超时"})
+    except subprocess.TimeoutExpired:
+        updated.update({"update_message": "检查超时（网络或代理慢）"})
+    except subprocess.CalledProcessError as e:
+        tail = tail_of_output(e, limit=120).splitlines()
+        detail = tail[-1] if tail else "git 失败"
+        updated.update({"update_message": f"检查失败: {detail}"})
+    except Exception as e:
+        updated.update({"update_message": f"检查失败: {str(e)[:80]}"})
     return updated
 
 
