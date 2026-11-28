@@ -15,6 +15,7 @@ import glob
 import json
 import os
 import re
+import secrets
 import socket
 import sqlite3
 import subprocess
@@ -27,7 +28,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from core import account_probe, health_check_runner, model_catalog, model_tester, updater
+from core import account_probe, health_check_runner, model_catalog, model_tester, updater, v1_gateway
 from core.config import load_services
 
 MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -70,6 +71,11 @@ _SETTINGS: dict[str, Any] = {
     "watchdog_enabled": True,
     "notify_enabled": True,
     "log_max_mb": 20.0,
+    # 聚合网关（/v1）鉴权：require_v1_auth 为 False 时保持旧行为（不校验）
+    "require_v1_auth": True,
+    "v1_api_key": "",
+    # 异步任务并发上限（运行时可通过面板修改）
+    "v1_max_concurrent": 4,
 }
 
 _WEBVIEW_WINDOW: Any = None
@@ -97,6 +103,66 @@ def _save_settings() -> None:
 
 
 _load_settings()
+
+
+def _ensure_v1_api_key() -> str:
+    """保证聚合网关有一个 API Key；首次启动自动生成。"""
+    key = str(_SETTINGS.get("v1_api_key") or "").strip()
+    if key:
+        return key
+    key = "gm_" + secrets.token_hex(24)
+    _SETTINGS["v1_api_key"] = key
+    _save_settings()
+    return key
+
+
+def _regenerate_v1_api_key() -> str:
+    key = "gm_" + secrets.token_hex(24)
+    _SETTINGS["v1_api_key"] = key
+    _save_settings()
+    return key
+
+
+def _v1_auth_required() -> bool:
+    return bool(_SETTINGS.get("require_v1_auth", True)) and bool(str(_SETTINGS.get("v1_api_key") or "").strip())
+
+
+def _v1_gateway_info() -> dict[str, Any]:
+    """面板展示用：聚合网关地址、密钥、端点与模型统计。"""
+    key = _ensure_v1_api_key()
+    base = f"http://127.0.0.1:{SERVER_PORT}"
+    try:
+        models = v1_gateway.aggregate_models(SERVICES, _get_service_api_key).get("data") or []
+    except Exception:
+        models = []
+    by_cat: dict[str, int] = {}
+    by_gateway: dict[str, int] = {}
+    for m in models:
+        cat = str(m.get("category") or "unknown")
+        by_cat[cat] = by_cat.get(cat, 0) + 1
+        gw = str(m.get("gateway") or "unknown")
+        by_gateway[gw] = by_gateway.get(gw, 0) + 1
+    return {
+        "base_url": base,
+        "openai_base_url": f"{base}/v1",
+        "api_key": key,
+        "auth_required": _v1_auth_required(),
+        "max_concurrent": int(_SETTINGS.get("v1_max_concurrent") or 4),
+        "model_total": len(models),
+        "models_by_category": by_cat,
+        "models_by_gateway": by_gateway,
+        "endpoints": [
+            {"method": "GET", "path": "/v1/models", "desc": "聚合模型列表（OpenAI 格式）"},
+            {"method": "POST", "path": "/v1/chat/completions", "desc": "文本对话，支持 stream"},
+            {"method": "POST", "path": "/v1/images/generations", "desc": "同步生图（OpenAI images 格式）"},
+            {"method": "POST", "path": "/v1/images/tasks", "desc": "异步生图，返回任务 id"},
+            {"method": "GET", "path": "/v1/images/tasks/{id}", "desc": "轮询生图任务"},
+            {"method": "POST", "path": "/v1/videos", "desc": "异步生视频，返回任务 id"},
+            {"method": "GET", "path": "/v1/videos/{id}", "desc": "轮询视频任务"},
+            {"method": "POST", "path": "/v1/audio/tasks", "desc": "异步音频/音乐任务（Lyria 等）"},
+            {"method": "GET", "path": "/v1/audio/tasks/{id}", "desc": "轮询音频任务"},
+        ],
+    }
 
 
 def _notify_tray(title: str, message: str) -> None:
@@ -163,10 +229,10 @@ def _read_toml_simple(path: str) -> dict[str, str]:
 
 def _get_service_api_key(svc_id: str) -> str:
     if svc_id == "flow2api":
-        t = _read_toml_simple(os.path.join(WORKSPACE_DIR, r"Flow2API\config\setting.toml"))
+        t = _read_toml_simple(os.path.join(WORKSPACE_DIR, r"Gateway\Flow2API\config\setting.toml"))
         return t.get("global.api_key") or t.get("api_key", "")
     if svc_id == "flowmusic2api":
-        db_p = os.path.join(WORKSPACE_DIR, r"FlowMusic2API\data\flowmusic2api.db")
+        db_p = os.path.join(WORKSPACE_DIR, r"Gateway\FlowMusic2API\data\flowmusic2api.db")
         if os.path.exists(db_p):
             try:
                 conn = sqlite3.connect(db_p)
@@ -176,12 +242,12 @@ def _get_service_api_key(svc_id: str) -> str:
                     return str(row[0]).strip()
             except Exception:
                 pass
-        t = _read_toml_simple(os.path.join(WORKSPACE_DIR, r"FlowMusic2API\config.toml"))
+        t = _read_toml_simple(os.path.join(WORKSPACE_DIR, r"Gateway\FlowMusic2API\config.toml"))
         return t.get("auth.api_key") or t.get("api_key", "flowmusic2api")
     if svc_id == "muse2api":
-        return _read_kv_env("muse2api").get("MUSE2API_KEY", "")
+        return _read_kv_env(r"Gateway\muse2api").get("MUSE2API_KEY", "")
     if svc_id in ("aistudio2api", "gemini2api"):
-        folder = "AIStudio2API" if svc_id == "aistudio2api" else "Gemini2API"
+        folder = r"Gateway\AIStudio2API" if svc_id == "aistudio2api" else r"Gateway\Gemini2API"
         kv = _read_kv_env(folder)
         for k in ("API_KEY", "AISTUDIO_API_KEY", "GEMINI_API_KEY", "AUTH_API_KEY", "KEY"):
             if kv.get(k):
@@ -402,6 +468,8 @@ def _refresh_local_versions_once() -> None:
         cur = _VERSION_CACHE.get(sid) or {}
         local_ver = cur.get("local_version", "-")
         local_commit = cur.get("local_commit")
+        built_commit = cur.get("built_commit", "")
+        needs_rebuild = False
         try:
             if vtype == "git":
                 repo_dir = os.path.join(WORKSPACE_DIR, vs["dir_rel"])
@@ -420,7 +488,17 @@ def _refresh_local_versions_once() -> None:
                         if vd.get("version"):
                             local_ver = f"v{vd['version']} ({commit})"
                 elif vs.get("build_kind"):
-                    local_ver = f"源码@{commit}"
+                    built_commit = updater.get_built_commit(repo_dir)
+                    exe_abs = os.path.join(WORKSPACE_DIR, vs.get("exe_rel") or "")
+                    needs_rebuild = (not os.path.isfile(exe_abs)) or (
+                        not updater.commits_match(built_commit, commit)
+                    )
+                    if not needs_rebuild:
+                        local_ver = f"编译@{commit}"
+                    elif built_commit:
+                        local_ver = f"编译@{built_commit[:7]}→源码@{commit}"
+                    else:
+                        local_ver = f"源码@{commit}(待编译)"
             elif vtype == "github_release":
                 log_rel = vs.get("log_rel")
                 ver = None
@@ -440,13 +518,24 @@ def _refresh_local_versions_once() -> None:
         except Exception:
             pass
 
+        has_upd = bool(cur.get("has_update"))
+        upd_msg = cur.get("update_message", "")
+        if needs_rebuild and not has_upd:
+            has_upd = True
+            upd_msg = f"待编译 ({local_commit})"
+
         _VERSION_CACHE[sid] = {
             **cur,
             "type": vtype,
             "repo": vs.get("repo"),
             "can_git_pull": vtype == "git",
+            "can_align": bool(cur.get("can_align")),
             "local_version": local_ver,
             "local_commit": local_commit,
+            "built_commit": built_commit,
+            "needs_rebuild": needs_rebuild,
+            "has_update": has_upd,
+            "update_message": upd_msg,
         }
 
 
@@ -622,6 +711,70 @@ def _is_port_open(port: int, timeout: float = 0.25) -> bool:
         return False
 
 
+def _run_ps1_sync(path: str, work_dir: str, timeout: float = 20.0) -> bool:
+    """同步执行一个启停脚本，返回是否无异常完成。"""
+    if not os.path.exists(path):
+        return False
+    try:
+        subprocess.run(
+            [
+                POWERSHELL_EXE,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                path,
+            ],
+            cwd=work_dir,
+            timeout=timeout,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def _restart_service_sync(svc: dict[str, Any], wait_ready: float = 60.0) -> tuple[bool, str]:
+    """同步重启一个网关，并等它重新监听端口。
+
+    用于更新流程：更新完成后必须确保新代码真的跑起来。
+    """
+    sid = svc["id"]
+    work_dir = os.path.join(WORKSPACE_DIR, svc["folder"])
+    stop_abs = os.path.join(WORKSPACE_DIR, svc["stop_target"])
+    start_abs = os.path.join(WORKSPACE_DIR, svc["start_target"])
+
+    _USER_STOPPED.discard(sid)
+    _PENDING_ACTION[sid] = "重启中..."
+    _bump_seq()
+
+    _run_ps1_sync(stop_abs, work_dir, timeout=20.0)
+    for _ in range(40):
+        if not _is_port_open(svc["port"], timeout=0.2):
+            break
+        time.sleep(0.25)
+
+    if not _run_ps1_sync(start_abs, work_dir, timeout=25.0):
+        _PENDING_ACTION.pop(sid, None)
+        _refresh_runtime_once()
+        return False, "启动脚本执行失败"
+
+    deadline = time.time() + wait_ready
+    while time.time() < deadline:
+        if _is_port_open(svc["port"], timeout=0.3):
+            _PENDING_ACTION.pop(sid, None)
+            _refresh_runtime_once()
+            _bump_seq()
+            return True, "已重启"
+        time.sleep(0.5)
+
+    _PENDING_ACTION.pop(sid, None)
+    _refresh_runtime_once()
+    return False, f"重启后 {int(wait_ready)} 秒内端口 {svc['port']} 未就绪"
+
+
 def control_service(service_id: str, action: str, by_watchdog: bool = False) -> tuple[bool, str]:
     svc = next((s for s in SERVICES if s["id"] == service_id), None)
     if not svc:
@@ -767,8 +920,9 @@ def pull_git_update(service_id: str) -> tuple[bool, str]:
             )
             stashed = "No local changes to save" not in (st_res.stdout or "")
 
-        upstream_branch = vs.get("upstream_branch")
-        if upstream_branch:
+        upstream_branch = vs.get("upstream_branch") or "main"
+        remote_ref = f"origin/{upstream_branch}"
+        try:
             subprocess.check_output(
                 ["git", "-C", repo_dir, "fetch", "origin", upstream_branch],
                 stderr=subprocess.STDOUT,
@@ -779,27 +933,35 @@ def pull_git_update(service_id: str) -> tuple[bool, str]:
                 timeout=45,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
-            out = subprocess.check_output(
-                ["git", "-C", repo_dir, "merge", "--no-edit", f"origin/{upstream_branch}"],
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=env,
-                timeout=45,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            ).strip()
-        else:
-            out = subprocess.check_output(
-                ["git", "-C", repo_dir, "pull", "--rebase=false"],
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=env,
-                timeout=45,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            ).strip()
+        except subprocess.CalledProcessError as e:
+            if stashed:
+                subprocess.run(["git", "-C", repo_dir, "stash", "pop"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            return False, f"{svc['name']} 拉取失败: {updater.tail_of_output(e)}"
+
+        # preflight 三分类：快进 / 分叉 / 历史不相关，先诊断再动手
+        diag = updater.diagnose_update(repo_dir, remote_ref)
+        _VERSION_CACHE[service_id]["can_align"] = diag["kind"] in ("unrelated", "diverged")
+        if diag["kind"] == "unrelated":
+            if stashed:
+                subprocess.run(["git", "-C", repo_dir, "stash", "pop"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            return False, f"{svc['name']} 更新受阻: {diag['detail']}。可在检测更新里点「对齐远端」按钮处理"
+        if diag["kind"] == "diverged":
+            ok_bk, bk = updater.backup_branch(repo_dir, label="pre-update")
+            bk_note = f"已自动备份到 {bk}，" if ok_bk else ""
+            if stashed:
+                subprocess.run(["git", "-C", repo_dir, "stash", "pop"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            return False, f"{svc['name']} 更新受阻: {diag['detail']}。{bk_note}可先手动合并或用「对齐远端」按钮重置到远端"
+
+        out = subprocess.check_output(
+            ["git", "-C", repo_dir, "merge", "--no-edit", "--ff-only", remote_ref],
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=45,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        ).strip()
 
         if stashed:
             pop_res = subprocess.run(
@@ -821,7 +983,17 @@ def pull_git_update(service_id: str) -> tuple[bool, str]:
             creationflags=subprocess.CREATE_NO_WINDOW,
         ).strip()
 
+        # 既没有新提交、也不需要重建时，不要白白断一次连接
+        built_before = updater.get_built_commit(repo_dir) if vs.get("build_kind") else ""
+        needs_build = bool(vs.get("build_kind")) and built_before != cur_head
+        if cur_head == prev_head and not needs_build:
+            _refresh_local_versions_once()
+            check_remote_updates(service_id)
+            return True, f"{svc['name']} 已是本地最新（{cur_head[:7]}），无需重建与重启"
+
         if vs.get("build_kind"):
+            effective_prev = built_before or prev_head
+            force_fe = not bool(built_before)
             was_running = bool((_RUNTIME_CACHE.get(svc["id"]) or {}).get("running"))
             ok_build, msg_build = updater.build_go_gateway(
                 svc,
@@ -831,17 +1003,69 @@ def pull_git_update(service_id: str) -> tuple[bool, str]:
                 env,
                 was_running,
                 control_service,
-                prev_head=prev_head,
+                prev_head=effective_prev,
                 cur_head=cur_head,
+                force_frontend=force_fe,
             )
             if not ok_build:
+                _refresh_local_versions_once()
+                check_remote_updates(service_id)
                 return False, f"{svc['name']} 源码已同步，但{msg_build}"
+        else:
+            # 非 Go 项目（Python）：源码拉下来不会自动生效，必须重启进程
+            was_running = bool((_RUNTIME_CACHE.get(svc["id"]) or {}).get("running"))
+            if was_running:
+                ok_restart, msg_restart = _restart_service_sync(svc)
+                if not ok_restart:
+                    _refresh_local_versions_once()
+                    check_remote_updates(service_id)
+                    return False, f"{svc['name']} 源码已更新，但{msg_restart}，请手动重启"
 
         _refresh_local_versions_once()
         check_remote_updates(service_id)
-        return True, f"{svc['name']} 更新完成: {out.splitlines()[-1] if out else 'OK'}"
+        tail = out.splitlines()[-1] if out else "OK"
+        if vs.get("build_kind"):
+            return True, f"{svc['name']} 更新完成并已重启：{tail}"
+        if was_running:
+            return True, f"{svc['name']} 更新完成并已重启：{tail}"
+        return True, f"{svc['name']} 更新完成（服务未运行，下次启动生效）：{tail}"
+    except subprocess.CalledProcessError as e:
+        return False, f"{svc.get('name', '')} 更新失败: {updater.tail_of_output(e)}"
     except Exception as e:
         return False, f"更新失败: {e}"
+
+
+def align_git_remote(service_id: str) -> tuple[bool, str]:
+    """历史不相关（上游重置过仓库）时的一键对齐：内容一致才允许，先备份再对齐。"""
+    svc = next((s for s in SERVICES if s["id"] == service_id), None)
+    if not svc:
+        return False, "未知服务"
+    vs = svc.get("version_source") or {}
+    if vs.get("type") != "git":
+        return False, "不支持此操作"
+    repo_dir = os.path.join(WORKSPACE_DIR, vs["dir_rel"])
+    env = os.environ.copy()
+    env["HTTP_PROXY"] = PROXY_URL
+    env["HTTPS_PROXY"] = PROXY_URL
+    try:
+        upstream_branch = vs.get("upstream_branch") or "main"
+        subprocess.check_output(
+            ["git", "-C", repo_dir, "fetch", "origin", upstream_branch],
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=45,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except subprocess.CalledProcessError as e:
+        return False, f"fetch 失败: {updater.tail_of_output(e)}"
+    ok, msg = updater.align_to_remote(repo_dir, f"origin/{upstream_branch}")
+    _refresh_local_versions_once()
+    check_remote_updates(service_id)
+    prefix = f"{svc['name']} " if ok else ""
+    return ok, f"{prefix}{msg}"
 
 
 # ======================== 状态快照与深度过期巡检 ========================
@@ -969,6 +1193,24 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _check_v1_auth(self) -> bool:
+        """校验聚合网关 Bearer Key；未开启鉴权时直接放行。失败时已写回响应。"""
+        if not _v1_auth_required():
+            return True
+        expected = str(_SETTINGS.get("v1_api_key") or "").strip()
+        raw = self.headers.get("Authorization") or ""
+        token = raw[7:].strip() if raw.lower().startswith("bearer ") else ""
+        if not token:
+            # 兼容 OpenAI 风格的 x-api-key 与 Gemini 风格 header
+            token = (self.headers.get("x-api-key") or self.headers.get("x-goog-api-key") or "").strip()
+        if secrets.compare_digest(token, expected):
+            return True
+        self._send_json(
+            v1_gateway._error_body("缺少或错误的 API Key；请在管家面板的「聚合网关」区块查看", "invalid_api_key"),
+            status=401,
+        )
+        return False
+
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -1001,6 +1243,10 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             self._send_json(get_fast_status())
             return
 
+        if path == "/api/v1-gateway":
+            self._send_json({"ok": True, "gateway": _v1_gateway_info()})
+            return
+
         if path == "/api/logs":
             qs = urllib.parse.parse_qs(parsed.query)
             sid = (qs.get("id") or [""])[0]
@@ -1014,10 +1260,52 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             self._send_json(model_catalog.list_service_models(sid, SERVICES, _get_service_api_key, force_refresh=force))
             return
 
+        if path == "/v1/models":
+            if not self._check_v1_auth():
+                return
+            try:
+                self._send_json(v1_gateway.aggregate_models(SERVICES, _get_service_api_key))
+            except Exception as exc:
+                self._send_json(v1_gateway._error_body(f"aggregate models failed: {exc}"), status=500)
+            return
+
+        if path.startswith("/v1/"):
+            if not self._check_v1_auth():
+                return
+
+        if path.startswith("/v1/images/tasks/") or path.startswith("/v1/videos/") or path.startswith("/v1/audio/tasks/"):
+            self._handle_v1_get(path)
+            return
+
         if path == "/api/health-sweep":
             self._send_json({"ok": True, "sweep": _SWEEP_RUNNER.status()})
             return
 
+        self.send_error(404)
+
+    def _handle_v1_get(self, path: str) -> None:
+        m = re.match(r"^/v1/images/tasks/([^/]+)$", path)
+        if m:
+            try:
+                self._send_json(v1_gateway.get_task(m.group(1), "image"))
+            except v1_gateway.V1Error as e:
+                self._send_json(v1_gateway._error_body(e.message), status=e.status)
+            return
+
+        m = re.match(r"^/v1/audio/tasks/([^/]+)$", path)
+        if m:
+            try:
+                self._send_json(v1_gateway.get_task(m.group(1), "audio"))
+            except v1_gateway.V1Error as e:
+                self._send_json(v1_gateway._error_body(e.message), status=e.status)
+            return
+        m = re.match(r"^/v1/videos/([^/]+)$", path)
+        if m:
+            try:
+                self._send_json(v1_gateway.get_task(m.group(1), "video"))
+            except v1_gateway.V1Error as e:
+                self._send_json(v1_gateway._error_body(e.message), status=e.status)
+            return
         self.send_error(404)
 
     def do_POST(self) -> None:
@@ -1064,12 +1352,27 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/settings":
-            for k in ("watchdog_enabled", "notify_enabled", "log_max_mb"):
+            for k in ("watchdog_enabled", "notify_enabled", "log_max_mb", "require_v1_auth", "v1_max_concurrent"):
                 if k in payload:
                     _SETTINGS[k] = payload[k]
             _save_settings()
             _bump_seq()
             self._send_json({"ok": True, "message": "守护设置已保存", "status": get_fast_status()})
+            return
+
+        if path == "/api/v1-gateway":
+            self._send_json({"ok": True, "gateway": _v1_gateway_info()})
+            return
+
+        if path == "/api/v1-gateway/key":
+            # action=regenerate 重新生成；默认只返回当前 Key
+            if (payload.get("action") or "") == "regenerate":
+                _regenerate_v1_api_key()
+                msg = "已重新生成聚合网关 API Key，旧 Key 立即失效"
+            else:
+                _ensure_v1_api_key()
+                msg = "已获取当前 API Key"
+            self._send_json({"ok": True, "message": msg, "gateway": _v1_gateway_info()})
             return
 
         if path == "/api/accounts/inspect":
@@ -1092,6 +1395,12 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/version/update":
             sid = payload.get("id", "")
             ok, msg = pull_git_update(sid)
+            self._send_json({"ok": ok, "message": msg, "status": get_fast_status()})
+            return
+
+        if path == "/api/version/align":
+            sid = payload.get("id", "")
+            ok, msg = align_git_remote(sid)
             self._send_json({"ok": ok, "message": msg, "status": get_fast_status()})
             return
 
@@ -1128,7 +1437,57 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "message": str(e)}, status=500)
             return
 
+        if path == "/v1/chat/completions":
+            if not self._check_v1_auth():
+                return
+            self._v1_call(lambda: v1_gateway.chat_completions(payload, SERVICES, _get_service_api_key), sse=True)
+            return
+
+        if path == "/v1/images/generations":
+            if not self._check_v1_auth():
+                return
+            self._v1_call(lambda: v1_gateway.images_generations(payload, SERVICES, _get_service_api_key))
+            return
+
+        if path == "/v1/images/tasks":
+            if not self._check_v1_auth():
+                return
+            self._v1_call(lambda: v1_gateway.create_task("image", payload, SERVICES, _get_service_api_key))
+            return
+
+        if path == "/v1/videos":
+            if not self._check_v1_auth():
+                return
+            self._v1_call(lambda: v1_gateway.create_task("video", payload, SERVICES, _get_service_api_key))
+            return
+
+        if path == "/v1/audio/tasks":
+            if not self._check_v1_auth():
+                return
+            self._v1_call(lambda: v1_gateway.create_task("audio", payload, SERVICES, _get_service_api_key))
+            return
+
         self.send_error(404)
+
+    def _v1_call(self, fn, sse: bool = False) -> None:
+        try:
+            res = fn()
+        except v1_gateway.V1Error as e:
+            self._send_json(v1_gateway._error_body(e.message), status=e.status)
+            return
+        if sse and res.get("sse"):
+            self._send_sse(res["sse"])
+        else:
+            self._send_json(res.get("body"), status=int(res.get("status", 200)))
+
+    def _send_sse(self, sse_lines: list[str]) -> None:
+        body = ("\n\n".join(sse_lines) + "\n\n").encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
 
 # ======================== 窗口图标绑定与托盘常驻 ========================

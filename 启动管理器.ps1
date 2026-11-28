@@ -1,5 +1,5 @@
-$ErrorActionPreference = 'Stop'
-$py = Join-Path $PSScriptRoot '..\Flow2API\.venv\Scripts\pythonw.exe'
+﻿$ErrorActionPreference = 'Stop'
+$py = Join-Path $PSScriptRoot '..\Gateway\Flow2API\.venv\Scripts\pythonw.exe'
 if (-not (Test-Path $py)) { $py = 'pythonw.exe' }
 $appPy = Join-Path $PSScriptRoot 'app.py'
 Start-Process -FilePath $py -ArgumentList "`"$appPy`"" -WorkingDirectory $PSScriptRoot

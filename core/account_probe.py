@@ -75,7 +75,7 @@ def min_cookie_days_left(storage_path: str) -> float | None:
 
 
 def _probe_flow2api(workspace_dir: str, now: float) -> dict[str, str]:
-    db_path = os.path.join(workspace_dir, r"Flow2API\data\flow.db")
+    db_path = os.path.join(workspace_dir, r"Gateway\Flow2API\data\flow.db")
     conn = sqlite3.connect(db_path)
     try:
         conn.row_factory = sqlite3.Row
@@ -120,7 +120,7 @@ def _probe_flow2api(workspace_dir: str, now: float) -> dict[str, str]:
 
 
 def _probe_flowmusic2api(workspace_dir: str, now: float) -> dict[str, str]:
-    db_path = os.path.join(workspace_dir, r"FlowMusic2API\data\flowmusic2api.db")
+    db_path = os.path.join(workspace_dir, r"Gateway\FlowMusic2API\data\flowmusic2api.db")
     conn = sqlite3.connect(db_path)
     try:
         conn.row_factory = sqlite3.Row
@@ -163,7 +163,7 @@ def _probe_muse2api(workspace_dir: str, get_api_key: Callable[[str], str]) -> di
     expired = [a for a in accs if a.get("status") == "expired" or not a.get("has_storage_state", True)]
     names = ", ".join((a.get("label") or a.get("id") or "") for a in act)
     days = None
-    for p in glob.glob(os.path.join(workspace_dir, r"muse2api\data\profiles\*\storage_state.json")):
+    for p in glob.glob(os.path.join(workspace_dir, r"Gateway\muse2api\data\profiles\*\storage_state.json")):
         d = min_cookie_days_left(p)
         if d is not None:
             days = d if days is None else min(days, d)
@@ -181,7 +181,7 @@ def _probe_muse2api(workspace_dir: str, get_api_key: Callable[[str], str]) -> di
 
 
 def _probe_aistudio2api(workspace_dir: str, now: float) -> dict[str, str]:
-    auth_dir = os.path.join(workspace_dir, r"AIStudio2API\auth")
+    auth_dir = os.path.join(workspace_dir, r"Gateway\AIStudio2API\auth")
     emails: list[str] = []
     min_days = None
     active_cooldowns: list[str] = []
@@ -239,7 +239,7 @@ def _probe_gemini2api(workspace_dir: str) -> dict[str, str]:
     except Exception:
         avail = 0
 
-    log_path = os.path.join(workspace_dir, r"Gemini2API\service.stderr.log")
+    log_path = os.path.join(workspace_dir, r"Gateway\Gemini2API\service.stderr.log")
     emails: list[str] = []
     if os.path.isfile(log_path):
         try:
@@ -254,7 +254,7 @@ def _probe_gemini2api(workspace_dir: str) -> dict[str, str]:
         avail = len(emails)
 
     min_days = None
-    for p in glob.glob(os.path.join(workspace_dir, r"Gemini2API\auth\*\storage-state.json")):
+    for p in glob.glob(os.path.join(workspace_dir, r"Gateway\Gemini2API\auth\*\storage-state.json")):
         d = min_cookie_days_left(p)
         if d is not None:
             min_days = d if min_days is None else min(min_days, d)
