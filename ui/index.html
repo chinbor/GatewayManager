@@ -1355,16 +1355,6 @@
         <div id="adminAuthStatusList" style="display:flex;flex-direction:column;gap:6px;font-size:12px;"></div>
       </div>
 
-      <div id="colabAuthBox" style="display:flex;background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:10px 12px;flex-direction:column;gap:8px;">
-        <div style="font-size:12px;color:#1e40af;line-height:1.5;">
-          <strong>完成 Google OAuth 授权：</strong>已在浏览器打开授权页（如未弹出，<a id="colabAuthLink" href="#" target="_blank" style="color:#2563eb;text-decoration:underline;font-weight:600;">点此手动打开</a>）。在页面点「允许」后，复制显示的授权码粘贴到下方：
-        </div>
-        <div style="display:flex;gap:8px;">
-          <input type="text" id="colabAuthCodeInput" placeholder="粘贴 Google 显示的授权码（如 4/0A...）" style="flex:1;height:34px;padding:0 10px;border:1px solid #93c5fd;border-radius:8px;font-size:13px;background:#fff;">
-          <button class="btn btn-primary" style="height:34px;" id="btnSubmitColabCode" onclick="submitColabAuthCode()">✅ 提交授权码</button>
-        </div>
-      </div>
-
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
         <div>
           <label style="display:block;font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">统一后台用户名</label>
