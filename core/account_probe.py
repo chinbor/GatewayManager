@@ -74,7 +74,29 @@ def min_cookie_days_left(storage_path: str) -> float | None:
         return None
 
 
-def _probe_flow2api(workspace_dir: str, now: float) -> dict[str, str]:
+def _get_google_tier_map() -> dict[str, str]:
+    """聚合 AIStudio2API / Gemini2API 中各 Google 账号的真实订阅等级。"""
+    tier_map: dict[str, str] = {}
+    for port, email_key, tier_key in (
+        (8007, "email", "tier"),
+        (2048, "label", "benefit_tier"),
+    ):
+        try:
+            api_data = _http_get_json(port, "/api/accounts", timeout=1.8)
+            api_accs = api_data.get("accounts") if isinstance(api_data, dict) else (api_data if isinstance(api_data, list) else [])
+            for a in api_accs or []:
+                if not isinstance(a, dict):
+                    continue
+                em = str(a.get(email_key) or a.get("email") or "").strip().lower()
+                t = _normalize_tier_label(a.get(tier_key) or a.get("tier"))
+                if em and t and (em not in tier_map or tier_map[em] == "Free"):
+                    tier_map[em] = t
+        except Exception:
+            pass
+    return tier_map
+
+
+def _probe_flow2api(workspace_dir: str, now: float, google_tiers: dict[str, str] | None = None) -> dict[str, str]:
     db_path = os.path.join(workspace_dir, r"Gateway\Flow2API\data\flow.db")
     conn = sqlite3.connect(db_path)
     try:
@@ -100,32 +122,43 @@ def _probe_flow2api(workspace_dir: str, now: float) -> dict[str, str]:
             m = int((ts - now) / 60)
             min_mins = m if min_mins is None else min(min_mins, m)
 
-    emails = ", ".join(r["email"] for r in act if r["email"])
+    tmap = google_tiers or {}
+    act_tiers = [tmap[str(r["email"]).strip().lower()] for r in act if r["email"] and str(r["email"]).strip().lower() in tmap]
+    tier_tag = _format_tier_summary(act_tiers)
+    tier_prefix = f" {tier_tag}" if tier_tag else ""
+
+    emails = ", ".join(
+        f"{r['email']}({tmap[str(r['email']).strip().lower()]})"
+        if str(r["email"]).strip().lower() in tmap
+        else r["email"]
+        for r in act
+        if r["email"]
+    )
     if not act:
         state = "err"
         summary = f"0/{len(rows)} 在线 · 账号已失效"
     elif banned or failed_ref:
         state = "warn"
-        summary = f"{len(act)}/{len(rows)} 在线 · {pts}分 · 续期告警"
+        summary = f"{len(act)}/{len(rows)}{tier_prefix} 在线 · {pts}分 · 续期告警"
     else:
         state = "ok"
         exp_tag = f"AT剩{min_mins}m" if (min_mins is not None and min_mins > 0) else "自动续期"
-        summary = f"{len(act)}/{len(rows)} 在线 · {pts}分 · {exp_tag}"
+        summary = f"{len(act)}/{len(rows)}{tier_prefix} 在线 · {pts}分 · {exp_tag}"
     detail_parts = [emails]
     if banned:
         detail_parts.append(f"封禁/限流: {', '.join(banned)}")
     if failed_ref:
         detail_parts.append(f"续期异常: {', '.join(failed_ref)}")
-    return {"state": state, "summary": summary, "detail": " | ".join(p for p in detail_parts if p)}
+    return {"state": state, "summary": summary, "detail": " | ".join(p for p in detail_parts if p), "credits": pts}
 
 
-def _probe_flowmusic2api(workspace_dir: str, now: float) -> dict[str, str]:
+def _probe_flowmusic2api(workspace_dir: str, now: float, google_tiers: dict[str, str] | None = None) -> dict[str, str]:
     db_path = os.path.join(workspace_dir, r"Gateway\FlowMusic2API\data\flowmusic2api.db")
     conn = sqlite3.connect(db_path)
     try:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
-            "SELECT email, is_active, credits, at_expires, consecutive_error_count FROM accounts"
+            "SELECT email, is_active, credits, at_expires, consecutive_error_count, subscription_tier FROM accounts"
         ).fetchall()
     finally:
         conn.close()
@@ -141,15 +174,31 @@ def _probe_flowmusic2api(workspace_dir: str, now: float) -> dict[str, str]:
                 expired_cnt += 1
             min_mins = m if min_mins is None else min(min_mins, m)
 
-    emails = ", ".join(r["email"] for r in act if r["email"])
+    tmap = dict(google_tiers or {})
+    for r in act:
+        em = str(r["email"] or "").strip().lower()
+        own_t = _normalize_tier_label(r["subscription_tier"])
+        if em and own_t:
+            tmap[em] = own_t
+    act_tiers = [tmap[str(r["email"]).strip().lower()] for r in act if r["email"] and str(r["email"]).strip().lower() in tmap]
+    tier_tag = _format_tier_summary(act_tiers)
+    tier_prefix = f" {tier_tag}" if tier_tag else ""
+
+    emails = ", ".join(
+        f"{r['email']}({tmap[str(r['email']).strip().lower()]})"
+        if str(r["email"]).strip().lower() in tmap
+        else r["email"]
+        for r in act
+        if r["email"]
+    )
     if not act or expired_cnt == len(act):
         state = "err" if not act else "warn"
         summary = f"{len(act)}/{len(rows)} · Token已过期需刷新"
     else:
         state = "ok"
         exp_tag = f"AT剩{min_mins}m" if (min_mins is not None and min_mins >= 0) else "自动续期"
-        summary = f"{len(act)}/{len(rows)} 在线 · {pts}分 · {exp_tag}"
-    return {"state": state, "summary": summary, "detail": emails}
+        summary = f"{len(act)}/{len(rows)}{tier_prefix} 在线 · {pts}分 · {exp_tag}"
+    return {"state": state, "summary": summary, "detail": emails, "credits": pts}
 
 
 def _probe_muse2api(workspace_dir: str, get_api_key: Callable[[str], str]) -> dict[str, str]:
@@ -180,11 +229,57 @@ def _probe_muse2api(workspace_dir: str, get_api_key: Callable[[str], str]) -> di
     return {"state": state, "summary": summary, "detail": names}
 
 
+def _normalize_tier_label(raw: Any) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    low = s.lower()
+    if "ultra" in low or "tier1p5" in low or "tier_two" in low:
+        return "Ultra"
+    if "pro" in low or "advanced" in low or "premium" in low:
+        return "Pro"
+    if "plus" in low:
+        return "Plus"
+    if "free" in low or "not_paid" in low:
+        return "Free"
+    return s[:12]
+
+
+def _format_tier_summary(tiers: list[str]) -> str:
+    counts: dict[str, int] = {}
+    for t in tiers:
+        lbl = _normalize_tier_label(t)
+        if lbl:
+            counts[lbl] = counts.get(lbl, 0) + 1
+    if not counts:
+        return ""
+    if len(counts) == 1:
+        return next(iter(counts.keys()))
+    order = {"Ultra": 0, "Pro": 1, "Plus": 2, "Free": 3}
+    parts = [f"{cnt}{lbl}" for lbl, cnt in sorted(counts.items(), key=lambda kv: (order.get(kv[0], 9), kv[0]))]
+    return "/".join(parts)
+
+
 def _probe_aistudio2api(workspace_dir: str, now: float) -> dict[str, str]:
     auth_dir = os.path.join(workspace_dir, r"Gateway\AIStudio2API\auth")
     emails: list[str] = []
     min_days = None
     active_cooldowns: list[str] = []
+    tiers: list[str] = []
+    tier_map: dict[str, str] = {}
+    try:
+        api_data = _http_get_json(2048, "/api/accounts", timeout=2.0)
+        api_accs = api_data.get("accounts") if isinstance(api_data, dict) else (api_data if isinstance(api_data, list) else [])
+        for a in api_accs or []:
+            if isinstance(a, dict):
+                em = str(a.get("label") or a.get("email") or "").strip().lower()
+                t = _normalize_tier_label(a.get("benefit_tier") or a.get("tier"))
+                if em and t:
+                    tier_map[em] = t
+                if t:
+                    tiers.append(t)
+    except Exception:
+        pass
     if os.path.isdir(auth_dir):
         try:
             entries = os.listdir(auth_dir)
@@ -209,6 +304,8 @@ def _probe_aistudio2api(workspace_dir: str, now: float) -> dict[str, str]:
                                 active_cooldowns.append(f"{fn.split('@')[0]}:{mname}({left_m}m)")
                     except Exception as exc:
                         active_cooldowns.append(f"{fn.split('@')[0]}:状态异常({type(exc).__name__})")
+    tier_tag = _format_tier_summary(tiers)
+    tier_prefix = f" {tier_tag}" if tier_tag else ""
     if not emails:
         state = "err"
         summary = "0 账号 · 未导入"
@@ -218,12 +315,12 @@ def _probe_aistudio2api(workspace_dir: str, now: float) -> dict[str, str]:
     elif active_cooldowns:
         state = "ok"
         day_tag = f" · 剩{int(min_days)}天" if (min_days is not None and min_days > 0) else ""
-        summary = f"{len(emails)}/{len(emails)} 正常{day_tag} · {len(active_cooldowns)}模型429"
+        summary = f"{len(emails)}/{len(emails)}{tier_prefix} 正常{day_tag} · {len(active_cooldowns)}模型429"
     else:
         state = "ok"
         day_tag = f" · 剩{int(min_days)}天" if (min_days is not None and min_days > 0) else ""
-        summary = f"{len(emails)}/{len(emails)} 正常{day_tag}"
-    detail = ", ".join(emails)
+        summary = f"{len(emails)}/{len(emails)}{tier_prefix} 正常{day_tag}"
+    detail = ", ".join(f"{e}({tier_map[e.lower()]})" if e.lower() in tier_map else e for e in emails)
     if active_cooldowns:
         detail += f" | 冷却: {', '.join(active_cooldowns)}"
     return {"state": state, "summary": summary, "detail": detail}
@@ -239,16 +336,35 @@ def _probe_gemini2api(workspace_dir: str) -> dict[str, str]:
     except Exception:
         avail = 0
 
-    log_path = os.path.join(workspace_dir, r"Gateway\Gemini2API\service.stderr.log")
     emails: list[str] = []
-    if os.path.isfile(log_path):
-        try:
-            with open(log_path, encoding="utf-8", errors="ignore") as f:
-                for m in re.finditer(r"邮箱=([^\s|]+)", f.read()):
-                    if m.group(1) not in emails:
-                        emails.append(m.group(1))
-        except OSError:
-            emails = []
+    tiers: list[str] = []
+    tier_map: dict[str, str] = {}
+    try:
+        api_data = _http_get_json(8007, "/api/accounts", timeout=2.0)
+        api_accs = api_data.get("accounts") if isinstance(api_data, dict) else (api_data if isinstance(api_data, list) else [])
+        for a in api_accs or []:
+            if isinstance(a, dict):
+                em = str(a.get("email") or "").strip()
+                t = _normalize_tier_label(a.get("tier") or a.get("plan"))
+                if em and em not in emails:
+                    emails.append(em)
+                if em and t:
+                    tier_map[em.lower()] = t
+                if t:
+                    tiers.append(t)
+    except Exception:
+        pass
+
+    if not emails:
+        log_path = os.path.join(workspace_dir, r"Gateway\Gemini2API\service.stderr.log")
+        if os.path.isfile(log_path):
+            try:
+                with open(log_path, encoding="utf-8", errors="ignore") as f:
+                    for m in re.finditer(r"邮箱=([^\s|]+)", f.read()):
+                        if m.group(1) not in emails:
+                            emails.append(m.group(1))
+            except OSError:
+                emails = []
     if not total_acc:
         total_acc = len(emails)
         avail = len(emails)
@@ -259,17 +375,20 @@ def _probe_gemini2api(workspace_dir: str) -> dict[str, str]:
         if d is not None:
             min_days = d if min_days is None else min(min_days, d)
 
+    tier_tag = _format_tier_summary(tiers)
+    tier_prefix = f" {tier_tag}" if tier_tag else ""
     if total_acc == 0 or avail == 0:
         state = "err"
         summary = f"0/{total_acc} 可用 · 需重新登录"
     elif avail < total_acc or (min_days is not None and min_days <= 3):
         state = "warn"
-        summary = f"{avail}/{total_acc} Pro 可用 · 含异常"
+        summary = f"{avail}/{total_acc}{tier_prefix} 可用 · 含异常"
     else:
         state = "ok"
         day_tag = f" · 剩{int(min_days)}天" if (min_days is not None and min_days > 0) else ""
-        summary = f"{avail}/{total_acc} Pro 正常{day_tag}"
-    return {"state": state, "summary": summary, "detail": ", ".join(emails)}
+        summary = f"{avail}/{total_acc}{tier_prefix} 正常{day_tag}"
+    detail = ", ".join(f"{e}({tier_map[e.lower()]})" if e.lower() in tier_map else e for e in emails)
+    return {"state": state, "summary": summary, "detail": detail}
 
 
 def refresh_accounts_once(
@@ -282,6 +401,7 @@ def refresh_accounts_once(
     notify_tray: Callable[[str, str], Any],
 ) -> None:
     now = time.time()
+    google_tiers = _get_google_tier_map()
     for svc in services:
         sid = svc["id"]
         rt = runtime_cache.get(sid) or {}
@@ -290,9 +410,9 @@ def refresh_accounts_once(
             continue
         try:
             if sid == "flow2api":
-                account_cache[sid] = _probe_flow2api(workspace_dir, now)
+                account_cache[sid] = _probe_flow2api(workspace_dir, now, google_tiers=google_tiers)
             elif sid == "flowmusic2api":
-                account_cache[sid] = _probe_flowmusic2api(workspace_dir, now)
+                account_cache[sid] = _probe_flowmusic2api(workspace_dir, now, google_tiers=google_tiers)
             elif sid == "muse2api":
                 account_cache[sid] = _probe_muse2api(workspace_dir, get_api_key)
             elif sid == "aistudio2api":

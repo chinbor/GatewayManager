@@ -8,6 +8,8 @@ __pycache__/
 
 # 本地运行态与测试产物
 .app-profile/
+profiles/
+account-profiles.json
 model-health.json
 test-results/
 settings.json

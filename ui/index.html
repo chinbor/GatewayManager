@@ -289,7 +289,8 @@
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: var(--r-lg);
-    overflow: hidden;
+    overflow-x: auto;
+    overflow-y: hidden;
     box-shadow: var(--shadow-1);
     flex-shrink: 0;
   }
@@ -342,6 +343,14 @@
     font-size: 11.5px;
     font-weight: 600;
     white-space: nowrap;
+  }
+  .tag-ellipsis {
+    display: inline-block;
+    max-width: 245px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: middle;
   }
   .tag-on { background: var(--success-soft); color: #067647; }
   .tag-off { background: var(--surface-2); color: var(--muted); }
@@ -1106,6 +1115,7 @@
       <button class="btn" id="btnCheckVer" onclick="checkVersions()">🔄 检查更新</button>
       <button class="btn" id="btnHealthSweep" onclick="toggleHealthSweep()" title="按 6 秒间隔低速串行测试各运行中网关的代表模型，更新模型健康状态">🩺 低速体检</button>
       <button class="btn" id="btnV1Gateway" onclick="openV1Gateway()" title="查看聚合网关的接入地址、API Key、可用端点与模型清单">🔌 聚合网关</button>
+      <button class="btn" id="btnAdminAuth" onclick="openAdminAuthModal()" title="统一管理 5 个网关的后台账号密码与永久免登录">🔐 后台密码</button>
       <button class="btn" id="btnTrimLogs" onclick="trimLogs()" title="单文件超 20MB 自动轮转，点击立即清理大日志">🧹 日志 (0M)</button>
     </div>
   </div>
@@ -1125,7 +1135,7 @@
       <div class="kpi-left">
         <span class="kpi-label">账号池健康度 & 剩余额度</span>
         <span class="kpi-val" id="kpiAccounts">9 个账号正常</span>
-        <span class="kpi-sub" id="kpiCredits">Flow 2100分 · Music 21060分</span>
+        <span class="kpi-sub" id="kpiCredits">Flow --分 · Music --分</span>
       </div>
       <div class="kpi-icon" style="background:#eff6ff;color:#2563eb;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M11 12l9-9 3 3-2 2-2-2-3 3"/></svg></div>
     </div>
@@ -1175,11 +1185,14 @@
         <div class="panel-title">
           <span>📋 实时网关日志控制台</span>
           <div class="log-tabs" id="logTabs">
-            <button class="log-tab active" onclick="selectLogTab('flow2api')">Flow2API</button>
-            <button class="log-tab" onclick="selectLogTab('aistudio2api')">AIStudio2API</button>
-            <button class="log-tab" onclick="selectLogTab('gemini2api')">Gemini2API</button>
-            <button class="log-tab" onclick="selectLogTab('flowmusic2api')">FlowMusic2API</button>
-            <button class="log-tab" onclick="selectLogTab('muse2api')">Muse2API</button>
+            <span style="font-size:11px;color:#64748b;padding:0 4px;font-weight:600;">Gemini</span>
+            <button class="log-tab" data-sid="aistudio2api" onclick="selectLogTab('aistudio2api')">AIStudio</button>
+            <button class="log-tab" data-sid="gemini2api" onclick="selectLogTab('gemini2api')">Gemini</button>
+            <button class="log-tab" data-sid="flowmusic2api" onclick="selectLogTab('flowmusic2api')">FlowMusic</button>
+            <button class="log-tab active" data-sid="flow2api" onclick="selectLogTab('flow2api')">Flow</button>
+            <span style="width:1px;height:14px;background:#cbd5e1;margin:0 4px;"></span>
+            <span style="font-size:11px;color:#64748b;padding:0 4px;font-weight:600;">Muse</span>
+            <button class="log-tab" data-sid="muse2api" onclick="selectLogTab('muse2api')">Muse</button>
           </div>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
@@ -1322,6 +1335,105 @@
   </div>
 </div>
 
+<!-- 弹窗：统一后台密码与永久免登录 -->
+<div class="overlay" id="adminAuthModal" onclick="if(event.target===this)closeModal('adminAuthModal')">
+  <div class="modal" style="max-width:640px;">
+    <div class="modal-head">
+      <span>🔐 后台密码与免登录设置</span>
+      <button class="btn btn-sm" onclick="closeModal('adminAuthModal')">关闭</button>
+    </div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
+      <div style="font-size:12px;color:#475569;line-height:1.65;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:4px;">
+        <div><strong>为什么分成三种免登录方式？</strong></div>
+        <div>• <strong>AIStudio / Gemini</strong>：原生支持「本机免登录」，仅放行本机访问，打开即用。</div>
+        <div>• <strong>Flow2API / FlowMusic2API</strong>：后台强制登录（且 Flow2API 重启会掉登录），开启下方「免密进后台」后，从管家点「后台」会自动静默登录直达主界面。</div>
+        <div>• <strong>Muse2API</strong>：无账号密码，后台与 API 共用独立密钥，浏览器记住后长期有效。</div>
+      </div>
+
+      <div>
+        <div style="font-size:12px;font-weight:600;color:#334155;margin-bottom:6px;">当前 5 个网关后台状态</div>
+        <div id="adminAuthStatusList" style="display:flex;flex-direction:column;gap:6px;font-size:12px;"></div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div>
+          <label style="display:block;font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">统一后台用户名</label>
+          <input type="text" id="aaUsername" placeholder="admin" style="width:100%;height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;">
+        </div>
+        <div>
+          <label style="display:block;font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">统一新密码（留空不修改）</label>
+          <input type="password" id="aaPassword" placeholder="留空表示保持当前密码不变" autocomplete="new-password" style="width:100%;height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;">
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;">
+        <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-size:13px;">
+          <span><strong>AIStudio2API / Gemini2API 本机免登录</strong><span style="display:block;font-size:11px;color:#64748b;">写入 ADMIN_AUTH_ENABLED=false，本机 127.0.0.1 免输密码且自动拒绝外部访问</span></span>
+          <input type="checkbox" id="aaLocalNoAuth" style="width:16px;height:16px;cursor:pointer;">
+        </label>
+        <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-size:13px;border-top:1px solid #e2e8f0;padding-top:8px;">
+          <span><strong>Flow2API / FlowMusic2API 管家一键免密进后台</strong><span style="display:block;font-size:11px;color:#64748b;">点击「后台」走本机代理自动静默登录，服务重启后自动无感续签</span></span>
+          <input type="checkbox" id="aaAutoLogin" style="width:16px;height:16px;cursor:pointer;">
+        </label>
+      </div>
+
+      <div style="border-top:1px solid #e2e8f0;padding-top:10px;">
+        <label style="display:block;font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">
+          Muse2API 独立密钥（MUSE2API_KEY，选填）
+          <span id="aaMuseHint" style="font-weight:400;color:#64748b;margin-left:6px;"></span>
+        </label>
+        <input type="password" id="aaMuseKey" placeholder="留空保持不变；注意此密钥同时用于 Muse2API 后台与 /v1 API" autocomplete="new-password" style="width:100%;height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;">
+      </div>
+
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+        <button class="btn" onclick="closeModal('adminAuthModal')">取消</button>
+        <button class="btn btn-primary" id="btnSaveAdminAuth" onclick="saveAdminAuth()">💾 保存并同步到各网关</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 弹窗：Google 四合一账号托管中心 -->
+<div class="overlay" id="accountSyncModal" onclick="if(event.target===this)closeModal('accountSyncModal')">
+  <div class="modal" style="max-width:760px;">
+    <div class="modal-head">
+      <span>🔑 Google 四合一账号托管中心</span>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button class="btn btn-sm btn-primary" id="btnSyncAllAccounts" onclick="runSyncAllAccounts()">🔄 全部同步</button>
+        <button class="btn btn-sm" onclick="closeModal('accountSyncModal')">关闭</button>
+      </div>
+    </div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+      <div style="font-size:12px;color:#475569;line-height:1.65;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:5px;">
+        <div><strong>1 处管理 4 个 Google 网关：</strong>① 添加邮箱 → ② 点「🌐 登录」在独立 Chrome 登一次（登完可关）→ ③ 点「🔄 同步」一键导入勾选的所有网关。</div>
+        <div><strong>智能双轨保活：</strong>AIStudio / Gemini 优先调用原生 Chrome 400 天长期导入（未命中自动回退独立环境 Cookie）；Flow / FlowMusic 由独立环境免扩展同步，失效时自动后台无窗续登。</div>
+        <div style="font-size:11px;color:#64748b;">🛡️ <strong>防风控保护</strong>：多号严格隔离独立环境；平时零后台打扰，自动续登仅在 Flow/FlowMusic 失效时触发（绝不覆写 AIStudio/Gemini 正常凭证，单号 60 分钟冷却，多号错峰）。</div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1.2fr 1fr auto;gap:8px;align-items:end;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;">
+        <div>
+          <label style="display:block;font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">添加 Google 账号邮箱</label>
+          <input type="email" id="asNewEmail" placeholder="example@gmail.com" style="width:100%;height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;">
+        </div>
+        <div>
+          <label style="display:block;font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">单号专用代理（可选，留空走默认）</label>
+          <input type="text" id="asNewProxy" placeholder="http://127.0.0.1:7897" style="width:100%;height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;">
+        </div>
+        <button class="btn btn-primary" style="height:34px;" onclick="addSyncAccount()">➕ 添加账号</button>
+        <div style="grid-column:1 / -1;display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:#334155;padding-top:2px;">
+          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="asNewAIStudio" checked> AIStudio2API</label>
+          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="asNewGemini" checked> Gemini2API</label>
+          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="asNewFlow2" checked> Flow2API</label>
+          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="asNewFlowMusic" checked> FlowMusic2API</label>
+          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:#0f766e;"><input type="checkbox" id="asNewAutoHeal" checked> 失效后台自动续登</label>
+        </div>
+      </div>
+
+      <div id="accountSyncList" style="display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto;"></div>
+    </div>
+  </div>
+</div>
+
 <script>
   let stateData = null;
   let lastSeq = -1;
@@ -1383,6 +1495,11 @@
     document.getElementById('kpiOnline').textContent = `${d.running_count} / ${d.total_count} 网关在线`;
     document.getElementById('kpiMem').textContent = `工作区网关总内存：${totalMem} MB`;
     document.getElementById('kpiAccounts').textContent = `${okServices} / ${d.total_count} 网关凭证健康`;
+    const f2Acc = (svcs.find(s => s.id === 'flow2api') || {}).account || {};
+    const fmAcc = (svcs.find(s => s.id === 'flowmusic2api') || {}).account || {};
+    const f2Pts = typeof f2Acc.credits === 'number' ? `${f2Acc.credits}分` : '--';
+    const fmPts = typeof fmAcc.credits === 'number' ? `${fmAcc.credits}分` : '--';
+    document.getElementById('kpiCredits').textContent = `Flow ${f2Pts} · Music ${fmPts}`;
     document.getElementById('kpiWatchdog').textContent = d.watchdog_enabled !== false
       ? `守护开启 · 自愈 ${d.total_watchdog_restarts || 0} 次`
       : '崩溃自愈已关闭';
@@ -1390,9 +1507,26 @@
     document.getElementById('kpiLogSize').textContent = `文/图/视频/音乐 · 日志共 ${d.total_log_mb || 0} MB`;
     document.getElementById('lastRefreshTime').textContent = `更新于 ${d.timestamp || ''}`;
 
-    // 主表格渲染
-    const tbody = document.getElementById('tbody');
-    tbody.innerHTML = svcs.map(s => {
+    // 主表格按体系分组渲染：Gemini (AIStudio / Gemini / FlowMusic / Flow) 与 Muse (Muse2API)
+    const SERVICE_GROUPS = [
+      {
+        key: 'gemini',
+        title: 'Gemini',
+        subtitle: 'Google 生态 · AIStudio / Gemini / FlowMusic / Flow',
+        ids: ['aistudio2api', 'gemini2api', 'flowmusic2api', 'flow2api'],
+        actionHtml: `<button class="btn btn-sm btn-primary" onclick="openAccountSyncModal()" title="统一导入与自动续登 Gemini 生态下 4 个网关的 Google 账号">🔑 账号托管</button>`,
+      },
+      {
+        key: 'muse',
+        title: 'Muse',
+        subtitle: 'Muse AI 生态 · 独立账号与密钥',
+        ids: ['muse2api'],
+        actionHtml: '',
+      },
+    ];
+
+    const svcMap = Object.fromEntries(svcs.map(s => [s.id, s]));
+    const renderServiceRow = (s) => {
       const isRun = s.running;
       const wdTag = s.watchdog_restarts ? ` · 自愈${s.watchdog_restarts}次` : '';
       let runHtml = '';
@@ -1406,7 +1540,8 @@
 
       const acc = s.account || {};
       const accCls = acc.state === 'ok' ? 'tag-on' : (acc.state === 'warn' ? 'tag-warn' : (acc.state === 'err' ? 'tag-err' : 'tag-off'));
-      const accHtml = `<span class="tag ${accCls}" title="${acc.detail || ''}">${acc.summary || '-'}</span>`;
+      const accTitle = escapeHtml([acc.summary || '', acc.detail || ''].filter(Boolean).join('\n'));
+      const accHtml = `<span class="tag tag-ellipsis ${accCls}" title="${accTitle}">${escapeHtml(acc.summary || '-')}</span>`;
 
       const v = s.version || {};
       let verBtn = '';
@@ -1423,7 +1558,7 @@
 
       return `
         <tr>
-          <td>
+          <td style="padding-left:22px;">
             <div class="svc-name">${s.name}</div>
             <div class="svc-desc">${s.desc}</div>
           </td>
@@ -1453,26 +1588,59 @@
           </td>
         </tr>
       `;
+    };
+
+    const tbody = document.getElementById('tbody');
+    tbody.innerHTML = SERVICE_GROUPS.map(g => {
+      const groupSvcs = g.ids.map(id => svcMap[id]).filter(Boolean);
+      if (!groupSvcs.length) return '';
+      const runCnt = groupSvcs.filter(s => s.running).length;
+      const headerRow = `
+        <tr style="background:#f8fafc;">
+          <td colspan="7" style="padding:8px 14px;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span style="font-weight:700;font-size:13px;color:#0f172a;">${g.title}</span>
+                <span style="font-size:11px;color:#64748b;">${g.subtitle}</span>
+                <span style="font-size:11px;color:#0f766e;background:#f0fdfa;border:1px solid #ccfbf1;padding:1px 7px;border-radius:999px;">${runCnt}/${groupSvcs.length} 在线</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">${g.actionHtml}</div>
+            </div>
+          </td>
+        </tr>
+      `;
+      return headerRow + groupSvcs.map(renderServiceRow).join('');
     }).join('');
 
-    // 右下栏：账号凭证有效期明细与快捷测试
+    // 右下栏：按 Gemini / Muse 分组展示账号凭证有效期明细与快捷测试
     const inspector = document.getElementById('inspectorList');
-    inspector.innerHTML = svcs.map(s => {
-      const acc = s.account || {};
-      const dotCls = acc.state === 'ok' ? 'dot-on' : (acc.state === 'warn' ? 'dot-warn' : 'dot-err');
-      return `
-        <div class="acc-item">
-          <div class="acc-item-left">
-            <div class="acc-item-title">
-              <span class="dot ${dotCls}"></span>
-              <span>${s.name}</span>
-              <span style="color:#64748b;font-weight:500;">(${acc.summary || '-'})</span>
-            </div>
-            <div class="acc-item-emails">${acc.detail || '暂无账号明细'}</div>
-          </div>
-          <button class="btn btn-sm" onclick="openTestModal('${s.id}', '${s.name}')">⚡ 测模型</button>
+    inspector.innerHTML = SERVICE_GROUPS.map(g => {
+      const groupSvcs = g.ids.map(id => svcMap[id]).filter(Boolean);
+      if (!groupSvcs.length) return '';
+      const grpHead = `
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 2px 2px;font-size:11px;font-weight:700;color:#475569;letter-spacing:0.3px;">
+          <span>${g.title} 生态</span>
+          ${g.key === 'gemini' ? `<a href="javascript:void(0)" onclick="openAccountSyncModal()" style="color:#2563eb;text-decoration:none;font-weight:600;">🔑 账号托管</a>` : ''}
         </div>
       `;
+      const itemsHtml = groupSvcs.map(s => {
+        const acc = s.account || {};
+        const dotCls = acc.state === 'ok' ? 'dot-on' : (acc.state === 'warn' ? 'dot-warn' : 'dot-err');
+        return `
+          <div class="acc-item">
+            <div class="acc-item-left">
+              <div class="acc-item-title">
+                <span class="dot ${dotCls}"></span>
+                <span>${s.name}</span>
+                <span style="color:#64748b;font-weight:500;">(${acc.summary || '-'})</span>
+              </div>
+              <div class="acc-item-emails" title="${escapeHtml(acc.detail || '')}">${escapeHtml(acc.detail || '暂无账号明细')}</div>
+            </div>
+            <button class="btn btn-sm" onclick="openTestModal('${s.id}', '${s.name}')">⚡ 测模型</button>
+          </div>
+        `;
+      }).join('');
+      return grpHead + itemsHtml;
     }).join('');
   }
 
@@ -1488,9 +1656,8 @@
   async function selectLogTab(id) {
     currentLogServiceId = id;
     const tabs = document.querySelectorAll('#logTabs .log-tab');
-    const order = ['flow2api', 'aistudio2api', 'gemini2api', 'flowmusic2api', 'muse2api'];
-    tabs.forEach((btn, idx) => {
-      btn.classList.toggle('active', order[idx] === id);
+    tabs.forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.sid === id);
     });
     await refreshEmbeddedLog();
   }
@@ -2151,6 +2318,230 @@ curl ${base}/images/tasks/<任务id> \\
       btn.disabled = false;
       btn.textContent = '🚀 发送测试请求';
     }
+  }
+
+  function renderAdminAuthState(st) {
+    if (!st) return;
+    document.getElementById('aaUsername').value = st.unified_username || 'admin';
+    document.getElementById('aaPassword').value = '';
+    document.getElementById('aaMuseKey').value = '';
+    document.getElementById('aaLocalNoAuth').checked = !!st.local_no_auth;
+    document.getElementById('aaAutoLogin').checked = !!st.auto_login_enabled;
+    document.getElementById('aaMuseHint').textContent = st.muse_has_key ? `(当前: ${st.muse_key_masked})` : '(未配置)';
+    const list = document.getElementById('adminAuthStatusList');
+    list.innerHTML = (st.gateways || []).map(g => `
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 10px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;">
+        <div><strong>${escapeHtml(g.name)}</strong> <span style="color:#64748b;margin-left:6px;">用户: ${escapeHtml(g.username || '-')}</span></div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="color:#0f766e;background:#f0fdfa;border:1px solid #ccfbf1;padding:2px 8px;border-radius:999px;font-size:11px;">${escapeHtml(g.mode || '')}</span>
+          <span style="color:${g.has_password ? '#047857' : '#b45309'};font-size:11px;">${g.has_password ? '已设密钥/密码' : '未设置'}</span>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  async function openAdminAuthModal() {
+    document.getElementById('adminAuthModal').classList.add('show');
+    document.getElementById('adminAuthStatusList').innerHTML = '<div style="color:#64748b;">正在读取各网关后台配置...</div>';
+    try {
+      const r = await fetch('/api/admin-auth');
+      const d = await r.json();
+      if (d.ok) renderAdminAuthState(d.state);
+      else toast('读取后台配置失败', false);
+    } catch (e) {
+      toast('读取后台配置异常: ' + e, false);
+    }
+  }
+
+  async function saveAdminAuth() {
+    const btn = document.getElementById('btnSaveAdminAuth');
+    btn.disabled = true;
+    btn.textContent = '⏳ 正在同步并重启受影响网关...';
+    mutatingCount++;
+    try {
+      const payload = {
+        username: document.getElementById('aaUsername').value.trim() || 'admin',
+        password: document.getElementById('aaPassword').value,
+        local_no_auth: document.getElementById('aaLocalNoAuth').checked,
+        auto_login_enabled: document.getElementById('aaAutoLogin').checked,
+        muse_key: document.getElementById('aaMuseKey').value.trim(),
+      };
+      const d = await postJson('/api/admin-auth', payload);
+      toast(d.message || (d.ok ? '已保存' : '保存失败'), d.ok);
+      if (d.state) renderAdminAuthState(d.state);
+      if (d.status) applyState(d.status);
+    } catch (e) {
+      toast('保存失败: ' + e, false);
+    } finally {
+      mutatingCount = Math.max(0, mutatingCount - 1);
+      btn.disabled = false;
+      btn.textContent = '💾 保存并同步到各网关';
+    }
+  }
+
+  function renderAccountSyncState(st) {
+    const box = document.getElementById('accountSyncList');
+    if (!st) return;
+    const allBtn = document.getElementById('btnSyncAllAccounts');
+    if (allBtn) {
+      allBtn.disabled = !!st.healing;
+      allBtn.textContent = st.healing ? '⏳ 批量同步中...' : '🔄 全部同步';
+    }
+    if (!st.chrome_available) {
+      box.innerHTML = '<div style="color:#b91c1c;font-size:12px;">未检测到本机 Chrome 或 Edge 浏览器，无法启动独立登录窗口。</div>';
+      return;
+    }
+    const list = st.accounts || [];
+    if (!list.length) {
+      box.innerHTML = '<div style="color:#64748b;font-size:12px;padding:12px;text-align:center;">暂无已纳管账号，请在上方输入 Google 邮箱添加。</div>';
+      return;
+    }
+    box.innerHTML = list.map(a => {
+      const em = escapeHtml(a.email);
+      const jsEm = JSON.stringify(a.email).replace(/"/g, '&quot;');
+      const statusColor = a.last_status === 'ok' ? '#047857' : (a.last_status === 'err' ? '#b91c1c' : '#b45309');
+      const syncTime = a.last_sync_at ? new Date(a.last_sync_at * 1000).toLocaleString() : '从未同步';
+      const cdTag = a.cooldown_left_min > 0 ? `<span style="font-size:11px;color:#64748b;background:#f1f5f9;padding:1px 6px;border-radius:999px;">防风控冷却 ${a.cooldown_left_min}m</span>` : '';
+      const profTag = a.profile_ready
+        ? `<span style="font-size:11px;color:#0f766e;background:#f0fdfa;border:1px solid #ccfbf1;padding:1px 6px;border-radius:999px;">✅ 支持后台无窗续登</span>`
+        : `<span style="font-size:11px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;padding:1px 6px;border-radius:999px;">⚠️ 需先登录一次</span>`;
+      const tierStyles = {
+        Ultra: 'color:#b45309;background:#fef3c7;border:1px solid #fcd34d;',
+        Pro: 'color:#6d28d9;background:#f5f3ff;border:1px solid #ddd6fe;',
+        Plus: 'color:#1d4ed8;background:#eff6ff;border:1px solid #bfdbfe;',
+        Free: 'color:#475569;background:#f1f5f9;border:1px solid #cbd5e1;',
+      };
+      const tierTag = a.tier
+        ? `<span style="font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;${tierStyles[a.tier] || tierStyles.Free}">${escapeHtml(a.tier)}</span>`
+        : `<span style="font-size:11px;color:#94a3b8;background:#f8fafc;border:1px solid #e2e8f0;padding:1px 6px;border-radius:999px;">未知订阅</span>`;
+      const openTag = a.browser_open
+        ? `<span style="font-size:11px;color:#1d4ed8;background:#eff6ff;border:1px solid #bfdbfe;padding:1px 6px;border-radius:999px;">登录窗口已开</span>`
+        : '';
+      return `
+        <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;background:#fff;display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <strong style="font-size:13px;">${em}</strong>
+              ${tierTag}${profTag}${openTag}${cdTag}
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button class="btn btn-sm" onclick="openSyncLogin(${jsEm})">🌐 登录</button>
+              <button class="btn btn-sm btn-primary" onclick="runSyncAccount(${jsEm}, this)">🔄 同步</button>
+              <button class="btn btn-sm btn-danger" onclick="deleteSyncAccount(${jsEm})">删除</button>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;color:#334155;">
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_aistudio2api ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_aistudio2api', this.checked)"> AIStudio2API</label>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_gemini2api ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_gemini2api', this.checked)"> Gemini2API</label>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_flow2api ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_flow2api', this.checked)"> Flow2API</label>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_flowmusic2api ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_flowmusic2api', this.checked)"> FlowMusic2API</label>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:#0f766e;"><input type="checkbox" ${a.auto_heal ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'auto_heal', this.checked)"> 失效后台自动续登</label>
+            ${a.proxy_url ? `<span style="color:#64748b;">代理: ${escapeHtml(a.proxy_url)}</span>` : ''}
+          </div>
+          <div style="font-size:11px;color:${statusColor};line-height:1.5;word-break:break-word;overflow-wrap:anywhere;">
+            <span>[${escapeHtml(syncTime)}]</span> ${escapeHtml(a.last_message || '就绪')}
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  async function openAccountSyncModal() {
+    document.getElementById('accountSyncModal').classList.add('show');
+    document.getElementById('accountSyncList').innerHTML = '<div style="color:#64748b;font-size:12px;">正在加载账号列表...</div>';
+    try {
+      const r = await fetch('/api/account-sync');
+      const d = await r.json();
+      if (d.ok) renderAccountSyncState(d.state);
+      else toast('加载账号列表失败', false);
+    } catch (e) {
+      toast('加载账号列表异常: ' + e, false);
+    }
+  }
+
+  async function addSyncAccount() {
+    const email = document.getElementById('asNewEmail').value.trim();
+    if (!email || !email.includes('@')) { toast('请输入有效的 Google 邮箱', false); return; }
+    const d = await postJson('/api/account-sync/save', {
+      email,
+      proxy_url: document.getElementById('asNewProxy').value.trim(),
+      sync_aistudio2api: document.getElementById('asNewAIStudio').checked,
+      sync_gemini2api: document.getElementById('asNewGemini').checked,
+      sync_flow2api: document.getElementById('asNewFlow2').checked,
+      sync_flowmusic2api: document.getElementById('asNewFlowMusic').checked,
+      auto_heal: document.getElementById('asNewAutoHeal').checked,
+    });
+    toast(d.message || (d.ok ? '已添加' : '添加失败'), d.ok);
+    if (d.ok) {
+      document.getElementById('asNewEmail').value = '';
+      document.getElementById('asNewProxy').value = '';
+    }
+    if (d.state) renderAccountSyncState(d.state);
+  }
+
+  async function updateSyncFlag(email, field, val) {
+    const payload = { email };
+    payload[field] = val;
+    const d = await postJson('/api/account-sync/save', payload);
+    if (!d.ok) toast(d.message || '更新失败', false);
+    if (d.state) renderAccountSyncState(d.state);
+  }
+
+  async function openSyncLogin(email) {
+    const d = await postJson('/api/account-sync/login', { email });
+    toast(d.message || (d.ok ? '已打开浏览器' : '启动失败'), d.ok);
+    if (d.state) renderAccountSyncState(d.state);
+  }
+
+  async function runSyncAccount(email, btn) {
+    const oldText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ 同步中...'; }
+    mutatingCount++;
+    try {
+      const d = await postJson('/api/account-sync/sync', { email });
+      toast(d.message || (d.ok ? '同步完成' : '同步失败'), d.ok);
+      if (d.state) renderAccountSyncState(d.state);
+      if (d.status) applyState(d.status);
+    } catch (e) {
+      toast('同步异常: ' + e, false);
+    } finally {
+      mutatingCount = Math.max(0, mutatingCount - 1);
+      if (btn) { btn.disabled = false; btn.textContent = oldText; }
+    }
+  }
+
+  async function runSyncAllAccounts() {
+    const d = await postJson('/api/account-sync/sync-all', {});
+    toast(d.message || (d.ok ? '已启动批量同步' : '启动失败'), d.ok);
+    if (d.state) renderAccountSyncState(d.state);
+    if (d.ok) {
+      clearInterval(window._syncAllTimer);
+      window._syncAllTimer = setInterval(async () => {
+        if (!document.getElementById('accountSyncModal').classList.contains('show')) {
+          clearInterval(window._syncAllTimer);
+          return;
+        }
+        try {
+          const r = await fetch('/api/account-sync');
+          const res = await r.json();
+          if (res.ok && res.state) {
+            renderAccountSyncState(res.state);
+            if (!res.state.healing) {
+              clearInterval(window._syncAllTimer);
+              pollStatus();
+              toast('全部账号串行同步已完成', true);
+            }
+          }
+        } catch (e) {}
+      }, 2500);
+    }
+  }
+
+  async function deleteSyncAccount(email) {
+    if (!confirm(`确定移除账号 ${email} 的同步管理吗？（不会删除上游网关里已有的账号）`)) return;
+    const d = await postJson('/api/account-sync/delete', { email, remove_profile: false });
+    toast(d.message || '已移除', d.ok);
+    if (d.state) renderAccountSyncState(d.state);
   }
 
   function closeModal(id) {

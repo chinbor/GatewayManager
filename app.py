@@ -28,7 +28,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from core import account_probe, health_check_runner, model_catalog, model_tester, updater, v1_gateway
+from core import account_probe, account_sync, admin_auth, health_check_runner, model_catalog, model_tester, updater, v1_gateway
 from core.config import load_services
 
 MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -76,7 +76,36 @@ _SETTINGS: dict[str, Any] = {
     "v1_api_key": "",
     # 异步任务并发上限（运行时可通过面板修改）
     "v1_max_concurrent": 4,
+    # 5 个网关后台统一凭据与免登录设置
+    "admin_auth": {
+        "username": "admin",
+        "password": "",
+        "local_no_auth": True,
+        "auto_login_enabled": True,
+    },
 }
+
+_ADMIN_PROXY = admin_auth.AdminProxyManager(WORKSPACE_DIR, lambda: _SETTINGS)
+
+
+def _get_gateway_admin_token(sid: str) -> str:
+    return _ADMIN_PROXY._ensure_session(sid).get("token", "")
+
+
+def _on_after_account_sync() -> None:
+    try:
+        _refresh_accounts_once()
+    except Exception:
+        pass
+
+
+_ACCOUNT_SYNC = account_sync.AccountSyncManager(
+    manager_dir=MANAGER_DIR,
+    workspace_dir=WORKSPACE_DIR,
+    default_proxy_url=PROXY_URL,
+    admin_token_getter=_get_gateway_admin_token,
+    on_after_sync=_on_after_account_sync,
+)
 
 _WEBVIEW_WINDOW: Any = None
 _TRAY_ICON: Any = None
@@ -718,6 +747,15 @@ def _background_monitor_loop() -> None:
         tick += 1
         if tick % 3 == 0:
             _refresh_accounts_once()
+        if tick % 30 == 0:
+            f2_state = (_ACCOUNT_CACHE.get("flow2api") or {}).get("state")
+            fm_state = (_ACCOUNT_CACHE.get("flowmusic2api") or {}).get("state")
+            f2_running = bool((_RUNTIME_CACHE.get("flow2api") or {}).get("running"))
+            fm_running = bool((_RUNTIME_CACHE.get("flowmusic2api") or {}).get("running"))
+            _ACCOUNT_SYNC.trigger_auto_heal_if_needed(
+                flow2api_bad=f2_running and f2_state == "err",
+                flowmusic_bad=fm_running and fm_state in ("warn", "err"),
+            )
         if tick % 15 == 0:
             _rotate_logs_if_needed(force_trim=False)
         if tick >= update_check_at:
@@ -1166,7 +1204,8 @@ def get_fast_status() -> dict[str, Any]:
             "name": svc["name"],
             "desc": svc["desc"],
             "port": svc["port"],
-            "admin_url": svc["admin_url"],
+            "admin_url": _ADMIN_PROXY.get_effective_admin_url(sid, svc["admin_url"]),
+            "raw_admin_url": svc["admin_url"],
             "running": running,
             "pending": _PENDING_ACTION.get(sid),
             "pid": rt.get("pid"),
@@ -1308,6 +1347,14 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "gateway": _v1_gateway_info()})
             return
 
+        if path == "/api/admin-auth":
+            self._send_json({"ok": True, "state": admin_auth.get_admin_auth_state(WORKSPACE_DIR, _SETTINGS)})
+            return
+
+        if path == "/api/account-sync":
+            self._send_json({"ok": True, "state": _ACCOUNT_SYNC.list_state()})
+            return
+
         if path == "/api/logs":
             qs = urllib.parse.parse_qs(parsed.query)
             sid = (qs.get("id") or [""])[0]
@@ -1423,6 +1470,69 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/v1-gateway":
             self._send_json({"ok": True, "gateway": _v1_gateway_info()})
+            return
+
+        if path == "/api/admin-auth":
+            def _restart_if_running(sid: str) -> tuple[bool, str]:
+                svc = next((s for s in SERVICES if s["id"] == sid), None)
+                if not svc:
+                    return False, "未知服务"
+                if not bool((_RUNTIME_CACHE.get(sid) or {}).get("running")):
+                    return True, "未运行，下次启动生效"
+                return _restart_service_sync(svc)
+
+            ok, msg, _ = admin_auth.apply_admin_auth_settings(
+                WORKSPACE_DIR,
+                _SETTINGS,
+                payload,
+                restart_fn=_restart_if_running,
+                proxy_manager=_ADMIN_PROXY,
+            )
+            _save_settings()
+            _bump_seq()
+            self._send_json({
+                "ok": ok,
+                "message": msg,
+                "state": admin_auth.get_admin_auth_state(WORKSPACE_DIR, _SETTINGS),
+                "status": get_fast_status(),
+            })
+            return
+
+        if path == "/api/account-sync/save":
+            ok, msg = _ACCOUNT_SYNC.upsert_account(payload)
+            self._send_json({"ok": ok, "message": msg, "state": _ACCOUNT_SYNC.list_state()})
+            return
+
+        if path == "/api/account-sync/delete":
+            ok, msg = _ACCOUNT_SYNC.delete_account(
+                str(payload.get("email") or ""),
+                remove_profile=bool(payload.get("remove_profile", False)),
+            )
+            self._send_json({"ok": ok, "message": msg, "state": _ACCOUNT_SYNC.list_state()})
+            return
+
+        if path == "/api/account-sync/login":
+            ok, msg = _ACCOUNT_SYNC.open_login_browser(str(payload.get("email") or ""))
+            self._send_json({"ok": ok, "message": msg, "state": _ACCOUNT_SYNC.list_state()})
+            return
+
+        if path == "/api/account-sync/sync":
+            ok, msg = _ACCOUNT_SYNC.sync_account(str(payload.get("email") or ""), is_auto_heal=False)
+            self._send_json({
+                "ok": ok,
+                "message": msg,
+                "state": _ACCOUNT_SYNC.list_state(),
+                "status": get_fast_status(),
+            })
+            return
+
+        if path == "/api/account-sync/sync-all":
+            ok, msg = _ACCOUNT_SYNC.sync_all_accounts()
+            self._send_json({
+                "ok": ok,
+                "message": msg,
+                "state": _ACCOUNT_SYNC.list_state(),
+            })
             return
 
         if path == "/api/v1-gateway/key":
@@ -1632,6 +1742,8 @@ def main() -> None:
             return
 
     threading.Thread(target=_background_monitor_loop, daemon=True).start()
+
+    _ADMIN_PROXY.start()
 
     server = ThreadingHTTPServer(("127.0.0.1", SERVER_PORT), ManagerRequestHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()

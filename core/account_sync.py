@@ -1,0 +1,1089 @@
+# -*- coding: utf-8 -*-
+"""
+多账号持久化 Chrome Profile 同步与按需低频防风控保活模块。
+
+设计要点：
+1. 使用本机正版 Chrome + 独立 --user-data-dir（不注入 webdriver 标记，避免 Google 拦截登录）。
+2. 纯标准库 CDP (Chrome DevTools Protocol) 客户端，零额外第三方依赖。
+3. 支持多账号隔离：每个邮箱独立 Profile 目录、独立同步开关（Flow2API / FlowMusic2API）、可选独立代理。
+4. 防风控机制：平时零介入，仅在人工点击同步或网关巡检发现失效时按需急救；全局串行锁 + 单号 60 分钟冷却 + 账号间随机错峰。
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import random
+import re
+import shutil
+import socket
+import sqlite3
+import struct
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from typing import Any
+
+AUTO_HEAL_COOLDOWN_SEC = 3600  # 单账号自动急救冷却 60 分钟
+FLOW_URL = "https://flow.google.com/projects"
+FLOWMUSIC_URL = "https://www.flowmusic.app/"
+
+CHROME_CANDIDATES = (
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Google\Chrome\Application\chrome.exe"),
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+)
+
+
+def find_system_chrome() -> str:
+    for p in CHROME_CANDIDATES:
+        if p and os.path.isfile(p):
+            return p
+    return shutil.which("chrome") or shutil.which("msedge") or ""
+
+
+def _safe_profile_dirname(email: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "_", email.strip().lower()).strip("._-")
+    if not cleaned:
+        cleaned = "account"
+    short_hash = hashlib.sha1(email.strip().lower().encode("utf-8")).hexdigest()[:8]
+    return f"{cleaned[:48]}_{short_hash}"
+
+
+def _pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+# ==================== 轻量 RFC6455 CDP 客户端（纯标准库） ====================
+
+
+class _SimpleCDPClient:
+    def __init__(self, ws_url: str, timeout: float = 15.0) -> None:
+        parsed = urllib.parse.urlparse(ws_url)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 80
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.sock.settimeout(timeout)
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        req = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host}:{port}\r\n"
+            f"Upgrade: websocket\r\n"
+            f"Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            f"Sec-WebSocket-Version: 13\r\n\r\n"
+        )
+        self.sock.sendall(req.encode("ascii"))
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise RuntimeError("CDP WebSocket 握手失败")
+            buf += chunk
+        header_end = buf.index(b"\r\n\r\n") + 4
+        header_text = buf[:header_end].decode("latin1", errors="replace")
+        if "101" not in header_text.splitlines()[0]:
+            raise RuntimeError(f"CDP 握手非 101: {header_text.splitlines()[0]}")
+        self._buf = buf[header_end:]
+        self._msg_id = 0
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+    def _recv_exact(self, n: int) -> bytes:
+        while len(self._buf) < n:
+            chunk = self.sock.recv(max(4096, n - len(self._buf)))
+            if not chunk:
+                raise RuntimeError("CDP 连接提前关闭")
+            self._buf += chunk
+        data = self._buf[:n]
+        self._buf = self._buf[n:]
+        return data
+
+    def _send_text(self, text: str) -> None:
+        payload = text.encode("utf-8")
+        mask_key = os.urandom(4)
+        header = bytearray([0x81])  # FIN + text frame
+        length = len(payload)
+        if length < 126:
+            header.append(0x80 | length)
+        elif length < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", length))
+        header.extend(mask_key)
+        masked = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
+        self.sock.sendall(bytes(header) + masked)
+
+    def _recv_frame(self) -> tuple[int, bytes]:
+        b1, b2 = self._recv_exact(2)
+        opcode = b1 & 0x0F
+        masked = bool(b2 & 0x80)
+        length = b2 & 0x7F
+        if length == 126:
+            length = struct.unpack("!H", self._recv_exact(2))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", self._recv_exact(8))[0]
+        mask_key = self._recv_exact(4) if masked else b""
+        data = self._recv_exact(length)
+        if masked:
+            data = bytes(b ^ mask_key[i % 4] for i, b in enumerate(data))
+        return opcode, data
+
+    def _recv_message(self) -> str:
+        chunks: list[bytes] = []
+        while True:
+            opcode, data = self._recv_frame()
+            if opcode == 0x8:  # close
+                raise RuntimeError("CDP WebSocket 已关闭")
+            if opcode == 0x9:  # ping -> pong
+                continue
+            if opcode in (0x1, 0x0):
+                chunks.append(data)
+                try:
+                    return b"".join(chunks).decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+
+    def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = 15.0) -> dict[str, Any]:
+        self._msg_id += 1
+        cid = self._msg_id
+        self._send_text(json.dumps({"id": cid, "method": method, "params": params or {}}))
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            raw = self._recv_message()
+            try:
+                obj = json.loads(raw)
+            except Exception:
+                continue
+            if obj.get("id") == cid:
+                if "error" in obj:
+                    raise RuntimeError(f"CDP {method} 报错: {obj['error']}")
+                return obj.get("result") or {}
+        raise TimeoutError(f"CDP {method} 超时")
+
+
+def _is_cdp_port_ready(port: int) -> bool:
+    if port <= 0:
+        return False
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"http://127.0.0.1:{port}/json/version", timeout=1.2) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def _wait_cdp_ws_url(port: int, timeout: float = 15.0, proc: subprocess.Popen[Any] | None = None) -> str:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc is not None and proc.poll() is not None:
+            raise RuntimeError(f"Chrome 进程提前退出 (code={proc.returncode})，可能 Profile 目录仍被刚关闭的窗口占用")
+        try:
+            with opener.open(f"http://127.0.0.1:{port}/json/list", timeout=2) as r:
+                tabs = json.loads(r.read().decode("utf-8"))
+            for t in tabs:
+                if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
+                    return str(t["webSocketDebuggerUrl"])
+        except Exception:
+            pass
+        time.sleep(0.35)
+    raise RuntimeError(f"等待 Chrome CDP(:{port}) 就绪超时")
+
+
+def _cdp_open_tabs(port: int, extra_urls: list[str]) -> None:
+    if not extra_urls:
+        return
+    ws_url = _wait_cdp_ws_url(port, timeout=10.0)
+    cdp = _SimpleCDPClient(ws_url, timeout=10.0)
+    try:
+        for u in extra_urls:
+            try:
+                cdp.call("Target.createTarget", {"url": u}, timeout=8.0)
+            except Exception:
+                pass
+    finally:
+        cdp.close()
+
+
+def _cdp_collect_cookies(port: int) -> list[dict[str, Any]]:
+    ws_url = _wait_cdp_ws_url(port, timeout=15.0)
+    cdp = _SimpleCDPClient(ws_url, timeout=15.0)
+    try:
+        try:
+            res = cdp.call("Storage.getCookies", {})
+            cookies = res.get("cookies") or []
+        except Exception:
+            res = cdp.call("Network.getAllCookies", {})
+            cookies = res.get("cookies") or []
+        return list(cookies)
+    finally:
+        cdp.close()
+
+
+def _normalize_chrome_cookies(raw_cookies: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for c in raw_cookies:
+        name = str(c.get("name") or "")
+        value = str(c.get("value") or "")
+        domain = str(c.get("domain") or "")
+        if not name or not domain:
+            continue
+        item: dict[str, Any] = {
+            "name": name,
+            "value": value,
+            "domain": domain,
+            "path": str(c.get("path") or "/"),
+            "hostOnly": not domain.startswith("."),
+            "httpOnly": bool(c.get("httpOnly", False)),
+            "secure": bool(c.get("secure", False)),
+            "session": bool(c.get("session", False)),
+        }
+        if c.get("sameSite"):
+            item["sameSite"] = str(c["sameSite"]).lower()
+        exp = c.get("expires")
+        if isinstance(exp, (int, float)) and exp > 0:
+            item["expirationDate"] = float(exp)
+        out.append(item)
+    return out
+
+
+def _filter_flow2api_cookies(cookies: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    kept: list[dict[str, Any]] = []
+    for c in cookies:
+        dom = c.get("domain", "").lower().lstrip(".")
+        if (
+            dom == "google.com"
+            or dom.endswith(".google.com")
+            or dom == "labs.google"
+            or dom.endswith(".labs.google")
+            or dom.endswith(".googleusercontent.com")
+        ):
+            kept.append(c)
+    return kept
+
+
+def _filter_flowmusic_cookies(cookies: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    kept: list[dict[str, Any]] = []
+    for c in cookies:
+        dom = c.get("domain", "").lower().lstrip(".")
+        if dom == "flowmusic.app" or dom.endswith(".flowmusic.app"):
+            kept.append(c)
+    return kept
+
+
+# ==================== 账号中心管理器 ====================
+
+
+class AccountSyncManager:
+    def __init__(
+        self,
+        manager_dir: str,
+        workspace_dir: str,
+        default_proxy_url: str,
+        admin_token_getter: Callable[[str], str],
+        on_after_sync: Callable[[], None] | None = None,
+    ) -> None:
+        self.manager_dir = manager_dir
+        self.workspace_dir = workspace_dir
+        self.default_proxy_url = default_proxy_url
+        self.admin_token_getter = admin_token_getter
+        self.on_after_sync = on_after_sync
+        self.store_path = os.path.join(manager_dir, "account-profiles.json")
+        self.profiles_root = os.path.join(manager_dir, "profiles")
+        self._lock = threading.Lock()
+        self._sync_lock = threading.Lock()
+        self._accounts: list[dict[str, Any]] = []
+        self._headed: dict[str, dict[str, Any]] = {}  # email -> {proc, port, started_at}
+        self._healing = False
+        self._load()
+
+    def _load(self) -> None:
+        if os.path.isfile(self.store_path):
+            try:
+                with open(self.store_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, list):
+                    self._accounts = data
+                    return
+            except Exception:
+                pass
+        self._accounts = []
+        self._seed_existing_emails()
+
+    def _seed_existing_emails(self) -> None:
+        """首次启动时自动发现已有网关数据库中的邮箱（不读取任何密码/Cookie）。"""
+        seen: dict[str, dict[str, bool]] = {}
+        f2_db = os.path.join(self.workspace_dir, "Gateway", "Flow2API", "data", "flow.db")
+        if os.path.isfile(f2_db):
+            try:
+                with sqlite3.connect(f2_db, timeout=3) as conn:
+                    for (em,) in conn.execute("SELECT email FROM tokens WHERE email IS NOT NULL AND email != ''"):
+                        e = str(em).strip().lower()
+                        if "@" in e and not e.endswith("@flow.local"):
+                            seen.setdefault(e, {"flow2api": False, "flowmusic2api": False})["flow2api"] = True
+            except Exception:
+                pass
+        fm_db = os.path.join(self.workspace_dir, "Gateway", "FlowMusic2API", "data", "flowmusic2api.db")
+        if os.path.isfile(fm_db):
+            try:
+                with sqlite3.connect(fm_db, timeout=3) as conn:
+                    for (em,) in conn.execute("SELECT email FROM accounts WHERE email IS NOT NULL AND email != ''"):
+                        e = str(em).strip().lower()
+                        if "@" in e:
+                            seen.setdefault(e, {"flow2api": False, "flowmusic2api": False})["flowmusic2api"] = True
+            except Exception:
+                pass
+        if seen:
+            for em, flags in sorted(seen.items()):
+                self._accounts.append({
+                    "email": em,
+                    "profile_dir": _safe_profile_dirname(em),
+                    "sync_aistudio2api": True,
+                    "sync_gemini2api": True,
+                    "sync_flow2api": flags["flow2api"],
+                    "sync_flowmusic2api": flags["flowmusic2api"],
+                    "auto_heal": True,
+                    "proxy_url": "",
+                    "last_sync_at": 0,
+                    "last_status": "idle",
+                    "last_message": "待首次浏览器登录建立独立 Profile",
+                    "cooldown_until": 0,
+                })
+            self._save()
+
+    def _save(self) -> None:
+        try:
+            with open(self.store_path, "w", encoding="utf-8") as f:
+                json.dump(self._accounts, f, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
+
+    def _find(self, email: str) -> dict[str, Any] | None:
+        key = email.strip().lower()
+        for acc in self._accounts:
+            if acc.get("email", "").lower() == key:
+                return acc
+        return None
+
+    def _is_headed_alive(self, email: str, check_cdp: bool = False) -> tuple[bool, int]:
+        info = self._headed.get(email.lower())
+        if not info:
+            return False, 0
+        proc = info.get("proc")
+        port = int(info.get("port") or 0)
+        if proc is not None and proc.poll() is None:
+            if not check_cdp or _is_cdp_port_ready(port):
+                return True, port
+            # 窗口刚关闭但进程仍在收尾，稍等其退出避免锁冲突
+            try:
+                proc.wait(timeout=2.5)
+            except Exception:
+                pass
+        self._headed.pop(email.lower(), None)
+        return False, 0
+
+    def _fetch_real_tiers(self) -> dict[str, str]:
+        """从 AIStudio2API / Gemini2API 实时读取各 Google 账号的真实订阅等级。"""
+        tiers: dict[str, str] = {}
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        sources = (
+            ("Gemini2API", 8007, "email", "tier"),
+            ("AIStudio2API", 2048, "label", "benefit_tier"),
+        )
+        for folder, port, email_key, tier_key in sources:
+            try:
+                ck = self._go_gateway_auth_cookie(folder, port)
+                headers = {"Cookie": ck} if ck else {}
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/api/accounts", headers=headers, method="GET")
+                with opener.open(req, timeout=2.0) as resp:
+                    data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                accs = data.get("accounts") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+                for a in accs or []:
+                    if not isinstance(a, dict):
+                        continue
+                    em = str(a.get(email_key) or a.get("email") or "").strip().lower()
+                    raw_t = str(a.get(tier_key) or a.get("tier") or "").strip()
+                    if not em or not raw_t:
+                        continue
+                    low = raw_t.lower()
+                    if "ultra" in low:
+                        lbl = "Ultra"
+                    elif "pro" in low or "advanced" in low:
+                        lbl = "Pro"
+                    elif "plus" in low:
+                        lbl = "Plus"
+                    elif "free" in low:
+                        lbl = "Free"
+                    else:
+                        lbl = raw_t[:12]
+                    if em not in tiers or tiers[em] == "Free":
+                        tiers[em] = lbl
+            except Exception:
+                continue
+        return tiers
+
+    def list_state(self) -> dict[str, Any]:
+        chrome_path = find_system_chrome()
+        now = time.time()
+        real_tiers = self._fetch_real_tiers()
+        items: list[dict[str, Any]] = []
+        with self._lock:
+            for acc in self._accounts:
+                em = acc["email"]
+                pdir = os.path.join(self.profiles_root, acc["profile_dir"])
+                alive, _ = self._is_headed_alive(em)
+                cd_left = max(0, int(float(acc.get("cooldown_until") or 0) - now))
+                items.append({
+                    "email": em,
+                    "tier": real_tiers.get(em.lower(), ""),
+                    "sync_aistudio2api": bool(acc.get("sync_aistudio2api", True)),
+                    "sync_gemini2api": bool(acc.get("sync_gemini2api", True)),
+                    "sync_flow2api": bool(acc.get("sync_flow2api", True)),
+                    "sync_flowmusic2api": bool(acc.get("sync_flowmusic2api", True)),
+                    "auto_heal": bool(acc.get("auto_heal", True)),
+                    "proxy_url": str(acc.get("proxy_url") or ""),
+                    "profile_ready": os.path.isdir(pdir) and bool(os.listdir(pdir)) if os.path.isdir(pdir) else False,
+                    "browser_open": alive,
+                    "last_sync_at": int(acc.get("last_sync_at") or 0),
+                    "last_status": str(acc.get("last_status") or "idle"),
+                    "last_message": str(acc.get("last_message") or ""),
+                    "cooldown_left_min": (cd_left + 59) // 60 if cd_left > 0 else 0,
+                })
+        return {
+            "chrome_available": bool(chrome_path),
+            "chrome_path": chrome_path,
+            "default_proxy": self.default_proxy_url,
+            "healing": self._healing,
+            "accounts": items,
+        }
+
+    def upsert_account(self, payload: dict[str, Any]) -> tuple[bool, str]:
+        email = str(payload.get("email") or "").strip().lower()
+        if not email or "@" not in email:
+            return False, "请输入有效的 Google 邮箱地址"
+        with self._lock:
+            acc = self._find(email)
+            if acc is None:
+                acc = {
+                    "email": email,
+                    "profile_dir": _safe_profile_dirname(email),
+                    "sync_aistudio2api": bool(payload.get("sync_aistudio2api", True)),
+                    "sync_gemini2api": bool(payload.get("sync_gemini2api", True)),
+                    "sync_flow2api": bool(payload.get("sync_flow2api", True)),
+                    "sync_flowmusic2api": bool(payload.get("sync_flowmusic2api", True)),
+                    "auto_heal": bool(payload.get("auto_heal", True)),
+                    "proxy_url": str(payload.get("proxy_url") or "").strip(),
+                    "last_sync_at": 0,
+                    "last_status": "idle",
+                    "last_message": "已创建，请点击「登录」打开浏览器登录一次",
+                    "cooldown_until": 0,
+                }
+                self._accounts.append(acc)
+                msg = f"已添加账号 {email}"
+            else:
+                if "sync_aistudio2api" in payload:
+                    acc["sync_aistudio2api"] = bool(payload["sync_aistudio2api"])
+                if "sync_gemini2api" in payload:
+                    acc["sync_gemini2api"] = bool(payload["sync_gemini2api"])
+                if "sync_flow2api" in payload:
+                    acc["sync_flow2api"] = bool(payload["sync_flow2api"])
+                if "sync_flowmusic2api" in payload:
+                    acc["sync_flowmusic2api"] = bool(payload["sync_flowmusic2api"])
+                if "auto_heal" in payload:
+                    acc["auto_heal"] = bool(payload["auto_heal"])
+                if "proxy_url" in payload:
+                    acc["proxy_url"] = str(payload["proxy_url"] or "").strip()
+                msg = f"已更新账号 {email} 配置"
+            self._save()
+        return True, msg
+
+    def delete_account(self, email: str, remove_profile: bool = False) -> tuple[bool, str]:
+        key = email.strip().lower()
+        with self._lock:
+            acc = self._find(key)
+            if not acc:
+                return False, "账号不存在"
+            self._accounts = [a for a in self._accounts if a["email"].lower() != key]
+            self._save()
+        info = self._headed.pop(key, None)
+        if info and info.get("proc") and info["proc"].poll() is None:
+            try:
+                info["proc"].terminate()
+            except Exception:
+                pass
+        if remove_profile:
+            pdir = os.path.join(self.profiles_root, acc["profile_dir"])
+            shutil.rmtree(pdir, ignore_errors=True)
+        return True, f"已移除账号 {key}"
+
+    def open_login_browser(self, email: str) -> tuple[bool, str]:
+        chrome = find_system_chrome()
+        if not chrome:
+            return False, "未检测到本机 Chrome 或 Edge 浏览器"
+        key = email.strip().lower()
+        with self._lock:
+            acc = self._find(key)
+            if not acc:
+                return False, f"未找到账号 {key}"
+            pdir = os.path.join(self.profiles_root, acc["profile_dir"])
+            proxy = str(acc.get("proxy_url") or "").strip() or self.default_proxy_url
+            urls: list[str] = []
+            if acc.get("sync_flow2api", True):
+                urls.append(FLOW_URL)
+            if acc.get("sync_flowmusic2api", True):
+                urls.append(FLOWMUSIC_URL)
+            if not urls:
+                urls = [FLOW_URL]
+
+        alive, port = self._is_headed_alive(key)
+        if alive:
+            return True, f"{key} 的独立登录浏览器已在运行（端口 :{port}），登录完成后直接点「同步」即可"
+
+        os.makedirs(pdir, exist_ok=True)
+        port = _pick_free_port()
+        cmd = [
+            chrome,
+            f"--user-data-dir={pdir}",
+            f"--remote-debugging-port={port}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-mode",
+        ]
+        if proxy:
+            cmd.append(f"--proxy-server={proxy}")
+        cmd.extend(urls)
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self._headed[key] = {"proc": proc, "port": port, "started_at": time.time()}
+            return True, f"已为 {key} 打开独立 Chrome 窗口，完成 Google / FlowMusic 登录后点「同步」即可"
+        except Exception as e:
+            return False, f"启动 Chrome 失败: {e}"
+
+    def _get_flow2api_plugin_token(self) -> str:
+        f2_db = os.path.join(self.workspace_dir, "Gateway", "Flow2API", "data", "flow.db")
+        if not os.path.isfile(f2_db):
+            return ""
+        try:
+            with sqlite3.connect(f2_db, timeout=3) as conn:
+                row = conn.execute("SELECT connection_token FROM plugin_config LIMIT 1").fetchone()
+                if row and row[0]:
+                    return str(row[0]).strip()
+        except Exception:
+            pass
+        return ""
+
+    def _push_to_flow2api(self, email: str, cookies: list[dict[str, Any]]) -> tuple[bool, str]:
+        f2_cookies = _filter_flow2api_cookies(cookies)
+        if not f2_cookies:
+            return False, "Flow2API: 未读取到 Google/Flow Cookie"
+        conn_token = self._get_flow2api_plugin_token()
+        if not conn_token:
+            return False, "Flow2API: 未读取到 plugin_config.connection_token"
+
+        payload = {
+            "google_cookies": json.dumps(f2_cookies, ensure_ascii=False),
+            "login_account": email,
+            "protocol_mode": "protocol",
+        }
+        req = urllib.request.Request(
+            "http://127.0.0.1:8009/api/plugin/update-token",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {conn_token}",
+            },
+            method="POST",
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=30) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            return True, f"Flow2API: {data.get('message') or '已同步'}"
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="replace")[:180]
+            return False, f"Flow2API 失败({e.code}): {err_body}"
+        except Exception as e:
+            return False, f"Flow2API 请求异常: {e}"
+
+    def _push_to_flowmusic2api(self, email: str, cookies: list[dict[str, Any]]) -> tuple[bool, str]:
+        fm_cookies = _filter_flowmusic_cookies(cookies)
+        has_sb = any(str(c.get("name", "")).startswith("sb-sb-auth-token.") for c in fm_cookies)
+        if not has_sb:
+            return False, "FlowMusic2API: 未检测到 sb-sb-auth-token.*（请先在浏览器打开 flowmusic.app 登录）"
+
+        admin_token = self.admin_token_getter("flowmusic2api")
+        if not admin_token:
+            return False, "FlowMusic2API: 无法获取管理员 Token"
+
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {admin_token}",
+        }
+        existing_id: int | None = None
+        try:
+            req_list = urllib.request.Request("http://127.0.0.1:8008/api/tokens", headers=headers, method="GET")
+            with opener.open(req_list, timeout=10) as resp:
+                rows = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(rows, list):
+                for item in rows:
+                    if str(item.get("email") or "").strip().lower() == email:
+                        existing_id = int(item["id"])
+                        break
+        except Exception as e:
+            return False, f"FlowMusic2API 查询账号列表失败: {e}"
+
+        body = json.dumps({
+            "email": email,
+            "google_cookies": json.dumps(fm_cookies, ensure_ascii=False),
+            "auto_refresh_enabled": True,
+        }).encode("utf-8")
+
+        try:
+            if existing_id is not None:
+                url = f"http://127.0.0.1:8008/api/tokens/{existing_id}"
+                method = "PUT"
+            else:
+                url = "http://127.0.0.1:8008/api/tokens"
+                method = "POST"
+            req = urllib.request.Request(url, data=body, headers=headers, method=method)
+            with opener.open(req, timeout=20) as resp:
+                res_data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            tid = existing_id or (res_data.get("id") if isinstance(res_data, dict) else None)
+            if tid:
+                # 触发一次立即刷新激活 Bearer 并拉取最新余额
+                for suffix in ("refresh-at", "refresh-credits"):
+                    try:
+                        req_ref = urllib.request.Request(
+                            f"http://127.0.0.1:8008/api/tokens/{tid}/{suffix}",
+                            data=b"{}",
+                            headers=headers,
+                            method="POST",
+                        )
+                        with opener.open(req_ref, timeout=20):
+                            pass
+                    except Exception:
+                        pass
+            act = "已更新" if existing_id is not None else "已新增"
+            return True, f"FlowMusic2API: {act}并刷新 ({email})"
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="replace")[:180]
+            return False, f"FlowMusic2API 失败({e.code}): {err_body}"
+        except Exception as e:
+            return False, f"FlowMusic2API 请求异常: {e}"
+
+    def _go_gateway_auth_cookie(self, folder: str, port: int) -> str:
+        """若 AIStudio2API / Gemini2API 开启了后台密码，则静默登录拿 Session Cookie。"""
+        env_path = os.path.join(self.workspace_dir, "Gateway", folder, ".env")
+        env_map: dict[str, str] = {}
+        if os.path.isfile(env_path):
+            try:
+                with open(env_path, "r", encoding="utf-8") as f:
+                    for raw in f:
+                        line = raw.strip()
+                        if not line or line.startswith("#") or "=" not in line:
+                            continue
+                        k, v = line.split("=", 1)
+                        env_map[k.strip()] = v.strip().strip('"').strip("'")
+            except OSError:
+                pass
+        if env_map.get("ADMIN_AUTH_ENABLED", "false").lower() != "true":
+            return ""
+        username = env_map.get("ADMIN_USERNAME") or "admin"
+        password = env_map.get("ADMIN_PASSWORD") or ""
+        if not password:
+            return ""
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        for login_path in ("/api/auth/login", "/api/login"):
+            try:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{login_path}",
+                    data=json.dumps({"username": username, "password": password}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with opener.open(req, timeout=8) as resp:
+                    cookies = [sc.split(";", 1)[0].strip() for sc in (resp.headers.get_all("Set-Cookie") or []) if sc]
+                    if cookies:
+                        return "; ".join(cookies)
+            except Exception:
+                continue
+        return ""
+
+    def _poll_go_import_task(self, port: int, task_id: str, headers: dict[str, str], timeout: float = 25.0) -> tuple[bool, str]:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/api/accounts/tasks", headers=headers, method="GET")
+                with opener.open(req, timeout=8) as resp:
+                    data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                tasks = data.get("tasks") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+                for t in tasks or []:
+                    if str(t.get("id") or "") == task_id:
+                        items = t.get("items") or []
+                        if items:
+                            st = str(items[0].get("state") or items[0].get("status") or "").lower()
+                            if st in ("done", "completed", "success", "succeeded"):
+                                return True, "导入成功"
+                            if st in ("failed", "error"):
+                                return False, str(items[0].get("error") or items[0].get("message") or "导入失败")
+                        t_state = str(t.get("state") or t.get("status") or "").lower()
+                        if t_state in ("done", "completed"):
+                            return True, "导入成功"
+                        if t_state in ("failed", "error"):
+                            return False, str(t.get("error") or "导入失败")
+            except Exception:
+                pass
+            time.sleep(0.8)
+        return True, "已提交后台导入任务"
+
+    def _push_to_aistudio2api(self, email: str, cookies: list[dict[str, Any]] | None, proxy: str) -> tuple[bool, str]:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        headers = {"Content-Type": "application/json"}
+        ck = self._go_gateway_auth_cookie("AIStudio2API", 2048)
+        if ck:
+            headers["Cookie"] = ck
+
+        # 1. 优先尝试原生本机 Chrome 导入（可获 400 天 DBSC 续签材料）
+        try:
+            req = urllib.request.Request("http://127.0.0.1:2048/api/accounts/import/chrome", headers=headers, method="GET")
+            with opener.open(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            chrome_accounts = (
+                (data.get("profiles") or data.get("accounts") or [])
+                if isinstance(data, dict)
+                else (data if isinstance(data, list) else [])
+            )
+            matched_id = ""
+            for item in chrome_accounts or []:
+                if str(item.get("email") or "").strip().lower() == email:
+                    matched_id = str(item.get("id") or "")
+                    break
+            if matched_id:
+                post_req = urllib.request.Request(
+                    "http://127.0.0.1:2048/api/accounts/import/chrome",
+                    data=json.dumps({
+                        "accounts": [{"id": matched_id, "email": email}],
+                        "proxy": proxy,
+                    }).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                with opener.open(post_req, timeout=15) as resp:
+                    res = json.loads(resp.read().decode("utf-8", errors="replace"))
+                tid = str((res.get("task") or res).get("id") or "")
+                ok_t, msg_t = self._poll_go_import_task(2048, tid, headers) if tid else (True, "已导入")
+                if ok_t:
+                    return True, "AIStudio2API: 原生 Chrome 导入成功(长期续签)"
+        except Exception:
+            pass
+
+        # 2. 回退：用独立 Profile 提取的 Google Cookie JSON 导入
+        if not cookies:
+            return False, "AIStudio2API: 本机默认 Chrome 未找到该号，且独立 Profile 尚未登录"
+        g_cookies = _filter_flow2api_cookies(cookies)
+        if not g_cookies:
+            return False, "AIStudio2API: 未读取到 Google Cookie"
+        try:
+            post_req = urllib.request.Request(
+                "http://127.0.0.1:2048/api/accounts/import/cookies",
+                data=json.dumps({
+                    "items": [{"email": email, "cookies": json.dumps(g_cookies, ensure_ascii=False), "auth_user": 0}],
+                    "proxy": proxy,
+                }).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with opener.open(post_req, timeout=15) as resp:
+                res = json.loads(resp.read().decode("utf-8", errors="replace"))
+            tid = str((res.get("task") or res).get("id") or "")
+            ok_t, msg_t = self._poll_go_import_task(2048, tid, headers) if tid else (True, "已导入")
+            return ok_t, f"AIStudio2API: {'独立环境 Cookie 导入成功' if ok_t else msg_t}"
+        except urllib.error.HTTPError as e:
+            return False, f"AIStudio2API 失败({e.code}): {e.read().decode('utf-8', errors='replace')[:140]}"
+        except Exception as e:
+            return False, f"AIStudio2API 异常: {e}"
+
+    def _push_to_gemini2api(self, email: str, cookies: list[dict[str, Any]] | None, proxy: str) -> tuple[bool, str]:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        headers = {"Content-Type": "application/json"}
+        ck = self._go_gateway_auth_cookie("Gemini2API", 8007)
+        if ck:
+            headers["Cookie"] = ck
+
+        # 1. 优先尝试原生本机 Chrome 导入（可获 400 天 DBSC 续签材料）
+        try:
+            post_req = urllib.request.Request(
+                "http://127.0.0.1:8007/api/accounts/import/chrome",
+                data=json.dumps({"emails": [email], "proxy": proxy}).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with opener.open(post_req, timeout=15) as resp:
+                res = json.loads(resp.read().decode("utf-8", errors="replace"))
+            tid = str((res.get("task") or res).get("id") or "")
+            ok_t, msg_t = self._poll_go_import_task(8007, tid, headers) if tid else (True, "已导入")
+            if ok_t:
+                return True, "Gemini2API: 原生 Chrome 导入成功(长期续签)"
+        except Exception:
+            pass
+
+        # 2. 回退：用独立 Profile 提取的 Google Cookie JSON 导入
+        if not cookies:
+            return False, "Gemini2API: 本机默认 Chrome 未找到该号，且独立 Profile 尚未登录"
+        g_cookies = _filter_flow2api_cookies(cookies)
+        if not g_cookies:
+            return False, "Gemini2API: 未读取到 Google Cookie"
+        try:
+            post_req = urllib.request.Request(
+                "http://127.0.0.1:8007/api/accounts/import/cookie",
+                data=json.dumps({
+                    "cookies": json.dumps(g_cookies, ensure_ascii=False),
+                    "proxy": proxy,
+                    "accounts": [{"email": email, "auth_user": 0}],
+                }).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with opener.open(post_req, timeout=15) as resp:
+                res = json.loads(resp.read().decode("utf-8", errors="replace"))
+            tid = str((res.get("task") or res).get("id") or "")
+            ok_t, msg_t = self._poll_go_import_task(8007, tid, headers) if tid else (True, "已导入")
+            return ok_t, f"Gemini2API: {'独立环境 Cookie 导入成功' if ok_t else msg_t}"
+        except urllib.error.HTTPError as e:
+            return False, f"Gemini2API 失败({e.code}): {e.read().decode('utf-8', errors='replace')[:140]}"
+        except Exception as e:
+            return False, f"Gemini2API 异常: {e}"
+
+    def sync_account(self, email: str, is_auto_heal: bool = False) -> tuple[bool, str]:
+        chrome = find_system_chrome()
+        if not chrome:
+            return False, "未检测到本机 Chrome 或 Edge 浏览器"
+        key = email.strip().lower()
+        with self._lock:
+            acc = self._find(key)
+            if not acc:
+                return False, f"未找到账号 {key}"
+            pdir = os.path.join(self.profiles_root, acc["profile_dir"])
+            sync_ai = (not is_auto_heal) and bool(acc.get("sync_aistudio2api", True))
+            sync_gm = (not is_auto_heal) and bool(acc.get("sync_gemini2api", True))
+            sync_f2 = bool(acc.get("sync_flow2api", True))
+            sync_fm = bool(acc.get("sync_flowmusic2api", True))
+            proxy = str(acc.get("proxy_url") or "").strip() or self.default_proxy_url
+            if is_auto_heal and time.time() < float(acc.get("cooldown_until") or 0):
+                return False, f"{key} 处于防风控冷却期内，已跳过自动急救"
+
+        if not (sync_ai or sync_gm or sync_f2 or sync_fm):
+            return False, f"{key} 未勾选任何同步目标"
+
+        with self._sync_lock:
+            alive, headed_port = self._is_headed_alive(key, check_cdp=True)
+            cookies: list[dict[str, Any]] | None = None
+            has_profile = os.path.isdir(pdir) and bool(os.listdir(pdir))
+            need_profile_cookies = sync_f2 or sync_fm or alive or has_profile
+            temp_proc: subprocess.Popen[Any] | None = None
+            if need_profile_cookies:
+                try:
+                    if alive:
+                        raw_cookies = _cdp_collect_cookies(headed_port)
+                        cookies = _normalize_chrome_cookies(raw_cookies)
+                    elif has_profile:
+                        urls: list[str] = []
+                        if sync_f2 or sync_ai or sync_gm:
+                            urls.append(FLOW_URL)
+                        if sync_fm:
+                            urls.append(FLOWMUSIC_URL)
+                        if not urls:
+                            urls = [FLOW_URL]
+                        last_err: Exception | None = None
+                        port = 0
+                        for attempt in range(2):
+                            port = _pick_free_port()
+                            cmd = [
+                                chrome,
+                                "--headless=new",
+                                f"--user-data-dir={pdir}",
+                                f"--remote-debugging-port={port}",
+                                "--no-first-run",
+                                "--no-default-browser-check",
+                                "--disable-background-mode",
+                                "--disable-gpu",
+                            ]
+                            if proxy:
+                                cmd.append(f"--proxy-server={proxy}")
+                            # Chrome --headless=new 命令行不支持多个 URL（否则退出码 13），只传首个 URL，其余通过 CDP 打开
+                            cmd.append(urls[0])
+                            temp_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            try:
+                                _wait_cdp_ws_url(port, timeout=15.0, proc=temp_proc)
+                                last_err = None
+                                break
+                            except Exception as e:
+                                last_err = e
+                                try:
+                                    temp_proc.terminate()
+                                    temp_proc.wait(timeout=3)
+                                except Exception:
+                                    pass
+                                temp_proc = None
+                                if attempt == 0:
+                                    time.sleep(2.0)
+                        if last_err is not None:
+                            raise last_err
+                        if len(urls) > 1:
+                            _cdp_open_tabs(port, urls[1:])
+                        # 等待页面脚本完成静默 Cookie / Supabase 续签
+                        time.sleep(6.0)
+                        raw_cookies = _cdp_collect_cookies(port)
+                        cookies = _normalize_chrome_cookies(raw_cookies)
+                    elif sync_f2 or sync_fm:
+                        msg = f"{key} 尚未建立独立环境，请先点「登录」完成首次人工登录"
+                        self._record_result(key, "warn", msg, set_cooldown=is_auto_heal)
+                        return False, msg
+                except Exception as e:
+                    if sync_f2 or sync_fm:
+                        msg = f"采集 {key} Cookie 失败: {e}"
+                        self._record_result(key, "err", msg, set_cooldown=is_auto_heal)
+                        return False, msg
+                finally:
+                    if temp_proc is not None:
+                        try:
+                            temp_proc.terminate()
+                            temp_proc.wait(timeout=5)
+                        except Exception:
+                            try:
+                                temp_proc.kill()
+                            except Exception:
+                                pass
+
+            results: list[str] = []
+            all_ok = True
+            if sync_ai:
+                ok_ai, msg_ai = self._push_to_aistudio2api(key, cookies, proxy)
+                results.append(msg_ai)
+                if not ok_ai:
+                    all_ok = False
+            if sync_gm:
+                ok_gm, msg_gm = self._push_to_gemini2api(key, cookies, proxy)
+                results.append(msg_gm)
+                if not ok_gm:
+                    all_ok = False
+            if sync_f2:
+                ok_f2, msg_f2 = self._push_to_flow2api(key, cookies or [])
+                results.append(msg_f2)
+                if not ok_f2:
+                    all_ok = False
+            if sync_fm:
+                ok_fm, msg_fm = self._push_to_flowmusic2api(key, cookies or [])
+                results.append(msg_fm)
+                if not ok_fm:
+                    all_ok = False
+
+            summary = "；".join(results)
+            self._record_result(
+                key,
+                "ok" if all_ok else "warn",
+                summary,
+                set_cooldown=is_auto_heal or not all_ok,
+            )
+            if self.on_after_sync:
+                try:
+                    self.on_after_sync()
+                except Exception:
+                    pass
+            return all_ok, summary
+
+    def _record_result(self, email: str, status: str, message: str, set_cooldown: bool = False) -> None:
+        now = int(time.time())
+        with self._lock:
+            acc = self._find(email)
+            if acc:
+                acc["last_sync_at"] = now
+                acc["last_status"] = status
+                acc["last_message"] = message[:260]
+                if set_cooldown:
+                    acc["cooldown_until"] = now + AUTO_HEAL_COOLDOWN_SEC
+                self._save()
+
+    def sync_all_accounts(self) -> tuple[bool, str]:
+        """手动一键串行错峰同步所有已建独立环境的账号（防风控串行，账号间随机间隔 5~10 秒）。"""
+        if self._healing:
+            return False, "已有批量同步或自动续登任务正在进行中，请稍候"
+        targets: list[str] = []
+        with self._lock:
+            for acc in self._accounts:
+                pdir = os.path.join(self.profiles_root, acc["profile_dir"])
+                if os.path.isdir(pdir) and os.listdir(pdir):
+                    targets.append(acc["email"])
+        if not targets:
+            return False, "暂无已建独立环境的账号可同步，请先点「🌐 登录」完成首次登录"
+
+        def _worker() -> None:
+            self._healing = True
+            try:
+                for idx, em in enumerate(targets):
+                    if idx > 0:
+                        time.sleep(random.uniform(5.0, 10.0))
+                    self.sync_account(em, is_auto_heal=False)
+            finally:
+                self._healing = False
+
+        threading.Thread(target=_worker, name="account-sync-all", daemon=True).start()
+        return True, f"已启动后台串行错峰同步（共 {len(targets)} 个账号，逐个处理防风控）"
+
+    def trigger_auto_heal_if_needed(self, flow2api_bad: bool, flowmusic_bad: bool) -> None:
+        """按需防风控急救：仅当对应网关异常、账号已建 Profile 且不在冷却期内时，后台串行错峰续签。"""
+        if not (flow2api_bad or flowmusic_bad):
+            return
+        if self._healing:
+            return
+        now = time.time()
+        candidates: list[str] = []
+        with self._lock:
+            for acc in self._accounts:
+                if not acc.get("auto_heal", True):
+                    continue
+                if float(acc.get("cooldown_until") or 0) > now:
+                    continue
+                pdir = os.path.join(self.profiles_root, acc["profile_dir"])
+                if not (os.path.isdir(pdir) and os.listdir(pdir)):
+                    continue
+                need = (flow2api_bad and acc.get("sync_flow2api", True)) or (
+                    flowmusic_bad and acc.get("sync_flowmusic2api", True)
+                )
+                if need:
+                    candidates.append(acc["email"])
+        if not candidates:
+            return
+
+        def _worker() -> None:
+            self._healing = True
+            try:
+                for idx, em in enumerate(candidates):
+                    if idx > 0:
+                        time.sleep(random.uniform(15.0, 30.0))
+                    self.sync_account(em, is_auto_heal=True)
+            finally:
+                self._healing = False
+
+        threading.Thread(target=_worker, name="account-auto-heal", daemon=True).start()
