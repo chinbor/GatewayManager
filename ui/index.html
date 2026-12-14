@@ -1355,7 +1355,7 @@
         <div id="adminAuthStatusList" style="display:flex;flex-direction:column;gap:6px;font-size:12px;"></div>
       </div>
 
-      <div id="colabAuthBox" style="display:none;background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:10px 12px;flex-direction:column;gap:8px;">
+      <div id="colabAuthBox" style="display:flex;background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:10px 12px;flex-direction:column;gap:8px;">
         <div style="font-size:12px;color:#1e40af;line-height:1.5;">
           <strong>完成 Google OAuth 授权：</strong>已在浏览器打开授权页（如未弹出，<a id="colabAuthLink" href="#" target="_blank" style="color:#2563eb;text-decoration:underline;font-weight:600;">点此手动打开</a>）。在页面点「允许」后，复制显示的授权码粘贴到下方：
         </div>
@@ -1468,7 +1468,7 @@
         </div>
       </div>
 
-      <div id="colabAuthBox" style="display:none;background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:10px 12px;flex-direction:column;gap:8px;">
+      <div id="colabAuthBox" style="display:flex;background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:10px 12px;flex-direction:column;gap:8px;">
         <div style="font-size:12px;color:#1e40af;line-height:1.5;">
           <strong>完成 Google OAuth 授权：</strong>已在浏览器打开授权页（如未弹出，<a id="colabAuthLink" href="#" target="_blank" style="color:#2563eb;text-decoration:underline;font-weight:600;">点此手动打开</a>）。在页面点「允许」后，复制显示的授权码粘贴到下方：
         </div>
@@ -2699,10 +2699,14 @@ curl ${base}/images/tasks/<任务id> \\
     document.getElementById('colabUsageOut').textContent = curAcc.usage_text || c.usage_text || '当前账号尚未授权或未查询，请先点「🌐 授权当前账号」或「🔄 刷新额度」';
     document.getElementById('colabSessionsOut').textContent = curAcc.sessions_text || c.sessions_text || '无活跃会话（0 计算单元消耗）';
     const authBox = document.getElementById('colabAuthBox');
-    if (c.logging_in && c.auth_url) {
+    if (c.logging_in || !curAcc.authenticated) {
       authBox.style.display = 'flex';
       const link = document.getElementById('colabAuthLink');
-      link.onclick = (e) => { e.preventDefault(); openUrl(c.auth_url); };
+      if (c.auth_url) {
+        link.onclick = (e) => { e.preventDefault(); openUrl(c.auth_url); };
+      } else {
+        link.onclick = (e) => { e.preventDefault(); triggerColabLogin(); };
+      }
     } else {
       authBox.style.display = 'none';
     }
