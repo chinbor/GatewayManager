@@ -28,7 +28,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from core import account_probe, account_sync, admin_auth, health_check_runner, model_catalog, model_tester, updater, v1_gateway
+from core import account_probe, account_sync, admin_auth, colab_client, health_check_runner, model_catalog, model_tester, updater, v1_gateway
 from core.config import load_services
 
 MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -106,6 +106,8 @@ _ACCOUNT_SYNC = account_sync.AccountSyncManager(
     admin_token_getter=_get_gateway_admin_token,
     on_after_sync=_on_after_account_sync,
 )
+
+_COLAB_CLIENT = colab_client.ColabClient(WORKSPACE_DIR, PROXY_URL)
 
 _WEBVIEW_WINDOW: Any = None
 _TRAY_ICON: Any = None
@@ -730,6 +732,7 @@ def _background_monitor_loop() -> None:
     _suppress_wails_tray_icons()
     last_wails_pids = tuple((_RUNTIME_CACHE.get(sid) or {}).get("pid") for sid in ("aistudio2api", "gemini2api"))
     _refresh_accounts_once()
+    threading.Thread(target=lambda: _COLAB_CLIENT.refresh_status(force=False), daemon=True).start()
     _rotate_logs_if_needed(force_trim=False)
     # 启动 5 分钟后首查，之后每 24h 查一次（tick 2s：150=5min，43200=24h）
     _UPDATE_CHECK_TICKS = 150
@@ -1229,6 +1232,7 @@ def get_fast_status() -> dict[str, Any]:
         "total_watchdog_restarts": sum(_WATCHDOG_RESTARTS.values()),
         "last_watchdog_event": _LAST_WATCHDOG_EVENT,
         "services": items,
+        "colab": _COLAB_CLIENT.get_fast_state(),
         "timestamp": time.strftime("%H:%M:%S"),
     }
 
@@ -1353,6 +1357,13 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/account-sync":
             self._send_json({"ok": True, "state": _ACCOUNT_SYNC.list_state()})
+            return
+
+        if path == "/api/colab/status":
+            qs = urllib.parse.parse_qs(parsed.query)
+            force = (qs.get("refresh") or [""])[0] in ("1", "true")
+            st = _COLAB_CLIENT.refresh_status(force=True) if force else _COLAB_CLIENT.get_fast_state()
+            self._send_json({"ok": True, "colab": st})
             return
 
         if path == "/api/logs":
@@ -1533,6 +1544,30 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                 "message": msg,
                 "state": _ACCOUNT_SYNC.list_state(),
             })
+            return
+
+        if path == "/api/colab/login":
+            ok, msg = _COLAB_CLIENT.start_login()
+            self._send_json({"ok": ok, "message": msg, "colab": _COLAB_CLIENT.get_fast_state()})
+            return
+
+        if path == "/api/colab/logout":
+            ok, msg = _COLAB_CLIENT.logout()
+            self._send_json({"ok": ok, "message": msg, "colab": _COLAB_CLIENT.get_fast_state()})
+            return
+
+        if path == "/api/colab/stop-all":
+            ok, msg = _COLAB_CLIENT.stop_all_sessions()
+            self._send_json({"ok": ok, "message": msg, "colab": _COLAB_CLIENT.get_fast_state()})
+            return
+
+        if path == "/api/colab/run":
+            res = _COLAB_CLIENT.run_script(
+                script_code=str(payload.get("code") or ""),
+                gpu=str(payload.get("gpu") or ""),
+                timeout=float(payload.get("timeout") or 180.0),
+            )
+            self._send_json(res)
             return
 
         if path == "/api/v1-gateway/key":

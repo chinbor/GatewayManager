@@ -1434,11 +1434,80 @@
   </div>
 </div>
 
+<!-- 弹窗：Google Colab 云端 GPU 算力台 -->
+<div class="overlay" id="colabModal" onclick="if(event.target===this)closeModal('colabModal')">
+  <div class="modal" style="max-width:760px;">
+    <div class="modal-head">
+      <span>⚡ Google Colab 云端 GPU 算力台</span>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button class="btn btn-sm" onclick="refreshColabModal(true)">🔄 刷新额度</button>
+        <button class="btn btn-sm" onclick="closeModal('colabModal')">关闭</button>
+      </div>
+    </div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;">
+        <div style="font-size:12.5px;">
+          <strong>状态：</strong><span id="colabModalSummary">读取中...</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-sm btn-primary" onclick="triggerColabLogin()">🌐 浏览器授权登录</button>
+          <button class="btn btn-sm btn-danger" onclick="stopAllColabSessions()" title="立即停止所有活跃 GPU/TPU 会话，避免空转消耗计算单元">⏹ 释放全部会话</button>
+          <button class="btn btn-sm" onclick="logoutColab()">退出/换号</button>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div>
+          <div style="font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">计算单元余额 (colab usage)</div>
+          <pre id="colabUsageOut" style="margin:0;padding:8px 10px;background:#0f172a;color:#e2e8f0;border-radius:8px;font-size:11.5px;min-height:84px;max-height:150px;overflow:auto;white-space:pre-wrap;">暂无数据，请先授权并刷新</pre>
+        </div>
+        <div>
+          <div style="font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">运行中会话 (colab sessions)</div>
+          <pre id="colabSessionsOut" style="margin:0;padding:8px 10px;background:#0f172a;color:#e2e8f0;border-radius:8px;font-size:11.5px;min-height:84px;max-height:150px;overflow:auto;white-space:pre-wrap;">无活跃会话</pre>
+        </div>
+      </div>
+
+      <div style="border-top:1px solid #e2e8f0;padding-top:10px;display:flex;flex-direction:column;gap:8px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:12.5px;color:#0f172a;">按需跑脚本（跑完自动销毁 VM 停表）</strong>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <label style="font-size:12px;color:#475569;">加速器：</label>
+            <select id="colabGpuSelect" style="height:30px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;">
+              <option value="T4">GPU T4（省额度）</option>
+              <option value="L4">GPU L4（均衡）</option>
+              <option value="A100">GPU A100（高性能）</option>
+              <option value="H100">GPU H100（旗舰）</option>
+              <option value="CPU">仅 CPU</option>
+            </select>
+            <button class="btn btn-sm btn-primary" id="btnRunColabScript" onclick="runColabScript()">🚀 运行脚本</button>
+          </div>
+        </div>
+        <textarea id="colabScriptInput" rows="4" style="width:100%;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font-family:ui-monospace,Consolas,monospace;font-size:12px;resize:vertical;">import subprocess, torch
+print("CUDA available:", torch.cuda.is_available())
+if torch.cuda.is_available():
+    print("GPU:", torch.cuda.get_device_name(0))
+print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv"]).decode())</textarea>
+        <pre id="colabRunOut" style="margin:0;padding:8px 10px;background:#0f172a;color:#a7f3d0;border-radius:8px;font-size:11.5px;max-height:160px;overflow:auto;white-space:pre-wrap;display:none;"></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
   let stateData = null;
   let lastSeq = -1;
   let mutatingCount = 0;
   let currentLogServiceId = 'flow2api';
+  let collapsedGroups = {};
+  try {
+    collapsedGroups = JSON.parse(localStorage.getItem('gm_collapsed_groups') || '{}') || {};
+  } catch (e) { collapsedGroups = {}; }
+
+  function toggleGroupCollapse(groupKey) {
+    collapsedGroups[groupKey] = !collapsedGroups[groupKey];
+    try { localStorage.setItem('gm_collapsed_groups', JSON.stringify(collapsedGroups)); } catch (e) {}
+    if (stateData) applyState(stateData, true);
+  }
 
   // 测试台状态
   let currentTestServiceId = '';
@@ -1507,13 +1576,48 @@
     document.getElementById('kpiLogSize').textContent = `文/图/视频/音乐 · 日志共 ${d.total_log_mb || 0} MB`;
     document.getElementById('lastRefreshTime').textContent = `更新于 ${d.timestamp || ''}`;
 
-    // 主表格按体系分组渲染：Gemini (AIStudio / Gemini / FlowMusic / Flow) 与 Muse (Muse2API)
+    // 主表格按体系分组渲染：Gemini (AIStudio / Gemini / FlowMusic / Flow / Colab) 与 Muse (Muse2API)
+    const colab = d.colab || {};
+    const renderColabRow = () => {
+      const cState = colab.state || 'off';
+      const cTagCls = cState === 'ok' ? 'tag-on' : (cState === 'warn' ? 'tag-warn' : 'tag-off');
+      const runTag = !colab.installed
+        ? `<span class="tag tag-off"><span class="dot dot-off"></span>未安装</span>`
+        : (colab.active_sessions > 0
+            ? `<span class="tag tag-on"><span class="dot dot-on"></span>${colab.active_sessions} 个GPU会话</span>`
+            : `<span class="tag tag-off"><span class="dot dot-off"></span>空闲 · 0消耗</span>`);
+      return `
+        <tr>
+          <td style="padding-left:22px;">
+            <div class="svc-name">Google Colab</div>
+            <div class="svc-desc">云端 GPU/TPU 算力 (按需跑模型)</div>
+          </td>
+          <td><span class="port-badge">CLI</span></td>
+          <td>${runTag}</td>
+          <td><span class="tag tag-ellipsis ${cTagCls}" title="${escapeHtml(colab.summary || '')}">${escapeHtml(colab.summary || '未授权')}</span></td>
+          <td><div class="ver-box"><span>${escapeHtml(colab.version || 'cli')}</span></div></td>
+          <td><span style="font-size:11px;color:#94a3b8;">按需启停</span></td>
+          <td>
+            <div class="row-actions">
+              ${colab.authenticated
+                ? `<button class="btn btn-sm" onclick="refreshColabQuick()">刷新</button>`
+                : `<button class="btn btn-sm btn-success" onclick="triggerColabLogin()">登录</button>`
+              }
+              <button class="btn btn-sm btn-primary" onclick="openColabModal()">⚡ 算力台</button>
+              ${colab.active_sessions > 0 ? `<button class="btn btn-sm btn-danger" onclick="stopAllColabSessions()">释放</button>` : ''}
+            </div>
+          </td>
+        </tr>
+      `;
+    };
+
     const SERVICE_GROUPS = [
       {
         key: 'gemini',
         title: 'Gemini',
-        subtitle: 'Google 生态 · AIStudio / Gemini / FlowMusic / Flow',
+        subtitle: 'Google 生态 · AIStudio / Gemini / FlowMusic / Flow / Colab',
         ids: ['aistudio2api', 'gemini2api', 'flowmusic2api', 'flow2api'],
+        extraRowsHtml: renderColabRow(),
         actionHtml: `<button class="btn btn-sm btn-primary" onclick="openAccountSyncModal()" title="统一导入与自动续登 Gemini 生态下 4 个网关的 Google 账号">🔑 账号托管</button>`,
       },
       {
@@ -1521,6 +1625,7 @@
         title: 'Muse',
         subtitle: 'Muse AI 生态 · 独立账号与密钥',
         ids: ['muse2api'],
+        extraRowsHtml: '',
         actionHtml: '',
       },
     ];
@@ -1593,13 +1698,16 @@
     const tbody = document.getElementById('tbody');
     tbody.innerHTML = SERVICE_GROUPS.map(g => {
       const groupSvcs = g.ids.map(id => svcMap[id]).filter(Boolean);
-      if (!groupSvcs.length) return '';
+      if (!groupSvcs.length && !g.extraRowsHtml) return '';
       const runCnt = groupSvcs.filter(s => s.running).length;
+      const isCollapsed = !!collapsedGroups[g.key];
+      const arrow = isCollapsed ? '▸' : '▾';
       const headerRow = `
         <tr style="background:#f8fafc;">
           <td colspan="7" style="padding:8px 14px;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-              <div style="display:flex;align-items:center;gap:8px;">
+              <div onclick="toggleGroupCollapse('${g.key}')" style="display:flex;align-items:center;gap:8px;cursor:pointer;user-select:none;" title="点击折叠或展开 ${g.title} 分组">
+                <span style="font-size:13px;color:#475569;width:12px;display:inline-block;">${arrow}</span>
                 <span style="font-weight:700;font-size:13px;color:#0f172a;">${g.title}</span>
                 <span style="font-size:11px;color:#64748b;">${g.subtitle}</span>
                 <span style="font-size:11px;color:#0f766e;background:#f0fdfa;border:1px solid #ccfbf1;padding:1px 7px;border-radius:999px;">${runCnt}/${groupSvcs.length} 在线</span>
@@ -1609,7 +1717,8 @@
           </td>
         </tr>
       `;
-      return headerRow + groupSvcs.map(renderServiceRow).join('');
+      if (isCollapsed) return headerRow;
+      return headerRow + groupSvcs.map(renderServiceRow).join('') + (g.extraRowsHtml || '');
     }).join('');
 
     // 右下栏：按 Gemini / Muse 分组展示账号凭证有效期明细与快捷测试
@@ -2542,6 +2651,86 @@ curl ${base}/images/tasks/<任务id> \\
     const d = await postJson('/api/account-sync/delete', { email, remove_profile: false });
     toast(d.message || '已移除', d.ok);
     if (d.state) renderAccountSyncState(d.state);
+  }
+
+  function renderColabModal(c) {
+    if (!c) return;
+    document.getElementById('colabModalSummary').textContent = `${c.version ? c.version + ' · ' : ''}${c.summary || '未知'}`;
+    document.getElementById('colabUsageOut').textContent = c.usage_text || '暂无数据，请先点击「浏览器授权登录」或「刷新额度」';
+    document.getElementById('colabSessionsOut').textContent = c.sessions_text || '无活跃会话（0 计算单元消耗）';
+  }
+
+  async function openColabModal() {
+    document.getElementById('colabModal').classList.add('show');
+    await refreshColabModal(true);
+  }
+
+  async function refreshColabModal(force = true) {
+    try {
+      const r = await fetch(`/api/colab/status?refresh=${force ? '1' : '0'}`);
+      const d = await r.json();
+      if (d.ok && d.colab) {
+        renderColabModal(d.colab);
+        pollStatus();
+      }
+    } catch (e) {
+      toast('读取 Colab 状态失败: ' + e, false);
+    }
+  }
+
+  async function refreshColabQuick() {
+    toast('正在查询 Colab 计算单元与会话...', true);
+    await refreshColabModal(true);
+    toast('Colab 状态已刷新', true);
+  }
+
+  async function triggerColabLogin() {
+    const d = await postJson('/api/colab/login', {});
+    toast(d.message || '已触发授权', d.ok);
+    if (d.colab) renderColabModal(d.colab);
+    pollStatus();
+  }
+
+  async function logoutColab() {
+    if (!confirm('确定退出当前 Colab 授权吗？（可随后重新登录切换 Google 账号）')) return;
+    const d = await postJson('/api/colab/logout', {});
+    toast(d.message || '已退出', d.ok);
+    if (d.colab) renderColabModal(d.colab);
+    pollStatus();
+  }
+
+  async function stopAllColabSessions() {
+    const d = await postJson('/api/colab/stop-all', {});
+    toast(d.message || '已发送释放指令', d.ok);
+    if (d.colab) renderColabModal(d.colab);
+    pollStatus();
+  }
+
+  async function runColabScript() {
+    const btn = document.getElementById('btnRunColabScript');
+    const outBox = document.getElementById('colabRunOut');
+    const code = document.getElementById('colabScriptInput').value;
+    const gpu = document.getElementById('colabGpuSelect').value;
+    btn.disabled = true;
+    btn.textContent = '⏳ 分配 GPU 并运行中...';
+    outBox.style.display = 'block';
+    outBox.style.color = '#cbd5e1';
+    outBox.textContent = `正在申请 Colab ${gpu} 实例并执行脚本（首次申请约 20~60 秒，跑完自动释放）...`;
+    try {
+      const d = await postJson('/api/colab/run', { code, gpu, timeout: 180 });
+      outBox.style.color = d.ok ? '#a7f3d0' : '#fca5a5';
+      outBox.textContent = d.ok
+        ? `✅ 执行成功（耗时 ${d.elapsed_sec}s，VM 已自动释放）\n\n${d.output || '(无输出)'}`
+        : `❌ 执行失败: ${d.error || '未知错误'}\n\n${d.output || ''}`;
+      toast(d.ok ? `Colab ${gpu} 运行完成并已释放 VM` : 'Colab 运行失败', d.ok);
+      refreshColabModal(true);
+    } catch (e) {
+      outBox.style.color = '#fca5a5';
+      outBox.textContent = '请求异常: ' + e;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🚀 运行脚本';
+    }
   }
 
   function closeModal(id) {
