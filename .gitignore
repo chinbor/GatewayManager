@@ -9,6 +9,7 @@ __pycache__/
 # 本地运行态与测试产物
 .app-profile/
 profiles/
+colab-accounts/
 account-profiles.json
 model-health.json
 test-results/

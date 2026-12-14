@@ -107,7 +107,12 @@ _ACCOUNT_SYNC = account_sync.AccountSyncManager(
     on_after_sync=_on_after_account_sync,
 )
 
-_COLAB_CLIENT = colab_client.ColabClient(WORKSPACE_DIR, PROXY_URL)
+_COLAB_CLIENT = colab_client.ColabClient(
+    manager_dir=MANAGER_DIR,
+    workspace_dir=WORKSPACE_DIR,
+    proxy_url=PROXY_URL,
+    emails_getter=lambda: [a["email"] for a in (_ACCOUNT_SYNC.list_state().get("accounts") or [])],
+)
 
 _WEBVIEW_WINDOW: Any = None
 _TRAY_ICON: Any = None
@@ -1362,7 +1367,8 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/colab/status":
             qs = urllib.parse.parse_qs(parsed.query)
             force = (qs.get("refresh") or [""])[0] in ("1", "true")
-            st = _COLAB_CLIENT.refresh_status(force=True) if force else _COLAB_CLIENT.get_fast_state()
+            em = (qs.get("email") or [""])[0]
+            st = _COLAB_CLIENT.refresh_status(force=True, email=em) if force else _COLAB_CLIENT.get_fast_state(email=em)
             self._send_json({"ok": True, "colab": st})
             return
 
@@ -1547,23 +1553,27 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/colab/login":
-            ok, msg, auth_url = _COLAB_CLIENT.start_login()
-            self._send_json({"ok": ok, "message": msg, "auth_url": auth_url, "colab": _COLAB_CLIENT.get_fast_state()})
+            em = str(payload.get("email") or "")
+            ok, msg, auth_url = _COLAB_CLIENT.start_login(email=em)
+            self._send_json({"ok": ok, "message": msg, "auth_url": auth_url, "colab": _COLAB_CLIENT.get_fast_state(email=em)})
             return
 
         if path == "/api/colab/auth-code":
-            ok, msg = _COLAB_CLIENT.submit_auth_code(str(payload.get("code") or ""))
-            self._send_json({"ok": ok, "message": msg, "colab": _COLAB_CLIENT.get_fast_state()})
+            em = str(payload.get("email") or "")
+            ok, msg = _COLAB_CLIENT.submit_auth_code(str(payload.get("code") or ""), email=em)
+            self._send_json({"ok": ok, "message": msg, "colab": _COLAB_CLIENT.get_fast_state(email=em)})
             return
 
         if path == "/api/colab/logout":
-            ok, msg = _COLAB_CLIENT.logout()
-            self._send_json({"ok": ok, "message": msg, "colab": _COLAB_CLIENT.get_fast_state()})
+            em = str(payload.get("email") or "")
+            ok, msg = _COLAB_CLIENT.logout(email=em)
+            self._send_json({"ok": ok, "message": msg, "colab": _COLAB_CLIENT.get_fast_state(email=em)})
             return
 
         if path == "/api/colab/stop-all":
-            ok, msg = _COLAB_CLIENT.stop_all_sessions()
-            self._send_json({"ok": ok, "message": msg, "colab": _COLAB_CLIENT.get_fast_state()})
+            em = str(payload.get("email") or "")
+            ok, msg = _COLAB_CLIENT.stop_all_sessions(email=em)
+            self._send_json({"ok": ok, "message": msg, "colab": _COLAB_CLIENT.get_fast_state(email=em)})
             return
 
         if path == "/api/colab/run":
@@ -1571,6 +1581,7 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                 script_code=str(payload.get("code") or ""),
                 gpu=str(payload.get("gpu") or ""),
                 timeout=float(payload.get("timeout") or 180.0),
+                email=str(payload.get("email") or ""),
             )
             self._send_json(res)
             return
