@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import webbrowser
 from typing import Any
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[mK]")
@@ -48,6 +49,8 @@ class ColabClient:
         }
         self._cli_path = self._find_cli()
         self._cache["installed"] = bool(self._cli_path)
+        self._login_proc: subprocess.Popen[str] | None = None
+        self._login_url: str = ""
 
     def _find_cli(self) -> str:
         venv_colab = os.path.join(self.workspace_dir, "Gateway", "Flow2API", ".venv", "Scripts", "colab.exe")
@@ -113,7 +116,11 @@ class ColabClient:
             snap.update({"state": "off", "summary": "未安装 google-colab-cli"})
             return snap
         if snap.get("logging_in"):
-            snap.update({"state": "warn", "summary": "等待浏览器授权..."})
+            snap.update({
+                "state": "warn",
+                "summary": "等待粘贴 Google 授权码...",
+                "auth_url": self._login_url,
+            })
             return snap
         if not snap.get("updated_at"):
             has_tok = self._has_oauth_token()
@@ -208,29 +215,111 @@ class ColabClient:
             })
             return dict(self._cache)
 
-    def start_login(self) -> tuple[bool, str]:
-        """在后台线程触发 colab usage（未登录时自动弹出浏览器完成 Google OAuth2 授权）。"""
+    def start_login(self) -> tuple[bool, str, str]:
+        """启动 colab usage 抓取 Google OAuth 授权链接并自动打开浏览器，等待用户提交授权码。"""
         cli = self._find_cli()
         if not cli:
-            return False, "未安装 google-colab-cli"
-        with self._lock:
-            if self._cache.get("logging_in"):
-                return True, "授权流程已在等待中，请在弹出的浏览器里完成 Google 登录"
-            self._cache["logging_in"] = True
+            return False, "未安装 google-colab-cli", ""
 
-        def _worker() -> None:
+        # 清理旧的未完成登录进程
+        if self._login_proc is not None and self._login_proc.poll() is None:
             try:
-                # 触发 OAuth 浏览器授权流（最长等 180 秒）
-                self._run_cmd(["usage"], timeout=180.0)
+                self._login_proc.kill()
             except Exception:
                 pass
-            finally:
-                with self._lock:
-                    self._cache["logging_in"] = False
-                self.refresh_status(force=False)
+        self._login_proc = None
+        self._login_url = ""
 
-        threading.Thread(target=_worker, name="colab-oauth-login", daemon=True).start()
-        return True, "已触发 Colab OAuth 授权，请在弹出的浏览器中登录 Google 账号（推荐选 Pro 号）"
+        try:
+            proc = subprocess.Popen(
+                [cli, "usage"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=self._build_env(),
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        except Exception as e:
+            return False, f"启动 colab 授权进程失败: {e}", ""
+
+        self._login_proc = proc
+        url_found = threading.Event()
+        collected_err: list[str] = []
+
+        def _read_stderr() -> None:
+            assert proc.stderr is not None
+            for line in proc.stderr:
+                clean = _strip_ansi(line)
+                collected_err.append(clean)
+                m = re.search(r"(https://accounts\.google\.com/o/oauth2/auth\S+)", clean)
+                if m and not self._login_url:
+                    self._login_url = m.group(1)
+                    url_found.set()
+
+        threading.Thread(target=_read_stderr, name="colab-auth-stderr", daemon=True).start()
+        url_found.wait(timeout=8.0)
+
+        if self._login_url:
+            with self._lock:
+                self._cache["logging_in"] = True
+                self._cache["auth_url"] = self._login_url
+            try:
+                webbrowser.open(self._login_url)
+            except Exception:
+                pass
+            return True, "已在浏览器打开 Google 授权页，允许后请复制授权码粘贴到下方输入框", self._login_url
+
+        if proc.poll() is not None and proc.returncode == 0:
+            self.refresh_status(force=True)
+            return True, "Colab 已处于授权状态，无需重复登录", ""
+
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        self._login_proc = None
+        err_tail = " ".join(collected_err)[-200:]
+        return False, f"未获取到 Google 授权链接: {err_tail or '请检查代理 127.0.0.1:7897 是否正常'}", ""
+
+    def submit_auth_code(self, code: str) -> tuple[bool, str]:
+        """向等待中的 colab 授权进程写入 Google 返回的授权码。"""
+        auth_code = (code or "").strip()
+        if not auth_code:
+            return False, "请先粘贴 Google 授权码"
+        proc = self._login_proc
+        if proc is None or proc.poll() is not None or proc.stdin is None:
+            with self._lock:
+                self._cache["logging_in"] = False
+            return False, "当前没有等待中的授权流程，请重新点击「登录」"
+        try:
+            proc.stdin.write(auth_code + "\n")
+            proc.stdin.flush()
+            proc.stdin.close()
+            out, _ = proc.communicate(timeout=30.0)
+            rc = proc.returncode
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            return False, "提交授权码超时，请重新点击「登录」"
+        except Exception as e:
+            return False, f"写入授权码失败: {e}"
+        finally:
+            self._login_proc = None
+            self._login_url = ""
+            with self._lock:
+                self._cache["logging_in"] = False
+                self._cache.pop("auth_url", None)
+
+        if rc == 0:
+            self.refresh_status(force=True)
+            return True, "Colab 授权成功！已自动刷新计算单元余额"
+        clean_out = _strip_ansi(out or "")[-200:]
+        return False, f"授权失败（可能授权码无效或已过期）: {clean_out}"
 
     def logout(self) -> tuple[bool, str]:
         code, out = self._run_cmd(["logout"], timeout=15.0)

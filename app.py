@@ -1547,7 +1547,12 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/colab/login":
-            ok, msg = _COLAB_CLIENT.start_login()
+            ok, msg, auth_url = _COLAB_CLIENT.start_login()
+            self._send_json({"ok": ok, "message": msg, "auth_url": auth_url, "colab": _COLAB_CLIENT.get_fast_state()})
+            return
+
+        if path == "/api/colab/auth-code":
+            ok, msg = _COLAB_CLIENT.submit_auth_code(str(payload.get("code") or ""))
             self._send_json({"ok": ok, "message": msg, "colab": _COLAB_CLIENT.get_fast_state()})
             return
 
