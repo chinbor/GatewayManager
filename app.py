@@ -28,7 +28,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from core import account_probe, account_sync, admin_auth, colab_client, health_check_runner, model_catalog, model_tester, updater, v1_gateway
+from core import account_probe, account_sync, admin_auth, colab_client, health_check_runner, log_manager, model_catalog, model_tester, updater, v1_gateway
 from core.config import load_services
 
 MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -65,12 +65,17 @@ _WATCHDOG_RESTARTS: dict[str, int] = {}
 _LAST_WATCHDOG_EVENT: str = ""
 _LAST_ALERT_STATE: dict[str, str] = {}
 _TOTAL_LOG_MB: float = 0.0
+_MODEL_SUMMARY_CACHE: dict[str, Any] = {"total": 0, "by_category": {}, "updated_at": 0.0}
 
 SETTINGS_PATH = os.path.join(MANAGER_DIR, "settings.json")
 _SETTINGS: dict[str, Any] = {
     "watchdog_enabled": True,
     "notify_enabled": True,
     "log_max_mb": 20.0,
+    # 阈值预警与定时检查配置
+    "low_credit_warn": 200,
+    "cookie_expire_warn_days": 7,
+    "auto_update_check_hours": 24,
     # 聚合网关（/v1）鉴权：require_v1_auth 为 False 时保持旧行为（不校验）
     "require_v1_auth": True,
     "v1_api_key": "",
@@ -84,6 +89,8 @@ _SETTINGS: dict[str, Any] = {
         "auto_login_enabled": True,
     },
 }
+
+v1_gateway.set_event_hook(lambda msg: log_manager.append_event(msg, "V1"))
 
 _ADMIN_PROXY = admin_auth.AdminProxyManager(WORKSPACE_DIR, lambda: _SETTINGS)
 
@@ -202,6 +209,7 @@ def _v1_gateway_info() -> dict[str, Any]:
 
 
 def _notify_tray(title: str, message: str) -> None:
+    log_manager.append_event(f"{title}：{message}", "WARN" if "⚠" in title else "INFO")
     if not _SETTINGS.get("notify_enabled", True):
         return
     if _TRAY_ICON is not None:
@@ -209,6 +217,24 @@ def _notify_tray(title: str, message: str) -> None:
             _TRAY_ICON.notify(message[:200], title[:60])
         except Exception:
             pass
+
+
+def _refresh_model_summary_once(force: bool = False) -> dict[str, Any]:
+    now = time.time()
+    if not force and _MODEL_SUMMARY_CACHE.get("total", 0) > 0 and (now - float(_MODEL_SUMMARY_CACHE.get("updated_at") or 0.0)) < 30.0:
+        return _MODEL_SUMMARY_CACHE
+    try:
+        models = v1_gateway.aggregate_models(SERVICES, _get_service_api_key).get("data") or []
+        by_cat: dict[str, int] = {}
+        for m in models:
+            cat = str(m.get("category") or "text")
+            by_cat[cat] = by_cat.get(cat, 0) + 1
+        _MODEL_SUMMARY_CACHE["total"] = len(models)
+        _MODEL_SUMMARY_CACHE["by_category"] = by_cat
+        _MODEL_SUMMARY_CACHE["updated_at"] = now
+    except Exception:
+        pass
+    return _MODEL_SUMMARY_CACHE
 
 
 def _bump_seq() -> int:
@@ -493,6 +519,8 @@ def _refresh_accounts_once() -> None:
         _LAST_ALERT_STATE,
         _get_service_api_key,
         _notify_tray,
+        low_credit_warn=int(_SETTINGS.get("low_credit_warn") or 0),
+        cookie_expire_warn_days=float(_SETTINGS.get("cookie_expire_warn_days") or 0),
     )
 
 
@@ -644,50 +672,22 @@ def _suppress_wails_tray_icons() -> None:
 
 
 def _all_service_log_paths() -> list[str]:
-    paths: list[str] = []
-    for svc in SERVICES:
-        for rel in svc.get("log_files", []):
-            p = os.path.join(WORKSPACE_DIR, rel)
-            if os.path.isfile(p) and p not in paths:
-                paths.append(p)
-        if svc.get("log_glob"):
-            for p in glob.glob(os.path.join(WORKSPACE_DIR, svc["log_glob"])):
-                if os.path.isfile(p) and p not in paths:
-                    paths.append(p)
-    return paths
+    return log_manager.all_service_log_paths(SERVICES, WORKSPACE_DIR)
 
 
 def _rotate_logs_if_needed(force_trim: bool = False) -> tuple[int, float]:
     """扫描所有网关日志文件，自动截断超限日志，返回 (裁剪文件数, 释放MB)。"""
     global _TOTAL_LOG_MB
-    max_mb = 0.5 if force_trim else float(_SETTINGS.get("log_max_mb") or 20.0)
-    keep_lines = 2000 if force_trim else 5000
-    trimmed_files = 0
-    saved_bytes = 0
-    total_bytes = 0
-
-    for fpath in _all_service_log_paths():
-        try:
-            sz = os.path.getsize(fpath)
-            if sz > max_mb * 1024 * 1024:
-                with open(fpath, "r", encoding="utf-8", errors="replace") as f:
-                    lines = f.readlines()[-keep_lines:]
-                with open(fpath, "w", encoding="utf-8", errors="replace") as f:
-                    f.writelines(lines)
-                new_sz = os.path.getsize(fpath)
-                saved_bytes += max(0, sz - new_sz)
-                trimmed_files += 1
-                total_bytes += new_sz
-            else:
-                total_bytes += sz
-        except Exception:
-            pass
-
-    new_total_mb = round(total_bytes / (1024 * 1024), 2)
+    trimmed_files, saved_mb, new_total_mb = log_manager.rotate_logs(
+        SERVICES,
+        WORKSPACE_DIR,
+        max_mb=float(_SETTINGS.get("log_max_mb") or 20.0),
+        force_trim=force_trim,
+    )
     if new_total_mb != _TOTAL_LOG_MB:
         _TOTAL_LOG_MB = new_total_mb
         _bump_seq()
-    return trimmed_files, round(saved_bytes / (1024 * 1024), 2)
+    return trimmed_files, saved_mb
 
 
 def _check_watchdog() -> None:
@@ -732,16 +732,17 @@ def _auto_check_remote_updates() -> None:
 
 
 def _background_monitor_loop() -> None:
+    log_manager.append_event("GatewayManager 后台监控线程启动")
     _refresh_local_versions_once()
     _refresh_runtime_once()
     _suppress_wails_tray_icons()
     last_wails_pids = tuple((_RUNTIME_CACHE.get(sid) or {}).get("pid") for sid in ("aistudio2api", "gemini2api"))
     _refresh_accounts_once()
-    threading.Thread(target=lambda: _COLAB_CLIENT.refresh_status(force=False), daemon=True).start()
+    threading.Thread(target=lambda: _refresh_model_summary_once(force=True), daemon=True).start()
+    threading.Thread(target=lambda: _COLAB_CLIENT.refresh_all_accounts(force=False), daemon=True).start()
     _rotate_logs_if_needed(force_trim=False)
-    # 启动 5 分钟后首查，之后每 24h 查一次（tick 2s：150=5min，43200=24h）
+    # 启动 5 分钟后首查，之后按设置项 auto_update_check_hours（默认 24h，0 为关闭）定时查更新
     _UPDATE_CHECK_TICKS = 150
-    _UPDATE_CHECK_INTERVAL = 43200
     update_check_at = _UPDATE_CHECK_TICKS
     tick = 0
     while not _FORCE_EXIT:
@@ -755,6 +756,8 @@ def _background_monitor_loop() -> None:
         tick += 1
         if tick % 3 == 0:
             _refresh_accounts_once()
+        if tick % 20 == 0:
+            threading.Thread(target=_refresh_model_summary_once, daemon=True).start()
         if tick % 30 == 0:
             f2_state = (_ACCOUNT_CACHE.get("flow2api") or {}).get("state")
             fm_state = (_ACCOUNT_CACHE.get("flowmusic2api") or {}).get("state")
@@ -766,8 +769,9 @@ def _background_monitor_loop() -> None:
             )
         if tick % 15 == 0:
             _rotate_logs_if_needed(force_trim=False)
-        if tick >= update_check_at:
-            update_check_at = tick + _UPDATE_CHECK_INTERVAL
+        hours = float(_SETTINGS.get("auto_update_check_hours") or 0)
+        if hours > 0 and tick >= update_check_at:
+            update_check_at = tick + max(300, int(hours * 1800))
             threading.Thread(target=_auto_check_remote_updates, daemon=True).start()
 
 
@@ -1179,7 +1183,7 @@ def align_git_remote(service_id: str) -> tuple[bool, str]:
 
 def deep_inspect_accounts() -> tuple[bool, str]:
     """主动对 5 个网关发起在线探活 + 过期深度扫描。"""
-    return account_probe.deep_inspect_accounts(
+    ok, msg = account_probe.deep_inspect_accounts(
         SERVICES,
         WORKSPACE_DIR,
         _RUNTIME_CACHE,
@@ -1188,7 +1192,11 @@ def deep_inspect_accounts() -> tuple[bool, str]:
         _get_service_api_key,
         _notify_tray,
         _bump_seq,
+        low_credit_warn=int(_SETTINGS.get("low_credit_warn") or 0),
+        cookie_expire_warn_days=float(_SETTINGS.get("cookie_expire_warn_days") or 0),
     )
+    log_manager.append_event(msg, "INFO" if ok else "WARN")
+    return ok, msg
 
 
 def get_fast_status() -> dict[str, Any]:
@@ -1233,7 +1241,12 @@ def get_fast_status() -> dict[str, Any]:
         "manager_autostart": _is_autostart_enabled(MANAGER_SHORTCUT_NAME),
         "watchdog_enabled": bool(_SETTINGS.get("watchdog_enabled", True)),
         "notify_enabled": bool(_SETTINGS.get("notify_enabled", True)),
+        "low_credit_warn": int(_SETTINGS.get("low_credit_warn") or 0),
+        "cookie_expire_warn_days": int(_SETTINGS.get("cookie_expire_warn_days") or 0),
+        "auto_update_check_hours": int(_SETTINGS.get("auto_update_check_hours") or 0),
         "total_log_mb": _TOTAL_LOG_MB,
+        "model_total": int(_MODEL_SUMMARY_CACHE.get("total") or 0),
+        "models_by_category": dict(_MODEL_SUMMARY_CACHE.get("by_category") or {}),
         "total_watchdog_restarts": sum(_WATCHDOG_RESTARTS.values()),
         "last_watchdog_event": _LAST_WATCHDOG_EVENT,
         "services": items,
@@ -1242,35 +1255,8 @@ def get_fast_status() -> dict[str, Any]:
     }
 
 
-def read_service_logs(service_id: str, max_lines: int = 100) -> dict[str, Any]:
-    svc = next((s for s in SERVICES if s["id"] == service_id), None)
-    if not svc:
-        return {"ok": False, "text": "未知服务"}
-
-    files: list[str] = []
-    for rel in svc.get("log_files", []):
-        p = os.path.join(WORKSPACE_DIR, rel)
-        if os.path.isfile(p) and os.path.getsize(p) > 0:
-            files.append(p)
-    if svc.get("log_glob"):
-        matched = sorted(glob.glob(os.path.join(WORKSPACE_DIR, svc["log_glob"])), key=os.path.getmtime, reverse=True)
-        for p in matched[:2]:
-            if os.path.isfile(p) and os.path.getsize(p) > 0:
-                files.append(p)
-
-    if not files:
-        return {"ok": True, "text": "暂无非空日志。"}
-
-    chunks = []
-    for fpath in files[:2]:
-        rel = os.path.relpath(fpath, WORKSPACE_DIR)
-        try:
-            with open(fpath, "r", encoding="utf-8", errors="replace") as f:
-                lines = f.readlines()[-max_lines:]
-            chunks.append(f"=== {rel} ===\n" + "".join(lines))
-        except Exception as e:
-            chunks.append(f"=== {rel} 读取错误: {e} ===")
-    return {"ok": True, "text": "\n\n".join(chunks)}
+def read_service_logs(service_id: str, max_lines: int = 120) -> dict[str, Any]:
+    return log_manager.read_service_logs(service_id, SERVICES, WORKSPACE_DIR, max_lines=max_lines)
 
 
 # ======================== 模型分类与能力元数据 / 测试执行器 ========================
@@ -1335,6 +1321,20 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(content)
             return
 
+        if path in ("/style.css", "/app.js"):
+            fpath = os.path.join(UI_DIR, path.lstrip("/"))
+            ctype = "text/css; charset=utf-8" if path.endswith(".css") else "application/javascript; charset=utf-8"
+            if os.path.isfile(fpath):
+                with open(fpath, "rb") as f:
+                    content = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content)
+                return
+
         if path in ("/logo.png", "/favicon.ico"):
             fpath = LOGO_PNG_PATH if path == "/logo.png" else LOGO_ICO_PATH
             ctype = "image/png" if path == "/logo.png" else "image/x-icon"
@@ -1356,6 +1356,14 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "gateway": _v1_gateway_info()})
             return
 
+        if path == "/api/v1-gateway/stats":
+            self._send_json({"ok": True, "stats": v1_gateway.get_stats()})
+            return
+
+        if path == "/api/v1-gateway/tasks":
+            self._send_json({"ok": True, "tasks": v1_gateway.list_tasks()})
+            return
+
         if path == "/api/admin-auth":
             self._send_json({"ok": True, "state": admin_auth.get_admin_auth_state(WORKSPACE_DIR, _SETTINGS)})
             return
@@ -1368,7 +1376,10 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(parsed.query)
             force = (qs.get("refresh") or [""])[0] in ("1", "true")
             em = (qs.get("email") or [""])[0]
-            st = _COLAB_CLIENT.refresh_status(force=True, email=em) if force else _COLAB_CLIENT.get_fast_state(email=em)
+            if force:
+                st = _COLAB_CLIENT.refresh_status(force=True, email=em) if em else _COLAB_CLIENT.refresh_all_accounts(force=True)
+            else:
+                st = _COLAB_CLIENT.get_fast_state(email=em)
             self._send_json({"ok": True, "colab": st})
             return
 
@@ -1477,16 +1488,45 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/settings":
-            for k in ("watchdog_enabled", "notify_enabled", "log_max_mb", "require_v1_auth", "v1_max_concurrent"):
+            for k in (
+                "watchdog_enabled",
+                "notify_enabled",
+                "log_max_mb",
+                "require_v1_auth",
+                "v1_max_concurrent",
+                "low_credit_warn",
+                "cookie_expire_warn_days",
+                "auto_update_check_hours",
+            ):
                 if k in payload:
                     _SETTINGS[k] = payload[k]
             _save_settings()
             _bump_seq()
+            log_manager.append_event("已更新守护与预警设置")
             self._send_json({"ok": True, "message": "守护设置已保存", "status": get_fast_status()})
+            return
+
+        if path == "/api/v1-gateway/tasks/cancel":
+            tid = str(payload.get("id") or "").strip()
+            ok, msg = v1_gateway.cancel_task(tid)
+            self._send_json({"ok": ok, "message": msg, "tasks": v1_gateway.list_tasks()})
+            return
+
+        if path == "/api/v1-gateway/stats/reset":
+            v1_gateway.reset_stats()
+            self._send_json({"ok": True, "message": "统计已清零", "stats": v1_gateway.get_stats()})
             return
 
         if path == "/api/v1-gateway":
             self._send_json({"ok": True, "gateway": _v1_gateway_info()})
+            return
+
+        if path == "/api/v1-gateway/stats":
+            self._send_json({"ok": True, "stats": v1_gateway.get_stats()})
+            return
+
+        if path == "/api/v1-gateway/tasks":
+            self._send_json({"ok": True, "tasks": v1_gateway.list_tasks()})
             return
 
         if path == "/api/admin-auth":
@@ -1662,13 +1702,22 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
         if path == "/v1/chat/completions":
             if not self._check_v1_auth():
                 return
-            self._v1_call(lambda: v1_gateway.chat_completions(payload, SERVICES, _get_service_api_key), sse=True)
+            self._v1_call(
+                lambda: v1_gateway.proxy_chat_completions(
+                    payload, SERVICES, _get_service_api_key, runtime_cache=_RUNTIME_CACHE
+                ),
+                sse=True,
+            )
             return
 
         if path == "/v1/images/generations":
             if not self._check_v1_auth():
                 return
-            self._v1_call(lambda: v1_gateway.images_generations(payload, SERVICES, _get_service_api_key))
+            self._v1_call(
+                lambda: v1_gateway.images_generations(
+                    payload, SERVICES, _get_service_api_key, runtime_cache=_RUNTIME_CACHE
+                )
+            )
             return
 
         if path == "/v1/images/tasks":
@@ -1697,10 +1746,26 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
         except v1_gateway.V1Error as e:
             self._send_json(v1_gateway._error_body(e.message), status=e.status)
             return
-        if sse and res.get("sse"):
+        if sse and res.get("stream_iter"):
+            self._send_sse_stream(res["stream_iter"], res.get("content_type") or "text/event-stream; charset=utf-8")
+        elif sse and res.get("sse"):
             self._send_sse(res["sse"])
         else:
             self._send_json(res.get("body"), status=int(res.get("status", 200)))
+
+    def _send_sse_stream(self, stream_iter, content_type: str) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        try:
+            for chunk in stream_iter():
+                if chunk:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _send_sse(self, sse_lines: list[str]) -> None:
         body = ("\n\n".join(sse_lines) + "\n\n").encode("utf-8")

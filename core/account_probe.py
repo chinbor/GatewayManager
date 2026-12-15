@@ -226,7 +226,7 @@ def _probe_muse2api(workspace_dir: str, get_api_key: Callable[[str], str]) -> di
         state = "ok"
         day_tag = f" · 剩{int(days)}天" if (days is not None and days > 0) else ""
         summary = f"{len(act)}/{len(accs)} 就绪 ({names or '无'}){day_tag}"
-    return {"state": state, "summary": summary, "detail": names}
+    return {"state": state, "summary": summary, "detail": names, "min_days": days}
 
 
 def _normalize_tier_label(raw: Any) -> str:
@@ -240,6 +240,8 @@ def _normalize_tier_label(raw: Any) -> str:
         return "Pro"
     if "plus" in low:
         return "Plus"
+    if "starter" in low:
+        return "Starter"
     if "free" in low or "not_paid" in low:
         return "Free"
     return s[:12]
@@ -255,12 +257,12 @@ def _format_tier_summary(tiers: list[str]) -> str:
         return ""
     if len(counts) == 1:
         return next(iter(counts.keys()))
-    order = {"Ultra": 0, "Pro": 1, "Plus": 2, "Free": 3}
+    order = {"Ultra": 0, "Pro": 1, "Plus": 2, "Starter": 3, "Free": 4}
     parts = [f"{cnt}{lbl}" for lbl, cnt in sorted(counts.items(), key=lambda kv: (order.get(kv[0], 9), kv[0]))]
     return "/".join(parts)
 
 
-def _probe_aistudio2api(workspace_dir: str, now: float) -> dict[str, str]:
+def _probe_aistudio2api(workspace_dir: str, now: float, google_tiers: dict[str, str] | None = None) -> dict[str, Any]:
     auth_dir = os.path.join(workspace_dir, r"Gateway\AIStudio2API\auth")
     emails: list[str] = []
     min_days = None
@@ -320,10 +322,26 @@ def _probe_aistudio2api(workspace_dir: str, now: float) -> dict[str, str]:
         state = "ok"
         day_tag = f" · 剩{int(min_days)}天" if (min_days is not None and min_days > 0) else ""
         summary = f"{len(emails)}/{len(emails)}{tier_prefix} 正常{day_tag}"
-    detail = ", ".join(f"{e}({tier_map[e.lower()]})" if e.lower() in tier_map else e for e in emails)
+    gmap = google_tiers or {}
+    has_plus_as_free = False
+    detail_items: list[str] = []
+    for e in emails:
+        el = e.lower()
+        t = tier_map.get(el)
+        gt = gmap.get(el)
+        if t == "Free" and gt and gt != "Free":
+            has_plus_as_free = True
+            detail_items.append(f"{e}(AIStudio:Free/订阅{gt})")
+        elif t:
+            detail_items.append(f"{e}({t})")
+        else:
+            detail_items.append(e)
+    detail = ", ".join(detail_items)
+    if has_plus_as_free:
+        detail += " | 注: Plus 账号在 AI Studio 按 Free 权益计"
     if active_cooldowns:
         detail += f" | 冷却: {', '.join(active_cooldowns)}"
-    return {"state": state, "summary": summary, "detail": detail}
+    return {"state": state, "summary": summary, "detail": detail, "min_days": min_days}
 
 
 def _probe_gemini2api(workspace_dir: str) -> dict[str, str]:
@@ -388,7 +406,7 @@ def _probe_gemini2api(workspace_dir: str) -> dict[str, str]:
         day_tag = f" · 剩{int(min_days)}天" if (min_days is not None and min_days > 0) else ""
         summary = f"{avail}/{total_acc}{tier_prefix} 正常{day_tag}"
     detail = ", ".join(f"{e}({tier_map[e.lower()]})" if e.lower() in tier_map else e for e in emails)
-    return {"state": state, "summary": summary, "detail": detail}
+    return {"state": state, "summary": summary, "detail": detail, "min_days": min_days}
 
 
 def refresh_accounts_once(
@@ -399,6 +417,8 @@ def refresh_accounts_once(
     last_alert_state: dict[str, str],
     get_api_key: Callable[[str], str],
     notify_tray: Callable[[str, str], Any],
+    low_credit_warn: int = 0,
+    cookie_expire_warn_days: float = 0.0,
 ) -> None:
     now = time.time()
     google_tiers = _get_google_tier_map()
@@ -416,20 +436,47 @@ def refresh_accounts_once(
             elif sid == "muse2api":
                 account_cache[sid] = _probe_muse2api(workspace_dir, get_api_key)
             elif sid == "aistudio2api":
-                account_cache[sid] = _probe_aistudio2api(workspace_dir, now)
+                account_cache[sid] = _probe_aistudio2api(workspace_dir, now, google_tiers=google_tiers)
             elif sid == "gemini2api":
                 account_cache[sid] = _probe_gemini2api(workspace_dir)
         except Exception as e:
             account_cache[sid] = {"state": "warn", "summary": "读取异常", "detail": str(e)[:80]}
 
-        cur_state = (account_cache.get(sid) or {}).get("state", "ok")
+        acc = account_cache.get(sid) or {}
+        cur_state = acc.get("state", "ok")
         prev_state = last_alert_state.get(sid, "ok")
         last_alert_state[sid] = cur_state
         if cur_state == "err" and prev_state != "err":
             notify_tray(
                 f"⚠ {svc['name']} 登录态异常",
-                f"{(account_cache.get(sid) or {}).get('summary', '')}，请及时打开后台续登。",
+                f"{acc.get('summary', '')}，请及时打开后台续登。",
             )
+
+        # 低额度预警（去重，避免每次轮询重复弹窗）
+        if low_credit_warn > 0 and sid in ("flow2api", "flowmusic2api") and isinstance(acc.get("credits"), (int, float)):
+            pts = int(acc["credits"])
+            ckey = f"low_credit:{sid}"
+            is_low = pts < low_credit_warn
+            prev_low = last_alert_state.get(ckey) == "low"
+            last_alert_state[ckey] = "low" if is_low else "ok"
+            if is_low and not prev_low:
+                notify_tray(
+                    f"⚠ {svc['name']} 剩余积分偏低",
+                    f"当前仅剩 {pts} 分（低于预警阈值 {low_credit_warn} 分）。",
+                )
+
+        # Cookie 临期预警
+        if cookie_expire_warn_days > 0 and isinstance(acc.get("min_days"), (int, float)):
+            mdays = float(acc["min_days"])
+            ekey = f"cookie_exp:{sid}"
+            is_exp = 0 < mdays <= cookie_expire_warn_days
+            prev_exp = last_alert_state.get(ekey) == "exp"
+            last_alert_state[ekey] = "exp" if is_exp else "ok"
+            if is_exp and not prev_exp:
+                notify_tray(
+                    f"⚠ {svc['name']} Cookie 即将过期",
+                    f"最短有效 Cookie 仅剩 {mdays:.1f} 天（预警阈值 {cookie_expire_warn_days:g} 天），请及时续登。",
+                )
 
 
 def deep_inspect_accounts(
@@ -441,8 +488,38 @@ def deep_inspect_accounts(
     get_api_key: Callable[[str], str],
     notify_tray: Callable[[str, str], Any],
     bump_seq: Callable[[], int],
+    low_credit_warn: int = 0,
+    cookie_expire_warn_days: float = 0.0,
 ) -> tuple[bool, str]:
     notes: list[str] = []
+    try:
+        ais = _http_get_json(2048, "/api/accounts", timeout=3.0)
+        ais_accs = ais.get("accounts") if isinstance(ais, dict) else (ais if isinstance(ais, list) else [])
+        ais_ok = sum(1 for a in (ais_accs or []) if isinstance(a, dict) and a.get("enabled", True) and a.get("state") == "ready")
+        notes.append(f"AIStudio({ais_ok}/{len(ais_accs or [])}就绪)")
+    except Exception as exc:
+        notes.append(f"AIStudio(离线:{type(exc).__name__})")
+
+    try:
+        gz = _http_get_json(8007, "/readyz", timeout=3.0)
+        notes.append(f"Gemini({gz.get('available', 0)}/{gz.get('accounts', 0)}就绪)")
+    except Exception as exc:
+        notes.append(f"Gemini(离线:{type(exc).__name__})")
+
+    try:
+        fm = _probe_flowmusic2api(workspace_dir, time.time())
+        notes.append(f"FlowMusic({fm.get('credits', 0)}分)")
+    except Exception as exc:
+        notes.append(f"FlowMusic(异常:{type(exc).__name__})")
+
+    try:
+        fh = _http_get_json(8009, "/health", timeout=3.0)
+        exp = int(fh.get("tokens_expired") or 0)
+        act = int(fh.get("active_tokens") or 0)
+        notes.append(f"Flow({act}在线/{exp}过期)")
+    except Exception as exc:
+        notes.append(f"Flow(离线:{type(exc).__name__})")
+
     try:
         key = get_api_key("muse2api")
         st = _http_get_json(18610, "/admin/status", headers={"Authorization": f"Bearer {key}"} if key else {}, timeout=3.0)
@@ -455,20 +532,6 @@ def deep_inspect_accounts(
     except Exception as exc:
         notes.append(f"Muse(离线:{type(exc).__name__})")
 
-    try:
-        fh = _http_get_json(8009, "/health", timeout=3.0)
-        exp = int(fh.get("tokens_expired") or 0)
-        act = int(fh.get("active_tokens") or 0)
-        notes.append(f"Flow({act}在线/{exp}过期)")
-    except Exception as exc:
-        notes.append(f"Flow(离线:{type(exc).__name__})")
-
-    try:
-        gz = _http_get_json(8007, "/readyz", timeout=3.0)
-        notes.append(f"Gemini({gz.get('available', 0)}/{gz.get('accounts', 0)}就绪)")
-    except Exception as exc:
-        notes.append(f"Gemini(离线:{type(exc).__name__})")
-
     refresh_accounts_once(
         services,
         workspace_dir,
@@ -477,6 +540,8 @@ def deep_inspect_accounts(
         last_alert_state,
         get_api_key,
         notify_tray,
+        low_credit_warn=low_credit_warn,
+        cookie_expire_warn_days=cookie_expire_warn_days,
     )
     bump_seq()
     summary = " · ".join(notes) if notes else "已完成全量过期与冷却扫描"

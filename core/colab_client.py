@@ -233,6 +233,9 @@ class ColabClient:
         accounts_list: list[dict[str, Any]] = []
         authed_cnt = 0
         total_active_sessions = 0
+        total_cu = 0.0
+        has_any_cu = False
+        cu_details: list[str] = []
         with self._lock:
             for em in emails:
                 cached = dict(self._per_account.get(em) or {})
@@ -241,10 +244,20 @@ class ColabClient:
                     authed_cnt += 1
                 sess_cnt = int(cached.get("active_sessions") or 0)
                 total_active_sessions += sess_cnt
+                cu_str = str(cached.get("compute_units") or "")
+                m_cu = re.search(r"([0-9]+(?:\.[0-9]+)?)", cu_str)
+                if m_cu:
+                    try:
+                        total_cu += float(m_cu.group(1))
+                        has_any_cu = True
+                    except ValueError:
+                        pass
+                if has_auth:
+                    cu_details.append(f"{em}({cu_str or '未刷新'})")
                 accounts_list.append({
                     "email": em,
                     "authenticated": has_auth,
-                    "compute_units": str(cached.get("compute_units") or ""),
+                    "compute_units": cu_str,
                     "active_sessions": sess_cnt,
                     "summary": str(cached.get("summary") or ("已授权" if has_auth else "未授权")),
                     "usage_text": str(cached.get("usage_text") or ""),
@@ -255,6 +268,7 @@ class ColabClient:
             login_url = self._login_url if logging_in else ""
             login_email = self._login_email if logging_in else ""
 
+        total_cu_text = f"{total_cu:.2f} CU" if has_any_cu else ""
         if not installed:
             state, summary = "off", "未安装 google-colab-cli"
         elif logging_in:
@@ -263,7 +277,7 @@ class ColabClient:
             state, summary = "warn", f"0/{len(emails)} 已授权 · 点登录绑定"
         else:
             state = "ok"
-            cu_part = f" · {cur_info.get('compute_units')}" if cur_info.get("compute_units") else ""
+            cu_part = f" · {total_cu_text}" if total_cu_text else ""
             sess_part = f" · {total_active_sessions}会话" if total_active_sessions > 0 else " · 空闲"
             summary = f"{authed_cnt}/{len(emails)} 已授权{cu_part}{sess_part}"
 
@@ -275,6 +289,9 @@ class ColabClient:
             "total_count": len(emails),
             "active_email": active,
             "active_sessions": total_active_sessions,
+            "total_compute_units": round(total_cu, 2) if has_any_cu else None,
+            "total_cu_text": total_cu_text,
+            "detail": ", ".join(cu_details),
             "state": state,
             "summary": summary,
             "logging_in": logging_in,
@@ -338,6 +355,21 @@ class ColabClient:
                 "updated_at": int(time.time()),
             }
         return self.get_fast_state(target_email)
+
+    def refresh_all_accounts(self, force: bool = False) -> dict[str, Any]:
+        """依次刷新全部已授权账号的 CU 与活跃会话，用于主表总 CU 汇总。"""
+        if not self._find_cli():
+            return self.get_fast_state()
+        orig_active = self._active_email
+        for em in self._known_emails():
+            if self._has_account_auth(em):
+                try:
+                    self.refresh_status(force=force, email=em)
+                except Exception:
+                    pass
+        if orig_active:
+            self._active_email = orig_active
+        return self.get_fast_state(self._active_email)
 
     def start_login(self, email: str = "") -> tuple[bool, str, str]:
         cli = self._find_cli()
