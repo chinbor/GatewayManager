@@ -23,14 +23,22 @@ import http.client
 import json
 import os
 import re
+import shutil
+import subprocess
 import threading
 import time
+import urllib.request
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from core import model_catalog, model_health, model_tester
+from core import config as gm_config, model_catalog, model_health, model_tester
+
+# 按上游网关粒度的并发保护（如 flow2api 浏览器打码队列偏串行，限制为 1 并发自动排队）
+_GATEWAY_SEMAPHORES: dict[str, threading.Semaphore] = {
+    "flow2api": threading.Semaphore(int(os.environ.get("GM_V1_FLOW_CONCURRENT", "1") or 1)),
+}
 
 _TASK_LOCK = threading.Lock()
 _TASKS: dict[str, dict[str, Any]] = {}
@@ -175,15 +183,122 @@ def _error_body(message: str, err_type: str = "gateway_manager_error") -> dict[s
 
 # ======================== 模型聚合与路由 ========================
 
+# 语义化场景别名：面向下游接入方，按优先级 + 在线状态 + 近期健康度自动选择并故障转移
+AUTO_ALIASES: list[dict[str, Any]] = [
+    {
+        "id": "auto/chat-best",
+        "category": "text",
+        "sub_category": "flagship_reasoning",
+        "sub_category_label": "旗舰深度推理",
+        "tier": "S",
+        "tier_label": "S 旗舰主力",
+        "tier_rank": -1,
+        "recommended": True,
+        "tags": ["智能路由", "自动容灾", "旗舰推荐"],
+        "use_case": "自动选择当前最稳的旗舰推理模型，适合复杂写作/代码/规划",
+        "targets": ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.1-pro-preview", "muse-spark"],
+        "protocols": ["chat_completions"],
+    },
+    {
+        "id": "auto/chat-fast",
+        "category": "text",
+        "sub_category": "fast_chat",
+        "sub_category_label": "日常极速对话",
+        "tier": "A",
+        "tier_label": "A 均衡推荐",
+        "tier_rank": -1,
+        "recommended": True,
+        "tags": ["智能路由", "低延迟", "高频批量"],
+        "use_case": "自动选择当前最快的均衡对话模型，适合高频扩写/摘要/翻译",
+        "targets": ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview", "muse-spark"],
+        "protocols": ["chat_completions"],
+    },
+    {
+        "id": "auto/image-best",
+        "category": "image",
+        "sub_category": "gen_edit",
+        "sub_category_label": "通用文生图 / 图生图",
+        "tier": "S",
+        "tier_label": "S 旗舰主力",
+        "tier_rank": -1,
+        "recommended": True,
+        "tags": ["智能路由", "自动容灾", "支持参考图"],
+        "use_case": "自动选择当前画质最高且可用的生图/改图模型",
+        "targets": ["gemini-nano-banana-3", "nano-banana-3", "gemini-3.1-flash-image", "muse-image-2.0"],
+        "protocols": ["chat_completions", "openai_images"],
+    },
+    {
+        "id": "auto/video-best",
+        "category": "video",
+        "sub_category": "t2v_i2v",
+        "sub_category_label": "文/图生视频",
+        "tier": "S",
+        "tier_label": "S 旗舰主力",
+        "tier_rank": -1,
+        "recommended": True,
+        "tags": ["智能路由", "高画质成片"],
+        "use_case": "自动选择当前最稳的高画质文生/图生视频模型",
+        "targets": ["veo-3.1-quality", "muse-video-2.0", "veo-3.1-fast", "gemini-video"],
+        "protocols": ["chat_completions", "openai_videos"],
+    },
+    {
+        "id": "auto/video-ref",
+        "category": "video",
+        "sub_category": "r2v_omni",
+        "sub_category_label": "多图主体参考视频",
+        "tier": "S",
+        "tier_label": "S 旗舰主力",
+        "tier_rank": -1,
+        "recommended": True,
+        "tags": ["智能路由", "角色一致", "多图参考"],
+        "use_case": "自动选择支持多图主体一致的参考生视频模型，适合连续分镜",
+        "targets": ["omni-1.2-flash", "gemini-omni-1.2-flash", "muse-video-2.0"],
+        "protocols": ["chat_completions", "openai_videos"],
+    },
+    {
+        "id": "auto/music-best",
+        "category": "music",
+        "sub_category": "full_music",
+        "sub_category_label": "完整高质量作曲",
+        "tier": "S",
+        "tier_label": "S 旗舰主力",
+        "tier_rank": -1,
+        "recommended": True,
+        "tags": ["智能路由", "高音质完整曲"],
+        "use_case": "自动选择当前最稳的旗舰 AI 作曲模型（优先免积分节点）",
+        "targets": ["lyria-4", "flowmusic2api/lyria-4", "gemini-music", "lyria-pro"],
+        "protocols": ["chat_completions"],
+    },
+    {
+        "id": "auto/tts-best",
+        "category": "audio",
+        "sub_category": "tts",
+        "sub_category_label": "语音合成配音 (TTS)",
+        "tier": "S",
+        "tier_label": "S 旗舰主力",
+        "tier_rank": -1,
+        "recommended": True,
+        "tags": ["智能路由", "自然配音"],
+        "use_case": "自动选择当前最自然的语音合成配音模型",
+        "targets": ["gemini-3.8-flash-tts", "gemini-2.5-pro-preview-tts", "gemini-3.8-flash-lite-tts"],
+        "protocols": ["chat_completions"],
+    },
+]
+
+_AUTO_ALIAS_MAP: dict[str, dict[str, Any]] = {a["id"]: a for a in AUTO_ALIASES}
+
+
 def aggregate_models(
     services: list[dict[str, Any]],
     get_api_key: Callable[[str], str],
 ) -> dict[str, Any]:
     """聚合全部网关的模型列表为 OpenAI /v1/models 格式。
 
-    重名模型保留首个裸 id，其余发布为 "{service_id}/{model_id}" 别名。
+    重名模型保留首个裸 id，其余发布为 "{service_id}/{model_id}" 别名；
+    同时附带能力细分、梯队推荐与智能场景别名（auto/*）。
     """
     seen: set[str] = set()
+    published_ids: set[str] = set()
     data: list[dict[str, Any]] = []
     for svc in services:
         listing = model_catalog.list_service_models(svc["id"], services, get_api_key)
@@ -191,6 +306,8 @@ def aggregate_models(
             mid = m["id"]
             pub = mid if mid not in seen else f"{svc['id']}/{mid}"
             seen.add(mid)
+            published_ids.add(pub)
+            published_ids.add(f"{svc['id']}/{mid}")
             data.append(
                 {
                     "id": pub,
@@ -200,13 +317,56 @@ def aggregate_models(
                     "gateway": svc["id"],
                     "gateway_name": svc.get("name", ""),
                     "category": m.get("category", ""),
+                    "sub_category": m.get("sub_category", ""),
+                    "sub_category_label": m.get("sub_category_label", ""),
+                    "tier": m.get("tier", "A"),
+                    "tier_label": m.get("tier_label", ""),
+                    "tier_rank": m.get("tier_rank", 1),
+                    "recommended": bool(m.get("recommended", False)),
+                    "tags": list(m.get("tags") or []),
+                    "use_case": m.get("use_case", ""),
+                    "health": m.get("health") or {},
+                    "is_alias": False,
                     "protocols": m.get("protocols") or [],
                     "min_images": m.get("min_images", 0),
                     "max_images": m.get("max_images", 0),
                     "requires_video_id": m.get("requires_video_id", False),
                 }
             )
-    return {"object": "list", "data": data}
+
+    # 发布至少命中 1 个已上线模型的 auto/* 场景路由别名（排在最前便于发现）
+    alias_items: list[dict[str, Any]] = []
+    for a in AUTO_ALIASES:
+        active_targets = [t for t in a["targets"] if t in published_ids]
+        if not active_targets:
+            continue
+        alias_items.append(
+            {
+                "id": a["id"],
+                "object": "model",
+                "created": 0,
+                "owned_by": "auto",
+                "gateway": "auto",
+                "gateway_name": "智能场景路由",
+                "category": a["category"],
+                "sub_category": a["sub_category"],
+                "sub_category_label": a["sub_category_label"],
+                "tier": a["tier"],
+                "tier_label": a["tier_label"],
+                "tier_rank": a["tier_rank"],
+                "recommended": True,
+                "tags": list(a["tags"]),
+                "use_case": a["use_case"],
+                "targets": active_targets,
+                "is_alias": True,
+                "protocols": list(a["protocols"]),
+                "min_images": 0,
+                "max_images": 4 if a["category"] in ("image", "video", "text") else 0,
+                "requires_video_id": False,
+            }
+        )
+
+    return {"object": "list", "data": alias_items + data}
 
 
 def _build_model_index(
@@ -286,6 +446,38 @@ def resolve_model_candidates(
     if not ref:
         raise V1Error(400, "model is required")
 
+    if ref in _AUTO_ALIAS_MAP:
+        alias_def = _AUTO_ALIAS_MAP[ref]
+        cands_map = _get_model_candidates_map(services, get_api_key)
+        health_ledger = model_health.read()
+        collected: list[tuple[int, int, int, str, str, str]] = []
+        seen_pairs: set[tuple[str, str]] = set()
+        for prio, target in enumerate(alias_def["targets"]):
+            if "/" in target:
+                tsid, _, tmid = target.partition("/")
+                if any(s["id"] == tsid for s in services) and tmid:
+                    pair_list = [(tsid, "")]
+                    real_mid = tmid
+                else:
+                    continue
+            else:
+                pair_list = cands_map.get(target) or []
+                real_mid = target
+            for sid, desc in pair_list:
+                if (sid, real_mid) in seen_pairs:
+                    continue
+                seen_pairs.add((sid, real_mid))
+                offline_penalty = 0
+                if runtime_cache is not None and sid in runtime_cache:
+                    if not (runtime_cache.get(sid) or {}).get("running"):
+                        offline_penalty = 100
+                h_rank = _health_rank(sid, real_mid, health_ledger)
+                collected.append((offline_penalty, h_rank, prio, sid, real_mid, desc))
+        if not collected:
+            raise V1Error(503, f"no available target model for alias: {ref}")
+        collected.sort(key=lambda x: (x[0], x[1], x[2]))
+        return [(sid, real_mid, model_catalog.classify_model_meta(sid, real_mid, desc)) for _, _, _, sid, real_mid, desc in collected]
+
     if "/" in ref:
         sid, _, mid = ref.partition("/")
         if any(s["id"] == sid for s in services):
@@ -362,6 +554,164 @@ def _normalize_images(payload: dict[str, Any]) -> list[str]:
     return []
 
 
+def _get_media_proxy() -> str:
+    env_p = os.environ.get("GM_MEDIA_PROXY")
+    if env_p is not None:
+        return env_p.strip()
+    return str(getattr(gm_config, "PROXY_URL", "") or "").strip()
+
+
+def _download_remote_bytes(url: str, timeout: float = 35.0) -> tuple[bytes, str] | None:
+    """通过配置的代理（留空则直连）下载远程媒体字节，返回 (bytes, content_type)。"""
+    proxy = _get_media_proxy()
+    handlers: list[Any] = []
+    if proxy:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    opener = urllib.request.build_opener(*handlers)
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; GatewayManager/1.0)"})
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            data = resp.read(30 * 1024 * 1024)  # 上限 30MB
+            if data:
+                return data, ctype
+    except Exception:
+        return None
+    return None
+
+
+def _sniff_image_mime(raw: bytes, header_ctype: str) -> str:
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw.startswith(b"GIF87a") or raw.startswith(b"GIF89a"):
+        return "image/gif"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    if header_ctype.startswith("image/"):
+        return header_ctype
+    return "image/jpeg"
+
+
+def _is_mp4_container(raw: bytes, mime: str, url: str) -> bool:
+    if len(raw) >= 12 and raw[4:8] == b"ftyp":
+        return True
+    low_m = (mime or "").lower()
+    if low_m in ("video/mp4", "audio/mp4", "audio/x-m4a", "audio/m4a"):
+        return True
+    return bool(re.search(r"\.(?:m4a|mp4)(\?|$)", url or "", re.I))
+
+
+def _transcode_to_mp3(raw: bytes) -> bytes | None:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    import tempfile
+    in_path = ""
+    out_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".m4a", delete=False) as fin:
+            fin.write(raw)
+            in_path = fin.name
+        out_path = in_path + ".mp3"
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        proc = subprocess.run(
+            [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", in_path, "-vn", "-acodec", "libmp3lame", "-b:a", "128k", out_path],
+            capture_output=True,
+            timeout=60,
+            creationflags=flags,
+        )
+        if proc.returncode == 0 and os.path.exists(out_path):
+            data = open(out_path, "rb").read()
+            if len(data) > 4096:
+                return data
+    except Exception:
+        return None
+    finally:
+        for p in (in_path, out_path):
+            if p and os.path.exists(p):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+    return None
+
+
+def _is_external_http_url(u: str) -> bool:
+    low = (u or "").strip().lower()
+    if not (low.startswith("http://") or low.startswith("https://")):
+        return False
+    return not ("://127.0.0.1" in low or "://localhost" in low)
+
+
+def _localize_image_url(url: str) -> str:
+    if not _is_external_http_url(url):
+        return url
+    fetched = _download_remote_bytes(url)
+    if not fetched:
+        return url
+    raw, ctype = fetched
+    mime = _sniff_image_mime(raw, ctype)
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+def _localize_audio_url(url: str) -> str:
+    raw: bytes | None = None
+    ctype = ""
+    if _is_external_http_url(url):
+        fetched = _download_remote_bytes(url)
+        if not fetched:
+            return url
+        raw, ctype = fetched
+    elif url.startswith("data:") and ";base64," in url:
+        header, b64 = url.split(";base64,", 1)
+        ctype = header[5:].split(";", 1)[0].strip().lower()
+        if not _is_mp4_container(b"", ctype, ""):
+            return url
+        try:
+            raw = base64.b64decode(b64)
+        except Exception:
+            return url
+    else:
+        return url
+
+    if raw is None:
+        return url
+
+    if _is_mp4_container(raw, ctype, url):
+        mp3 = _transcode_to_mp3(raw)
+        if mp3:
+            return f"data:audio/mpeg;base64,{base64.b64encode(mp3).decode('ascii')}"
+        return f"data:audio/mp4;base64,{base64.b64encode(raw).decode('ascii')}"
+
+    if raw.startswith(b"RIFF") and len(raw) >= 12 and raw[8:12] == b"WAVE":
+        mime = "audio/wav"
+    elif raw.startswith(b"ID3") or (len(raw) >= 2 and raw[0] == 0xFF and (raw[1] & 0xE0) == 0xE0):
+        mime = "audio/mpeg"
+    elif raw.startswith(b"OggS"):
+        mime = "audio/ogg"
+    elif ctype.startswith("audio/"):
+        mime = ctype
+    else:
+        mime = "audio/mpeg"
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+def _normalize_result_media(result: dict[str, Any], keep_url: bool = False, max_audios: int = 0) -> dict[str, Any]:
+    """跨平台媒体输出标准化：默认将外链图片/音频代下载为标准 data URL，并将 MP4/M4A 音频转为标准 MP3。"""
+    if keep_url or not result.get("ok"):
+        return result
+    if result.get("images"):
+        result["images"] = [_localize_image_url(u) for u in result["images"]]
+    if result.get("audios"):
+        auds = list(result["audios"])
+        if max_audios > 0:
+            auds = auds[:max_audios]
+        result["audios"] = [_localize_audio_url(u) for u in auds]
+    return result
+
+
 def _execute(
     service_id: str,
     model: str,
@@ -371,6 +721,9 @@ def _execute(
     duration: str,
     services: list[dict[str, Any]],
     get_api_key: Callable[[str], str],
+    video_media_id: str = "",
+    keep_url: bool = False,
+    max_audios: int = 0,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "service_id": service_id,
@@ -383,7 +736,15 @@ def _execute(
         payload["aspect_ratio"] = aspect_ratio
     if duration:
         payload["duration"] = str(duration)
-    return model_tester.run_model_test(payload, services, get_api_key)
+    if video_media_id:
+        payload["video_media_id"] = str(video_media_id).strip()
+    sem = _GATEWAY_SEMAPHORES.get(service_id)
+    if sem is not None:
+        with sem:
+            res = model_tester.run_model_test(payload, services, get_api_key)
+    else:
+        res = model_tester.run_model_test(payload, services, get_api_key)
+    return _normalize_result_media(res, keep_url=keep_url, max_audios=max_audios)
 
 
 def _media_url_to_item(url: str) -> dict[str, Any]:
@@ -409,8 +770,13 @@ def chat_completions(
     prompt, images = flatten_messages(payload.get("messages"))
     aspect_ratio = str(payload.get("aspect_ratio") or payload.get("size") or "").strip()
     duration = str(payload.get("duration") or "").strip()
+    video_media_id = str(payload.get("video_media_id") or "").strip()
+    keep_url = str(payload.get("response_format") or "").strip().lower() == "url"
 
-    result = _execute(service_id, model, prompt, images, aspect_ratio, duration, services, get_api_key)
+    result = _execute(
+        service_id, model, prompt, images, aspect_ratio, duration, services, get_api_key,
+        video_media_id=video_media_id, keep_url=keep_url,
+    )
     if not result.get("ok"):
         return {"body": _error_body(str(result.get("error") or "生成失败")), "status": 502}
 
@@ -700,10 +1066,11 @@ def images_generations(
     prompt = str(payload.get("prompt") or "").strip()
     images = _normalize_images(payload)
     aspect_ratio = str(payload.get("aspect_ratio") or payload.get("size") or "").strip()
+    keep_url = str(payload.get("response_format") or "").strip().lower() == "url"
 
     last_err = "生图失败"
     for idx, (service_id, model, _meta) in enumerate(candidates):
-        result = _execute(service_id, model, prompt, images, aspect_ratio, "", services, get_api_key)
+        result = _execute(service_id, model, prompt, images, aspect_ratio, "", services, get_api_key, keep_url=keep_url)
         if result.get("ok"):
             out_images = result.get("images") or []
             record_metric("/v1/images/generations", service_id, model, True, 200, (time.monotonic() - t0) * 1000, failover=idx > 0)
@@ -738,25 +1105,30 @@ def _task_public(task: dict[str, Any], kind: str) -> dict[str, Any]:
     }
     if status == "succeeded":
         media = task.get("media") or {}
-        urls: list[str] = []
-        urls += media.get("images") or []
-        urls += media.get("videos") or []
-        urls += media.get("audios") or []
-        out["data"] = [_media_url_to_item(u) for u in urls]
-        out["images"] = media.get("images") or []
-        out["videos"] = media.get("videos") or []
-        out["audios"] = media.get("audios") or []
+        imgs = media.get("images") or []
+        vids = media.get("videos") or []
+        auds = media.get("audios") or []
+        # 避免超大内联 data URL 在 data / images|audios / audio_url 中重复拷贝 3 份导致 JSON 膨胀
+        has_large_inline = any(isinstance(u, str) and u.startswith("data:") and len(u) > 512_000 for u in (imgs + vids + auds))
+        if not has_large_inline:
+            urls: list[str] = imgs + vids + auds
+            out["data"] = [_media_url_to_item(u) for u in urls]
+        else:
+            out["data"] = []
+        out["images"] = imgs
+        out["videos"] = vids
+        out["audios"] = auds
         if kind == "video":
-            out["video_url"] = (media.get("videos") or [None])[0]
-        if kind == "audio":
-            out["audio_url"] = (media.get("audios") or [None])[0]
+            out["video_url"] = (vids or [None])[0]
+        if kind == "audio" and not has_large_inline:
+            out["audio_url"] = (auds or [None])[0]
         out["text"] = task.get("text", "")
     elif status == "failed":
         out["error"] = task.get("error", "生成失败")
     return out
 
 
-def _run_task(task_id: str, kind: str, service_id: str, model: str, prompt: str, images: list[str], aspect_ratio: str, duration: str, services: list[dict[str, Any]], get_api_key: Callable[[str], str]) -> None:
+def _run_task(task_id: str, kind: str, service_id: str, model: str, prompt: str, images: list[str], aspect_ratio: str, duration: str, services: list[dict[str, Any]], get_api_key: Callable[[str], str], video_media_id: str = "", keep_url: bool = False, max_audios: int = 0) -> None:
     t0 = time.monotonic()
     with _TASK_LOCK:
         task = _TASKS.get(task_id)
@@ -767,7 +1139,7 @@ def _run_task(task_id: str, kind: str, service_id: str, model: str, prompt: str,
         task["updated_at"] = time.time()
     result = None
     try:
-        result = _execute(service_id, model, prompt, images, aspect_ratio, duration, services, get_api_key)
+        result = _execute(service_id, model, prompt, images, aspect_ratio, duration, services, get_api_key, video_media_id=video_media_id, keep_url=keep_url, max_audios=max_audios)
     except Exception as exc:  # 兜底：非预期异常也不能让任务永远卡在 processing
         result = {"ok": False, "error": f"internal error: {exc}"}
     elapsed_ms = (time.monotonic() - t0) * 1000
@@ -856,6 +1228,13 @@ def create_task(
     images = _normalize_images(payload)
     aspect_ratio = str(payload.get("aspect_ratio") or payload.get("size") or "").strip()
     duration = str(payload.get("duration") or "").strip()
+    video_media_id = str(payload.get("video_media_id") or "").strip()
+    keep_url = str(payload.get("response_format") or "").strip().lower() == "url"
+    raw_n = payload.get("n")
+    try:
+        max_audios = int(raw_n) if raw_n is not None and int(raw_n) > 0 else (1 if kind == "audio" else 0)
+    except Exception:
+        max_audios = 1 if kind == "audio" else 0
 
     task_id = uuid.uuid4().hex
     with _TASK_LOCK:
@@ -875,7 +1254,7 @@ def create_task(
     # 超出排队的任务保持 queued，避免无限制起线程把下游网关与本机压垮。
     _EXECUTOR.submit(
         _run_task,
-        task_id, kind, service_id, model, prompt, images, aspect_ratio, duration, services, get_api_key,
+        task_id, kind, service_id, model, prompt, images, aspect_ratio, duration, services, get_api_key, video_media_id, keep_url, max_audios,
     )
     return {"body": {"id": task_id, "status": "queued", "model": model, "service": service_id}, "status": 200}
 

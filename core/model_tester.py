@@ -267,6 +267,7 @@ def _run_model_test(
 
         parts_text: list[str] = []
         reasoning_text: list[str] = []
+        extra_auds: list[str] = []
         if use_stream:
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=360)
             try:
@@ -300,6 +301,8 @@ def _run_model_test(
             if data.get("error"):
                 return {"ok": False, "error": str(data["error"])}
             msg = ((data.get("choices") or [{}])[0]).get("message") or {}
+            if isinstance(msg.get("audio"), dict) and msg["audio"].get("data"):
+                extra_auds.append("data:audio/mpeg;base64," + str(msg["audio"]["data"]).strip())
             if msg.get("content"):
                 if isinstance(msg["content"], str):
                     parts_text.append(msg["content"])
@@ -310,6 +313,8 @@ def _run_model_test(
 
         full_text = "".join(parts_text).strip() or "".join(reasoning_text).strip()
         out_imgs, out_auds, out_vids, display_text = _extract_media_from_text(full_text)
+        if extra_auds:
+            out_auds = list(dict.fromkeys(extra_auds + out_auds))
 
         if full_text.startswith("[错误:") and not out_imgs and not out_vids and not out_auds:
             return {

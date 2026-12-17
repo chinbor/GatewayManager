@@ -643,6 +643,17 @@ def build_go_gateway(
                 target_exe,
                 "./cmd/aistudio2api",
             ]
+        elif build_kind == "go_flowmusic":
+            build_env["CGO_ENABLED"] = "0"
+            cmd = [
+                go_bin,
+                "build",
+                "-trimpath",
+                "-ldflags=-s -w",
+                "-o",
+                target_exe,
+                "./cmd/server",
+            ]
         else:
             build_env["CGO_ENABLED"] = "0"
             cmd = [

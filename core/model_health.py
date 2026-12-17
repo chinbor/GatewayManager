@@ -66,6 +66,10 @@ def summarize(scopes):
 def validate_result(category, result):
     if not result.get('ok'):
         return result
+    # Gemini 网页版音乐模型（如 gemini-music）会以带封面图的 MP4 容器（video/mp4）返回音频，
+    # 当 music/audio 分类未提取到纯 audio/* 但已提取到 videos 时，兼容归入 audios。
+    if category in ('music', 'audio') and not result.get('audios') and result.get('videos'):
+        result['audios'] = list(result['videos'])
     field = {'image': 'images', 'video': 'videos', 'music': 'audios', 'audio': 'audios'}.get(category)
     if field and not result.get(field):
         result.update(ok=False, error=f'接口已响应，但未返回预期的{category}媒体；请检查模型路由与响应内容')

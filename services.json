@@ -65,7 +65,9 @@
       "type": "git",
       "repo": "genz27/FlowMusic2API",
       "branch": "main",
-      "dir_rel": "Gateway\\FlowMusic2API"
+      "dir_rel": "Gateway\\FlowMusic2API",
+      "build_kind": "go_flowmusic",
+      "exe_rel": "Gateway\\FlowMusic2API\\flowmusic2api.exe"
     },
     "default_test_model": "lyria"
   },
