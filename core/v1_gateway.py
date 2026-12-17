@@ -238,7 +238,7 @@ AUTO_ALIASES: list[dict[str, Any]] = [
         "recommended": True,
         "tags": ["智能路由", "高画质成片"],
         "use_case": "自动选择当前最稳的高画质文生/图生视频模型",
-        "targets": ["veo-3.1-quality", "muse-video-2.0", "veo-3.1-fast", "gemini-video"],
+        "targets": ["muse-video-2.0", "omni-1.2-flash", "gemini-omni-1.2-flash", "veo-3.1-lite", "gemini-video"],
         "protocols": ["chat_completions", "openai_videos"],
     },
     {
@@ -287,6 +287,70 @@ AUTO_ALIASES: list[dict[str, Any]] = [
 
 _AUTO_ALIAS_MAP: dict[str, dict[str, Any]] = {a["id"]: a for a in AUTO_ALIASES}
 
+# 默认在 /v1/models 隐藏的不可用/权限受限/非标准接口模型；可在 settings.json 的 v1_disabled_models 中随时覆盖或解禁
+DEFAULT_DISABLED_MODELS: tuple[str, ...] = (
+    # Google Flow 已废弃 / 不存在 / 权限拒绝
+    "veo-3.1-fast",
+    "veo-3.1-quality",
+    "veo-3.1-fast-extend",
+    "veo-3.1-quality-extend",
+    "veo-3.1-lite-extend",
+    "gemini-flow-svg",
+    # 当前账号池权限不足 (403 / ACCESS_DENIED)
+    "gemini-4-carbon",
+    "gemini-4-carbon-search",
+    "gemini-4-carbon-build",
+    "gemini-4-carbon-build-search",
+    "gemini-3.0-pro-image",
+    # 非标准 Chat 接口 (404 Live / Streaming / Decision)
+    "gemini-3.1-flash-live-preview",
+    "gemini-3.5-live-translate-preview",
+    "gemini-3.5-transcribe-live",
+    "gemini-3.8-live",
+    "gemini-3.8-live-extended-thinking",
+    "gemini-4-live-translate",
+    "gemini-transcribe-live-1",
+    "gemini-robotics-er-2-streaming-preview",
+    "gemini-decision-1",
+    "gemini-decision-2",
+    # 返回 JSON 结构的特殊工具（非普通出图节点）
+    "gemini-flow-layers",
+    "gemini-flow-segments",
+)
+
+_DISABLED_CACHE_MTIME: float = -1.0
+_DISABLED_CACHE_SET: set[str] = set()
+
+
+def _get_disabled_models() -> set[str]:
+    """热读取 settings.json 中的 v1_disabled_models；未配置时回退 DEFAULT_DISABLED_MODELS。"""
+    global _DISABLED_CACHE_MTIME, _DISABLED_CACHE_SET
+    settings_path = os.path.join(getattr(gm_config, "APP_DIR", ""), "settings.json")
+    try:
+        st = os.stat(settings_path)
+        if st.st_mtime == _DISABLED_CACHE_MTIME:
+            return _DISABLED_CACHE_SET
+        with open(settings_path, encoding="utf-8") as f:
+            cfg = json.load(f)
+        if isinstance(cfg, dict) and "v1_disabled_models" in cfg and isinstance(cfg["v1_disabled_models"], list):
+            _DISABLED_CACHE_SET = {str(x).strip().lower() for x in cfg["v1_disabled_models"] if str(x).strip()}
+        else:
+            _DISABLED_CACHE_SET = {x.lower() for x in DEFAULT_DISABLED_MODELS}
+        _DISABLED_CACHE_MTIME = st.st_mtime
+        return _DISABLED_CACHE_SET
+    except Exception:
+        return {x.lower() for x in DEFAULT_DISABLED_MODELS}
+
+
+def _is_model_disabled(service_id: str, model_id: str, pub_id: str, disabled: set[str]) -> bool:
+    if not disabled:
+        return False
+    return (
+        model_id.lower() in disabled
+        or pub_id.lower() in disabled
+        or f"{service_id}/{model_id}".lower() in disabled
+    )
+
 
 def aggregate_models(
     services: list[dict[str, Any]],
@@ -295,8 +359,9 @@ def aggregate_models(
     """聚合全部网关的模型列表为 OpenAI /v1/models 格式。
 
     重名模型保留首个裸 id，其余发布为 "{service_id}/{model_id}" 别名；
-    同时附带能力细分、梯队推荐与智能场景别名（auto/*）。
+    同时附带能力细分、梯队推荐与智能场景别名（auto/*），并按 v1_disabled_models 过滤不可用模型。
     """
+    disabled = _get_disabled_models()
     seen: set[str] = set()
     published_ids: set[str] = set()
     data: list[dict[str, Any]] = []
@@ -305,6 +370,8 @@ def aggregate_models(
         for m in listing.get("models") or []:
             mid = m["id"]
             pub = mid if mid not in seen else f"{svc['id']}/{mid}"
+            if _is_model_disabled(svc["id"], mid, pub, disabled):
+                continue
             seen.add(mid)
             published_ids.add(pub)
             published_ids.add(f"{svc['id']}/{mid}")
