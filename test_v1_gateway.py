@@ -93,6 +93,42 @@ class V1GatewayTests(unittest.TestCase):
             v1_gateway.resolve_model("", SERVICES, lambda _id: "k")
         self.assertEqual(cm.exception.status, 400)
 
+    def test_aggregate_models_includes_capability_profile_and_auto_aliases(self):
+        with patch("core.model_catalog.http.client.HTTPConnection", FakeConn):
+            res = v1_gateway.aggregate_models(SERVICES, lambda _id: "k")
+        by_id = {m["id"]: m for m in res["data"]}
+        self.assertIn("auto/chat-fast", by_id)
+        self.assertTrue(by_id["auto/chat-fast"]["is_alias"])
+        self.assertEqual(by_id["auto/chat-fast"]["category"], "text")
+        m_img = by_id["muse-image"]
+        self.assertEqual(m_img["sub_category"], "gen_edit")
+        self.assertIn(m_img["tier"], ("S", "A", "B", "Legacy"))
+        self.assertTrue(m_img["use_case"])
+        self.assertIsInstance(m_img["tags"], list)
+
+    def test_resolve_auto_alias_respects_priority_and_offline_failover(self):
+        FakeConn.body_by_port = {
+            2048: {"data": [{"id": "gemini-3.8-flash"}, {"id": "gemini-3.5-flash-lite"}]},
+            18610: {"data": [{"id": "muse-spark"}]},
+        }
+        with patch("core.model_catalog.http.client.HTTPConnection", FakeConn):
+            cands = v1_gateway.resolve_model_candidates(
+                "auto/chat-fast",
+                SERVICES,
+                lambda _id: "k",
+                runtime_cache={"aistudio2api": {"running": True}, "muse2api": {"running": True}},
+            )
+            self.assertEqual((cands[0][0], cands[0][1]), ("aistudio2api", "gemini-3.8-flash"))
+
+            # 当 aistudio2api 离线时，自动故障转移到 muse2api/muse-spark
+            cands_offline = v1_gateway.resolve_model_candidates(
+                "auto/chat-fast",
+                SERVICES,
+                lambda _id: "k",
+                runtime_cache={"aistudio2api": {"running": False}, "muse2api": {"running": True}},
+            )
+            self.assertEqual((cands_offline[0][0], cands_offline[0][1]), ("muse2api", "muse-spark"))
+
     # ---------- messages 摊平 ----------
 
     def test_flatten_messages_text_and_images(self):
@@ -308,6 +344,26 @@ class V1GatewayTests(unittest.TestCase):
             self.assertEqual(pub["data"], [{"url": "http://x/a.webp"}, {"url": "http://x/v.mp4"}])
         finally:
             v1_gateway._TASKS.clear()
+
+    def test_lifecycle_error_classification_and_circuit_breaker(self):
+        mh = v1_gateway.model_health
+        self.assertEqual(mh.classify_error(400, "DEPRECATED_MODEL_KEY"), "deprecated")
+        self.assertEqual(mh.classify_error(404, "model not found"), "deprecated")
+        self.assertEqual(mh.classify_error(500, "PUBLIC_ERROR_MODEL_ACCESS_DENIED"), "requires_pro")
+        self.assertEqual(mh.classify_error(429, "rate limit exceeded"), "transient")
+
+        # 短熔断应把故障模型排到候选末尾，成功后自动恢复
+        mh.observe_outcome("aistudio2api", "gemini-3.5-flash-lite", False, 429, "rate limit")
+        self.assertTrue(mh.is_circuit_open("aistudio2api", "gemini-3.5-flash-lite"))
+        try:
+            with patch("core.model_catalog.http.client.HTTPConnection", FakeConn):
+                cands = v1_gateway.resolve_model_candidates("gemini-3.5-flash-lite", SERVICES, lambda _id: "k")
+            self.assertGreaterEqual(len(cands), 2)
+            self.assertNotEqual(cands[0][0], "aistudio2api")
+            self.assertEqual(cands[-1][0], "aistudio2api")
+        finally:
+            mh.observe_outcome("aistudio2api", "gemini-3.5-flash-lite", True, 200)
+            self.assertFalse(mh.is_circuit_open("aistudio2api", "gemini-3.5-flash-lite"))
 
 
 if __name__ == "__main__":

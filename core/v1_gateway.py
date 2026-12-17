@@ -33,7 +33,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from core import config as gm_config, model_catalog, model_health, model_tester
+from core import account_probe, config as gm_config, model_catalog, model_health, model_tester
 
 # 按上游网关粒度的并发保护（如 flow2api 浏览器打码队列偏串行，限制为 1 并发自动排队）
 _GATEWAY_SEMAPHORES: dict[str, threading.Semaphore] = {
@@ -223,8 +223,8 @@ AUTO_ALIASES: list[dict[str, Any]] = [
         "tier_rank": -1,
         "recommended": True,
         "tags": ["智能路由", "自动容灾", "支持参考图"],
-        "use_case": "自动选择当前画质最高且可用的生图/改图模型",
-        "targets": ["gemini-nano-banana-3", "nano-banana-3", "gemini-3.1-flash-image", "muse-image-2.0"],
+        "use_case": "自动选择当前画质最高且可用的生图/改图模型（优先免积分节点）",
+        "targets": ["gemini-nano-banana-3", "gemini-3.1-flash-image", "muse-image-2.0", "nano-banana-3"],
         "protocols": ["chat_completions", "openai_images"],
     },
     {
@@ -236,9 +236,9 @@ AUTO_ALIASES: list[dict[str, Any]] = [
         "tier_label": "S 旗舰主力",
         "tier_rank": -1,
         "recommended": True,
-        "tags": ["智能路由", "高画质成片"],
-        "use_case": "自动选择当前最稳的高画质文生/图生视频模型",
-        "targets": ["muse-video-2.0", "omni-1.2-flash", "gemini-omni-1.2-flash", "veo-3.1-lite", "gemini-video"],
+        "tags": ["智能路由", "高画质成片", "免积分优先"],
+        "use_case": "自动选择当前最稳的高画质文生/图生视频模型（优先免积分节点）",
+        "targets": ["gemini-omni-1.2-flash", "muse-video-2.0", "gemini-video", "omni-1.2-flash", "veo-3.1-lite"],
         "protocols": ["chat_completions", "openai_videos"],
     },
     {
@@ -250,9 +250,9 @@ AUTO_ALIASES: list[dict[str, Any]] = [
         "tier_label": "S 旗舰主力",
         "tier_rank": -1,
         "recommended": True,
-        "tags": ["智能路由", "角色一致", "多图参考"],
-        "use_case": "自动选择支持多图主体一致的参考生视频模型，适合连续分镜",
-        "targets": ["omni-1.2-flash", "gemini-omni-1.2-flash", "muse-video-2.0"],
+        "tags": ["智能路由", "角色一致", "多图参考", "免积分优先"],
+        "use_case": "自动选择支持多图主体一致的参考生视频模型，适合连续分镜（优先免积分节点）",
+        "targets": ["gemini-omni-1.2-flash", "muse-video-2.0", "omni-1.2-flash"],
         "protocols": ["chat_completions", "openai_videos"],
     },
     {
@@ -264,9 +264,9 @@ AUTO_ALIASES: list[dict[str, Any]] = [
         "tier_label": "S 旗舰主力",
         "tier_rank": -1,
         "recommended": True,
-        "tags": ["智能路由", "高音质完整曲"],
+        "tags": ["智能路由", "高音质完整曲", "免积分优先"],
         "use_case": "自动选择当前最稳的旗舰 AI 作曲模型（优先免积分节点）",
-        "targets": ["lyria-4", "flowmusic2api/lyria-4", "gemini-music", "lyria-pro"],
+        "targets": ["lyria-4", "gemini-music", "flowmusic2api/lyria-4", "lyria-pro"],
         "protocols": ["chat_completions"],
     },
     {
@@ -296,12 +296,11 @@ DEFAULT_DISABLED_MODELS: tuple[str, ...] = (
     "veo-3.1-quality-extend",
     "veo-3.1-lite-extend",
     "gemini-flow-svg",
-    # 当前账号池权限不足 (403 / ACCESS_DENIED)
+    # 当前账号池权限不足 (403 / ACCESS_DENIED；Pro 独占生图模型改由动态 requires_pro + 分层路由治理)
     "gemini-4-carbon",
     "gemini-4-carbon-search",
     "gemini-4-carbon-build",
     "gemini-4-carbon-build-search",
-    "gemini-3.0-pro-image",
     # 非标准 Chat 接口 (404 Live / Streaming / Decision)
     "gemini-3.1-flash-live-preview",
     "gemini-3.5-live-translate-preview",
@@ -320,36 +319,57 @@ DEFAULT_DISABLED_MODELS: tuple[str, ...] = (
 
 _DISABLED_CACHE_MTIME: float = -1.0
 _DISABLED_CACHE_SET: set[str] = set()
+_PINNED_CACHE_SET: set[str] = set()
 
 
-def _get_disabled_models() -> set[str]:
-    """热读取 settings.json 中的 v1_disabled_models；未配置时回退 DEFAULT_DISABLED_MODELS。"""
-    global _DISABLED_CACHE_MTIME, _DISABLED_CACHE_SET
+def _load_model_overrides() -> tuple[set[str], set[str]]:
+    """热读取 settings.json 中的 v1_disabled_models 与 v1_pinned_models。"""
+    global _DISABLED_CACHE_MTIME, _DISABLED_CACHE_SET, _PINNED_CACHE_SET
     settings_path = os.path.join(getattr(gm_config, "APP_DIR", ""), "settings.json")
     try:
         st = os.stat(settings_path)
         if st.st_mtime == _DISABLED_CACHE_MTIME:
-            return _DISABLED_CACHE_SET
+            return _DISABLED_CACHE_SET, _PINNED_CACHE_SET
         with open(settings_path, encoding="utf-8") as f:
             cfg = json.load(f)
         if isinstance(cfg, dict) and "v1_disabled_models" in cfg and isinstance(cfg["v1_disabled_models"], list):
             _DISABLED_CACHE_SET = {str(x).strip().lower() for x in cfg["v1_disabled_models"] if str(x).strip()}
         else:
             _DISABLED_CACHE_SET = {x.lower() for x in DEFAULT_DISABLED_MODELS}
+        if isinstance(cfg, dict) and isinstance(cfg.get("v1_pinned_models"), list):
+            _PINNED_CACHE_SET = {str(x).strip().lower() for x in cfg["v1_pinned_models"] if str(x).strip()}
+        else:
+            _PINNED_CACHE_SET = set()
         _DISABLED_CACHE_MTIME = st.st_mtime
-        return _DISABLED_CACHE_SET
+        return _DISABLED_CACHE_SET, _PINNED_CACHE_SET
     except Exception:
-        return {x.lower() for x in DEFAULT_DISABLED_MODELS}
+        return {x.lower() for x in DEFAULT_DISABLED_MODELS}, set()
+
+
+def _get_disabled_models() -> set[str]:
+    return _load_model_overrides()[0]
+
+
+def _in_model_set(service_id: str, model_id: str, pub_id: str, mset: set[str]) -> bool:
+    if not mset:
+        return False
+    return (
+        model_id.lower() in mset
+        or pub_id.lower() in mset
+        or f"{service_id}/{model_id}".lower() in mset
+    )
 
 
 def _is_model_disabled(service_id: str, model_id: str, pub_id: str, disabled: set[str]) -> bool:
-    if not disabled:
-        return False
-    return (
-        model_id.lower() in disabled
-        or pub_id.lower() in disabled
-        or f"{service_id}/{model_id}".lower() in disabled
-    )
+    return _in_model_set(service_id, model_id, pub_id, disabled)
+
+
+# 已知静态高阶专属模型（即便尚未触发 403 也能提前标记并随账号池动态显隐）
+_KNOWN_PRO_MODELS: set[str] = set()
+_KNOWN_ULTRA_MODELS: set[str] = {
+    "gemini-3.0-pro-image",
+    "flow2api/gemini-3.0-pro-image",
+}
 
 
 def aggregate_models(
@@ -358,23 +378,60 @@ def aggregate_models(
 ) -> dict[str, Any]:
     """聚合全部网关的模型列表为 OpenAI /v1/models 格式。
 
-    重名模型保留首个裸 id，其余发布为 "{service_id}/{model_id}" 别名；
-    同时附带能力细分、梯队推荐与智能场景别名（auto/*），并按 v1_disabled_models 过滤不可用模型。
+    三层动态治理优先级：
+    1. 人工覆盖：v1_pinned_models（强制保留）> v1_disabled_models（强制禁用）；
+    2. 动态生命周期：auto_disabled（下架/404，到期自动复探）自动隐藏；
+       requires_pro / requires_ultra（订阅权限受限）按在线账号池订阅等级动态显隐；
+    3. 自动上架：各 2API 网关新发布的模型自动分类曝光。
     """
-    disabled = _get_disabled_models()
+    disabled, pinned = _load_model_overrides()
+    lifecycle = model_health.read_lifecycle()
+    now_wall = time.time()
+    tier_caps = account_probe.get_gateway_tier_capabilities(getattr(gm_config, "WORKSPACE_DIR", ""))
     seen: set[str] = set()
     published_ids: set[str] = set()
     data: list[dict[str, Any]] = []
     for svc in services:
         listing = model_catalog.list_service_models(svc["id"], services, get_api_key)
+        gw_cap = tier_caps.get(svc["id"]) or {}
         for m in listing.get("models") or []:
             mid = m["id"]
             pub = mid if mid not in seen else f"{svc['id']}/{mid}"
-            if _is_model_disabled(svc["id"], mid, pub, disabled):
+            is_pinned = _in_model_set(svc["id"], mid, pub, pinned)
+            if not is_pinned and _is_model_disabled(svc["id"], mid, pub, disabled):
                 continue
+
+            lc_entry = lifecycle.get(f"{svc['id']}/{mid}") or {}
+            lc_state = str(lc_entry.get("state") or "")
+            is_requires_ultra = (
+                lc_state == "requires_ultra"
+                or mid.lower() in _KNOWN_ULTRA_MODELS
+                or f"{svc['id']}/{mid}".lower() in _KNOWN_ULTRA_MODELS
+            )
+            is_requires_pro = is_requires_ultra or (
+                lc_state == "requires_pro"
+                or mid.lower() in _KNOWN_PRO_MODELS
+                or f"{svc['id']}/{mid}".lower() in _KNOWN_PRO_MODELS
+            )
+
+            if not is_pinned:
+                if lc_state == "auto_disabled":
+                    reprobe_after = float(lc_entry.get("reprobe_after") or 0)
+                    if reprobe_after == 0 or now_wall < reprobe_after:
+                        continue
+                if is_requires_ultra and gw_cap and not gw_cap.get("has_ultra", False):
+                    continue
+                if is_requires_pro and gw_cap and not gw_cap.get("has_pro", False):
+                    continue
+
             seen.add(mid)
             published_ids.add(pub)
             published_ids.add(f"{svc['id']}/{mid}")
+            tags = list(m.get("tags") or [])
+            if is_requires_ultra and "需Ultra订阅" not in tags:
+                tags.append("需Ultra订阅")
+            elif is_requires_pro and "需Pro订阅" not in tags:
+                tags.append("需Pro订阅")
             data.append(
                 {
                     "id": pub,
@@ -390,9 +447,11 @@ def aggregate_models(
                     "tier_label": m.get("tier_label", ""),
                     "tier_rank": m.get("tier_rank", 1),
                     "recommended": bool(m.get("recommended", False)),
-                    "tags": list(m.get("tags") or []),
+                    "tags": tags,
                     "use_case": m.get("use_case", ""),
                     "health": m.get("health") or {},
+                    "requires_pro": is_requires_pro,
+                    "circuit_open": model_health.is_circuit_open(svc["id"], mid),
                     "is_alias": False,
                     "protocols": m.get("protocols") or [],
                     "min_images": m.get("min_images", 0),
@@ -538,8 +597,9 @@ def resolve_model_candidates(
                 if runtime_cache is not None and sid in runtime_cache:
                     if not (runtime_cache.get(sid) or {}).get("running"):
                         offline_penalty = 100
+                circuit_penalty = 50 if model_health.is_circuit_open(sid, real_mid) else 0
                 h_rank = _health_rank(sid, real_mid, health_ledger)
-                collected.append((offline_penalty, h_rank, prio, sid, real_mid, desc))
+                collected.append((offline_penalty + circuit_penalty, h_rank, prio, sid, real_mid, desc))
         if not collected:
             raise V1Error(503, f"no available target model for alias: {ref}")
         collected.sort(key=lambda x: (x[0], x[1], x[2]))
@@ -564,8 +624,9 @@ def resolve_model_candidates(
         if runtime_cache is not None and sid in runtime_cache:
             if not (runtime_cache.get(sid) or {}).get("running"):
                 offline_penalty = 100
+        circuit_penalty = 50 if model_health.is_circuit_open(sid, ref) else 0
         h_rank = _health_rank(sid, ref, health_ledger) if health_ledger else 0
-        return (offline_penalty, h_rank, orig_idx)
+        return (offline_penalty + circuit_penalty, h_rank, orig_idx)
 
     ordered = [pair for _idx, pair in sorted(enumerate(cands), key=_sort_key)]
     return [(sid, ref, model_catalog.classify_model_meta(sid, ref, desc)) for sid, desc in ordered]
@@ -1025,6 +1086,7 @@ def proxy_chat_completions(
                             err_msg = str(exc)
                             raise
                         finally:
+                            model_health.observe_outcome(_sid, _mid, ok_flag, 200 if ok_flag else 502, err_msg)
                             record_metric(
                                 "/v1/chat/completions",
                                 _sid,
@@ -1046,6 +1108,7 @@ def proxy_chat_completions(
                 body = res.get("body")
                 if isinstance(body, dict):
                     body["gateway"] = {"service": service_id, "failover": is_failover}
+                model_health.observe_outcome(service_id, model_id, True, int(res.get("status", 200)))
                 record_metric(
                     "/v1/chat/completions",
                     service_id,
@@ -1059,9 +1122,11 @@ def proxy_chat_completions(
                 return {"status": int(res.get("status", 200)), "body": body}
 
             err_msg = str(res.get("error") or "上游失败")
+            err_status = int(res.get("status", 502))
+            model_health.observe_outcome(service_id, model_id, False, err_status, err_msg)
             last_err = {
                 "body": res.get("body") or _error_body(err_msg),
-                "status": int(res.get("status", 502)),
+                "status": err_status,
             }
             if res.get("retryable") and idx + 1 < len(candidates):
                 continue
@@ -1085,6 +1150,7 @@ def proxy_chat_completions(
         if res.get("status", 500) < 400:
             if isinstance(res.get("body"), dict):
                 res["body"]["gateway"] = {"service": service_id, "failover": is_failover}
+            model_health.observe_outcome(service_id, model_id, True, int(res.get("status", 200)))
             record_metric(
                 "/v1/chat/completions",
                 service_id,
@@ -1097,6 +1163,7 @@ def proxy_chat_completions(
             )
             return res
         err_msg = str(((res.get("body") or {}).get("error") or {}).get("message") or "生成失败")
+        model_health.observe_outcome(service_id, model_id, False, int(res.get("status", 502)), err_msg)
         last_err = res
         if idx + 1 < len(candidates):
             continue
@@ -1140,6 +1207,7 @@ def images_generations(
         result = _execute(service_id, model, prompt, images, aspect_ratio, "", services, get_api_key, keep_url=keep_url)
         if result.get("ok"):
             out_images = result.get("images") or []
+            model_health.observe_outcome(service_id, model, True, 200)
             record_metric("/v1/images/generations", service_id, model, True, 200, (time.monotonic() - t0) * 1000, failover=idx > 0)
             return {
                 "body": {
@@ -1151,6 +1219,7 @@ def images_generations(
                 "status": 200,
             }
         last_err = str(result.get("error") or "生图失败")
+        model_health.observe_outcome(service_id, model, False, int(result.get("status") or 502), last_err)
         if idx + 1 < len(candidates):
             continue
         record_metric("/v1/images/generations", service_id, model, False, 502, (time.monotonic() - t0) * 1000, failover=idx > 0, error=last_err)
@@ -1226,6 +1295,13 @@ def _run_task(task_id: str, kind: str, service_id: str, model: str, prompt: str,
         else:
             task["status"] = "failed"
             task["error"] = str(result.get("error") or "生成失败")
+    model_health.observe_outcome(
+        service_id,
+        model,
+        bool(result.get("ok")),
+        int(result.get("status") or (200 if result.get("ok") else 502)),
+        "" if result.get("ok") else str(result.get("error") or "生成失败"),
+    )
     record_metric(
         f"/v1/{kind}/task",
         service_id,

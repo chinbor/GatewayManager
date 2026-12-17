@@ -74,26 +74,204 @@ def min_cookie_days_left(storage_path: str) -> float | None:
         return None
 
 
-def _get_google_tier_map() -> dict[str, str]:
-    """聚合 AIStudio2API / Gemini2API 中各 Google 账号的真实订阅等级。"""
+_TIER_CAPS_LOCK = __import__("threading").Lock()
+_TIER_CAPS_CACHE: tuple[float, dict[str, dict[str, Any]]] = (0.0, {})
+_TIER_CAPS_TTL = 60.0
+
+
+def _get_google_tier_map(workspace_dir: str = "") -> dict[str, str]:
+    """聚合 AIStudio2API / FlowMusic2API / Gemini2API 中各 Google 账号的真实订阅等级。
+
+    注意：Gemini2API(8007) 目前对普通账号也可能返回 pro，因此以 AIStudio2API(2048) 的
+    benefit_tier 与 FlowMusic2API 数据库的 subscription_tier 作为权威源，8007 仅作兜底。
+    """
     tier_map: dict[str, str] = {}
-    for port, email_key, tier_key in (
-        (8007, "email", "tier"),
-        (2048, "label", "benefit_tier"),
-    ):
-        try:
-            api_data = _http_get_json(port, "/api/accounts", timeout=1.8)
-            api_accs = api_data.get("accounts") if isinstance(api_data, dict) else (api_data if isinstance(api_data, list) else [])
-            for a in api_accs or []:
-                if not isinstance(a, dict):
-                    continue
-                em = str(a.get(email_key) or a.get("email") or "").strip().lower()
-                t = _normalize_tier_label(a.get(tier_key) or a.get("tier"))
-                if em and t and (em not in tier_map or tier_map[em] == "Free"):
-                    tier_map[em] = t
-        except Exception:
-            pass
+
+    # 1. 权威源 A: AIStudio2API (2048) benefit_tier
+    try:
+        api_data = _http_get_json(2048, "/api/accounts", timeout=1.8)
+        api_accs = api_data.get("accounts") if isinstance(api_data, dict) else (api_data if isinstance(api_data, list) else [])
+        for a in api_accs or []:
+            if not isinstance(a, dict):
+                continue
+            em = str(a.get("label") or a.get("email") or "").strip().lower()
+            t = _normalize_tier_label(a.get("benefit_tier") or a.get("tier"))
+            if em and t:
+                tier_map[em] = t
+    except Exception:
+        pass
+
+    # 2. 权威源 B: FlowMusic2API 数据库 subscription_tier（可补充 AIStudio 把 Plus 计为 Free 的情况）
+    if workspace_dir:
+        fm_db = os.path.join(workspace_dir, r"Gateway\FlowMusic2API\data\flowmusic2api.db")
+        if os.path.isfile(fm_db):
+            try:
+                conn = sqlite3.connect(fm_db, timeout=2.0)
+                try:
+                    for em_raw, st_raw in conn.execute("SELECT email, subscription_tier FROM accounts WHERE is_active = 1").fetchall():
+                        em = str(em_raw or "").strip().lower()
+                        t = _normalize_tier_label(st_raw)
+                        if not em or not t:
+                            continue
+                        cur = tier_map.get(em)
+                        if not cur or (cur in ("Free", "Starter") and t in ("Plus", "Pro", "Ultra")):
+                            tier_map[em] = t
+                finally:
+                    conn.close()
+            except Exception:
+                pass
+
+    # 3. 兜底源: Gemini2API (8007)
+    try:
+        api_data = _http_get_json(8007, "/api/accounts", timeout=1.8)
+        api_accs = api_data.get("accounts") if isinstance(api_data, dict) else (api_data if isinstance(api_data, list) else [])
+        for a in api_accs or []:
+            if not isinstance(a, dict):
+                continue
+            em = str(a.get("email") or a.get("label") or "").strip().lower()
+            t = _normalize_tier_label(a.get("tier") or a.get("benefit_tier"))
+            if em and t and em not in tier_map:
+                tier_map[em] = t
+    except Exception:
+        pass
+
     return tier_map
+
+
+def _tier_to_flow_paygate(tier_label: str) -> str:
+    lbl = _normalize_tier_label(tier_label)
+    if lbl == "Ultra":
+        return "PAYGATE_TIER_TWO"
+    if lbl in ("Pro", "Plus"):
+        return "PAYGATE_TIER_ONE"
+    return "PAYGATE_TIER_NOT_PAID"
+
+
+def sync_flow2api_paygate_tiers(workspace_dir: str, google_tiers: dict[str, str] | None = None) -> int:
+    """将探测到的真实 Google 订阅等级同步写回 Flow2API tokens.user_paygate_tier，避免 Free 号误标为 Plus。"""
+    if not workspace_dir:
+        return 0
+    tmap = google_tiers if google_tiers is not None else _get_google_tier_map(workspace_dir)
+    if not tmap:
+        return 0
+    db_path = os.path.join(workspace_dir, r"Gateway\Flow2API\data\flow.db")
+    if not os.path.isfile(db_path):
+        return 0
+    changed = 0
+    try:
+        conn = sqlite3.connect(db_path, timeout=3.0)
+        try:
+            rows = conn.execute("SELECT id, email, user_paygate_tier FROM tokens").fetchall()
+            updates: list[tuple[str, int]] = []
+            for tid, em_raw, cur_pg in rows:
+                em = str(em_raw or "").strip().lower()
+                if em not in tmap:
+                    continue
+                target_pg = _tier_to_flow_paygate(tmap[em])
+                if (cur_pg or "").strip() != target_pg:
+                    updates.append((target_pg, int(tid)))
+            if updates:
+                conn.executemany("UPDATE tokens SET user_paygate_tier = ? WHERE id = ?", updates)
+                conn.commit()
+                changed = len(updates)
+        finally:
+            conn.close()
+    except Exception:
+        return 0
+    return changed
+
+
+def get_gateway_tier_capabilities(workspace_dir: str = "", force_refresh: bool = False) -> dict[str, dict[str, Any]]:
+    """返回各网关当前在线账号的订阅能力摘要（带 60s 缓存），供 v1_gateway 动态决定 requires_pro 模型可见性。"""
+    global _TIER_CAPS_CACHE
+    now = time.monotonic()
+    with _TIER_CAPS_LOCK:
+        ts, cached = _TIER_CAPS_CACHE
+        if not force_refresh and cached and (now - ts) < _TIER_CAPS_TTL:
+            return cached
+
+    tmap = _get_google_tier_map(workspace_dir)
+    caps: dict[str, dict[str, Any]] = {}
+
+    def _summarize(tiers: list[str]) -> dict[str, Any]:
+        norm = [_normalize_tier_label(t) for t in tiers if _normalize_tier_label(t)]
+        has_ultra = "Ultra" in norm
+        has_pro = has_ultra or ("Pro" in norm) or ("Plus" in norm)
+        return {
+            "has_paid": has_pro,
+            "has_pro": has_pro,
+            "has_ultra": has_ultra,
+            "tiers": sorted(set(norm)),
+        }
+
+    # AIStudio2API
+    try:
+        ais = _http_get_json(2048, "/api/accounts", timeout=1.5)
+        accs = ais.get("accounts") if isinstance(ais, dict) else (ais if isinstance(ais, list) else [])
+        ais_tiers = [
+            tmap.get(str(a.get("label") or a.get("email") or "").strip().lower()) or a.get("benefit_tier") or a.get("tier") or ""
+            for a in (accs or [])
+            if isinstance(a, dict) and a.get("enabled", True) and str(a.get("state") or "ready").lower() == "ready"
+        ]
+        if ais_tiers:
+            caps["aistudio2api"] = _summarize(ais_tiers)
+    except Exception:
+        pass
+
+    # Gemini2API
+    try:
+        gem = _http_get_json(8007, "/api/accounts", timeout=1.5)
+        accs = gem.get("accounts") if isinstance(gem, dict) else (gem if isinstance(gem, list) else [])
+        gem_tiers = [
+            tmap.get(str(a.get("email") or a.get("label") or "").strip().lower()) or a.get("tier") or ""
+            for a in (accs or [])
+            if isinstance(a, dict) and a.get("enabled", True)
+        ]
+        if gem_tiers:
+            caps["gemini2api"] = _summarize(gem_tiers)
+    except Exception:
+        pass
+
+    # Flow2API
+    if workspace_dir:
+        fdb = os.path.join(workspace_dir, r"Gateway\Flow2API\data\flow.db")
+        if os.path.isfile(fdb):
+            try:
+                conn = sqlite3.connect(fdb, timeout=2.0)
+                try:
+                    rows = conn.execute("SELECT email, user_paygate_tier FROM tokens WHERE is_active = 1").fetchall()
+                finally:
+                    conn.close()
+                f_tiers = [
+                    tmap.get(str(em or "").strip().lower()) or pg or ""
+                    for em, pg in rows
+                ]
+                if f_tiers:
+                    caps["flow2api"] = _summarize(f_tiers)
+            except Exception:
+                pass
+
+        # FlowMusic2API
+        fmdb = os.path.join(workspace_dir, r"Gateway\FlowMusic2API\data\flowmusic2api.db")
+        if os.path.isfile(fmdb):
+            try:
+                conn = sqlite3.connect(fmdb, timeout=2.0)
+                try:
+                    rows = conn.execute("SELECT email, subscription_tier FROM accounts WHERE is_active = 1").fetchall()
+                finally:
+                    conn.close()
+                fm_tiers = [
+                    st or tmap.get(str(em or "").strip().lower()) or ""
+                    for em, st in rows
+                ]
+                if fm_tiers:
+                    caps["flowmusic2api"] = _summarize(fm_tiers)
+            except Exception:
+                pass
+
+    with _TIER_CAPS_LOCK:
+        _TIER_CAPS_CACHE = (time.monotonic(), caps)
+    return caps
 
 
 def _probe_flow2api(workspace_dir: str, now: float, google_tiers: dict[str, str] | None = None) -> dict[str, str]:
@@ -107,20 +285,48 @@ def _probe_flow2api(workspace_dir: str, now: float, google_tiers: dict[str, str]
     finally:
         conn.close()
     act = [r for r in rows if r["is_active"]]
+    inactive = [str(r["email"]).strip() for r in rows if not r["is_active"] and r["email"]]
     pts = sum(int(r["credits"] or 0) for r in act)
-    banned = [r["email"] for r in rows if r["ban_reason"]]
+    banned = [str(r["email"]).strip() for r in rows if r["ban_reason"] and r["email"]]
     failed_ref = [
-        r["email"]
+        str(r["email"]).strip()
         for r in act
         if r["last_st_refresh_result"]
         and str(r["last_st_refresh_result"]).lower() not in ("success", "ok", "")
+        and r["email"]
     ]
     min_mins: int | None = None
+    expired_at: list[str] = []
     for r in act:
         ts = parse_iso_ts(r["at_expires"])
         if ts:
             m = int((ts - now) / 60)
+            if m < 0 and r["email"]:
+                expired_at.append(str(r["email"]).strip())
             min_mins = m if min_mins is None else min(min_mins, m)
+
+    bad_emails = sorted({e.lower() for e in (inactive + banned + failed_ref + expired_at) if e})
+    per_account: dict[str, dict[str, str]] = {}
+    for r in rows:
+        em = str(r["email"] or "").strip().lower()
+        if not em:
+            continue
+        if not r["is_active"]:
+            per_account[em] = {"state": "err", "label": "离线/停用"}
+        elif r["ban_reason"]:
+            per_account[em] = {"state": "warn", "label": "封禁/限流"}
+        elif r["last_st_refresh_result"] and str(r["last_st_refresh_result"]).lower() not in ("success", "ok", ""):
+            per_account[em] = {"state": "warn", "label": "续期异常"}
+        else:
+            ts = parse_iso_ts(r["at_expires"])
+            if ts:
+                m = int((ts - now) / 60)
+                if m < 0:
+                    per_account[em] = {"state": "warn", "label": "AT已过期"}
+                else:
+                    per_account[em] = {"state": "ok", "label": f"AT剩{m}m"}
+            else:
+                per_account[em] = {"state": "ok", "label": "在线"}
 
     tmap = google_tiers or {}
     act_tiers = [tmap[str(r["email"]).strip().lower()] for r in act if r["email"] and str(r["email"]).strip().lower() in tmap]
@@ -137,42 +343,88 @@ def _probe_flow2api(workspace_dir: str, now: float, google_tiers: dict[str, str]
     if not act:
         state = "err"
         summary = f"0/{len(rows)} 在线 · 账号已失效"
-    elif banned or failed_ref:
+    elif banned or failed_ref or inactive or expired_at:
         state = "warn"
-        summary = f"{len(act)}/{len(rows)}{tier_prefix} 在线 · {pts}分 · 续期告警"
+        reason = "续期告警" if (banned or failed_ref or expired_at) else f"{len(inactive)}号离线"
+        summary = f"{len(act)}/{len(rows)}{tier_prefix} 在线 · {pts}分 · {reason}"
     else:
         state = "ok"
         exp_tag = f"AT剩{min_mins}m" if (min_mins is not None and min_mins > 0) else "自动续期"
         summary = f"{len(act)}/{len(rows)}{tier_prefix} 在线 · {pts}分 · {exp_tag}"
     detail_parts = [emails]
+    if inactive:
+        detail_parts.append(f"离线/停用: {', '.join(inactive)}")
     if banned:
         detail_parts.append(f"封禁/限流: {', '.join(banned)}")
     if failed_ref:
         detail_parts.append(f"续期异常: {', '.join(failed_ref)}")
-    return {"state": state, "summary": summary, "detail": " | ".join(p for p in detail_parts if p), "credits": pts}
+    if expired_at:
+        detail_parts.append(f"AT已过期: {', '.join(expired_at)}")
+    return {
+        "state": state,
+        "summary": summary,
+        "detail": " | ".join(p for p in detail_parts if p),
+        "credits": pts,
+        "bad_emails": bad_emails,
+        "per_account": per_account,
+    }
 
 
-def _probe_flowmusic2api(workspace_dir: str, now: float, google_tiers: dict[str, str] | None = None) -> dict[str, str]:
+def _probe_flowmusic2api(workspace_dir: str, now: float, google_tiers: dict[str, str] | None = None) -> dict[str, Any]:
     db_path = os.path.join(workspace_dir, r"Gateway\FlowMusic2API\data\flowmusic2api.db")
     conn = sqlite3.connect(db_path)
     try:
         conn.row_factory = sqlite3.Row
+        cols = {c[1] for c in conn.execute("PRAGMA table_info(accounts)").fetchall()}
+        ref_col = "last_refresh_result" if "last_refresh_result" in cols else "'' AS last_refresh_result"
         rows = conn.execute(
-            "SELECT email, is_active, credits, at_expires, consecutive_error_count, subscription_tier FROM accounts"
+            f"SELECT email, is_active, credits, at_expires, consecutive_error_count, subscription_tier, {ref_col} FROM accounts"
         ).fetchall()
     finally:
         conn.close()
     act = [r for r in rows if r["is_active"]]
+    inactive = [str(r["email"]).strip() for r in rows if not r["is_active"] and r["email"]]
     pts = sum(int(r["credits"] or 0) for r in act)
     min_mins: int | None = None
     expired_cnt = 0
+    expired_emails: list[str] = []
+    failed_ref: list[str] = []
     for r in act:
+        em = str(r["email"] or "").strip()
         ts = parse_iso_ts(r["at_expires"])
         if ts:
             m = int((ts - now) / 60)
             if m < 0:
                 expired_cnt += 1
+                if em:
+                    expired_emails.append(em)
             min_mins = m if min_mins is None else min(min_mins, m)
+        ref_res = str(r["last_refresh_result"] or "").strip()
+        if ref_res and ("success" not in ref_res.lower()) and (ref_res.lower() != "ok"):
+            if em:
+                failed_ref.append(em)
+
+    bad_emails = sorted({e.lower() for e in (inactive + expired_emails + failed_ref) if e})
+    per_account: dict[str, dict[str, str]] = {}
+    for r in rows:
+        em = str(r["email"] or "").strip().lower()
+        if not em:
+            continue
+        if not r["is_active"]:
+            per_account[em] = {"state": "err", "label": "离线/停用"}
+            continue
+        ts = parse_iso_ts(r["at_expires"])
+        m = int((ts - now) / 60) if ts else None
+        ref_res = str(r["last_refresh_result"] or "").strip()
+        ref_bad = bool(ref_res and ("success" not in ref_res.lower()) and (ref_res.lower() != "ok"))
+        if m is not None and m < 0:
+            per_account[em] = {"state": "err", "label": "AT已过期"}
+        elif ref_bad:
+            per_account[em] = {"state": "warn", "label": "续期异常"}
+        elif m is not None:
+            per_account[em] = {"state": "ok", "label": f"AT剩{m}m"}
+        else:
+            per_account[em] = {"state": "ok", "label": "在线"}
 
     tmap = dict(google_tiers or {})
     for r in act:
@@ -194,11 +446,29 @@ def _probe_flowmusic2api(workspace_dir: str, now: float, google_tiers: dict[str,
     if not act or expired_cnt == len(act):
         state = "err" if not act else "warn"
         summary = f"{len(act)}/{len(rows)} · Token已过期需刷新"
+    elif expired_cnt > 0 or failed_ref or inactive:
+        state = "warn"
+        reason = f"{expired_cnt}号过期" if expired_cnt > 0 else ("续期告警" if failed_ref else f"{len(inactive)}号离线")
+        summary = f"{len(act)}/{len(rows)}{tier_prefix} 在线 · {pts}分 · {reason}"
     else:
         state = "ok"
         exp_tag = f"AT剩{min_mins}m" if (min_mins is not None and min_mins >= 0) else "自动续期"
         summary = f"{len(act)}/{len(rows)}{tier_prefix} 在线 · {pts}分 · {exp_tag}"
-    return {"state": state, "summary": summary, "detail": emails, "credits": pts}
+    detail_parts = [emails]
+    if inactive:
+        detail_parts.append(f"离线/停用: {', '.join(inactive)}")
+    if expired_emails:
+        detail_parts.append(f"AT已过期: {', '.join(expired_emails)}")
+    if failed_ref:
+        detail_parts.append(f"续期异常: {', '.join(failed_ref)}")
+    return {
+        "state": state,
+        "summary": summary,
+        "detail": " | ".join(p for p in detail_parts if p),
+        "credits": pts,
+        "bad_emails": bad_emails,
+        "per_account": per_account,
+    }
 
 
 def _probe_muse2api(workspace_dir: str, get_api_key: Callable[[str], str]) -> dict[str, str]:
@@ -269,17 +539,23 @@ def _probe_aistudio2api(workspace_dir: str, now: float, google_tiers: dict[str, 
     active_cooldowns: list[str] = []
     tiers: list[str] = []
     tier_map: dict[str, str] = {}
+    not_ready_emails: list[str] = []
+    api_total = 0
     try:
         api_data = _http_get_json(2048, "/api/accounts", timeout=2.0)
         api_accs = api_data.get("accounts") if isinstance(api_data, dict) else (api_data if isinstance(api_data, list) else [])
         for a in api_accs or []:
             if isinstance(a, dict):
+                api_total += 1
                 em = str(a.get("label") or a.get("email") or "").strip().lower()
                 t = _normalize_tier_label(a.get("benefit_tier") or a.get("tier"))
                 if em and t:
                     tier_map[em] = t
                 if t:
                     tiers.append(t)
+                st = str(a.get("state") or "").strip().lower()
+                if a.get("enabled", True) and st and st != "ready" and em:
+                    not_ready_emails.append(em)
     except Exception:
         pass
     if os.path.isdir(auth_dir):
@@ -308,12 +584,19 @@ def _probe_aistudio2api(workspace_dir: str, now: float, google_tiers: dict[str, 
                         active_cooldowns.append(f"{fn.split('@')[0]}:状态异常({type(exc).__name__})")
     tier_tag = _format_tier_summary(tiers)
     tier_prefix = f" {tier_tag}" if tier_tag else ""
+    ready_cnt = max(0, (api_total or len(emails)) - len(not_ready_emails))
     if not emails:
         state = "err"
         summary = "0 账号 · 未导入"
     elif min_days is not None and min_days <= 0:
         state = "err"
         summary = f"{len(emails)} 账号 · Cookie已过期"
+    elif not_ready_emails and ready_cnt == 0:
+        state = "err"
+        summary = f"0/{len(emails)} 可用 · 需重新登录"
+    elif not_ready_emails:
+        state = "warn"
+        summary = f"{ready_cnt}/{len(emails)}{tier_prefix} 就绪 · {len(not_ready_emails)}号掉线"
     elif active_cooldowns:
         state = "ok"
         day_tag = f" · 剩{int(min_days)}天" if (min_days is not None and min_days > 0) else ""
@@ -337,11 +620,38 @@ def _probe_aistudio2api(workspace_dir: str, now: float, google_tiers: dict[str, 
         else:
             detail_items.append(e)
     detail = ", ".join(detail_items)
+    if not_ready_emails:
+        detail += f" | 需重新登录: {', '.join(not_ready_emails)}"
     if has_plus_as_free:
         detail += " | 注: Plus 账号在 AI Studio 按 Free 权益计"
     if active_cooldowns:
         detail += f" | 冷却: {', '.join(active_cooldowns)}"
-    return {"state": state, "summary": summary, "detail": detail, "min_days": min_days}
+    per_account: dict[str, dict[str, str]] = {}
+    not_ready_set = set(not_ready_emails)
+    for e in emails:
+        el = e.lower()
+        d_acc = min_cookie_days_left(os.path.join(auth_dir, e, "storage-state.json"))
+        if el in not_ready_set:
+            per_account[el] = {"state": "err", "label": "需重新登录"}
+        elif d_acc is not None and d_acc <= 0:
+            per_account[el] = {"state": "err", "label": "Cookie已过期"}
+        elif d_acc is not None and d_acc <= 7:
+            per_account[el] = {"state": "warn", "label": f"剩{int(d_acc)}天"}
+        elif d_acc is not None:
+            per_account[el] = {"state": "ok", "label": f"剩{int(d_acc)}天"}
+        else:
+            per_account[el] = {"state": "ok", "label": "正常"}
+    for el in not_ready_set:
+        if el not in per_account:
+            per_account[el] = {"state": "err", "label": "需重新登录"}
+    return {
+        "state": state,
+        "summary": summary,
+        "detail": detail,
+        "min_days": min_days,
+        "bad_emails": sorted(not_ready_set),
+        "per_account": per_account,
+    }
 
 
 def _probe_gemini2api(workspace_dir: str) -> dict[str, str]:
@@ -357,6 +667,7 @@ def _probe_gemini2api(workspace_dir: str) -> dict[str, str]:
     emails: list[str] = []
     tiers: list[str] = []
     tier_map: dict[str, str] = {}
+    not_ready_emails: list[str] = []
     try:
         api_data = _http_get_json(8007, "/api/accounts", timeout=2.0)
         api_accs = api_data.get("accounts") if isinstance(api_data, dict) else (api_data if isinstance(api_data, list) else [])
@@ -370,6 +681,9 @@ def _probe_gemini2api(workspace_dir: str) -> dict[str, str]:
                     tier_map[em.lower()] = t
                 if t:
                     tiers.append(t)
+                st = str(a.get("state") or "").strip().lower()
+                if a.get("enabled", True) and st and st != "ready" and em:
+                    not_ready_emails.append(em.lower())
     except Exception:
         pass
 
@@ -405,8 +719,39 @@ def _probe_gemini2api(workspace_dir: str) -> dict[str, str]:
         state = "ok"
         day_tag = f" · 剩{int(min_days)}天" if (min_days is not None and min_days > 0) else ""
         summary = f"{avail}/{total_acc}{tier_prefix} 正常{day_tag}"
+    per_account: dict[str, dict[str, str]] = {}
+    not_ready_set = set(not_ready_emails)
+    gm_days_map: dict[str, float] = {}
+    for p in glob.glob(os.path.join(workspace_dir, r"Gateway\Gemini2API\auth\*\storage-state.json")):
+        folder_name = os.path.basename(os.path.dirname(p)).strip().lower()
+        d_acc = min_cookie_days_left(p)
+        if d_acc is not None:
+            gm_days_map[folder_name] = d_acc
+    for e in emails:
+        el = e.lower()
+        d_acc = gm_days_map.get(el)
+        if d_acc is None:
+            alt = re.sub(r"[^a-z0-9]+", "-", el).strip("-")
+            d_acc = gm_days_map.get(alt, min_days)
+        if el in not_ready_set:
+            per_account[el] = {"state": "err", "label": "需重新登录"}
+        elif d_acc is not None and d_acc <= 0:
+            per_account[el] = {"state": "err", "label": "Cookie已过期"}
+        elif d_acc is not None and d_acc <= 3:
+            per_account[el] = {"state": "warn", "label": f"剩{int(d_acc)}天"}
+        elif d_acc is not None:
+            per_account[el] = {"state": "ok", "label": f"剩{int(d_acc)}天"}
+        else:
+            per_account[el] = {"state": "ok", "label": "正常"}
     detail = ", ".join(f"{e}({tier_map[e.lower()]})" if e.lower() in tier_map else e for e in emails)
-    return {"state": state, "summary": summary, "detail": detail, "min_days": min_days}
+    return {
+        "state": state,
+        "summary": summary,
+        "detail": detail,
+        "min_days": min_days,
+        "bad_emails": sorted(not_ready_set),
+        "per_account": per_account,
+    }
 
 
 def refresh_accounts_once(
@@ -421,7 +766,10 @@ def refresh_accounts_once(
     cookie_expire_warn_days: float = 0.0,
 ) -> None:
     now = time.time()
-    google_tiers = _get_google_tier_map()
+    google_tiers = _get_google_tier_map(workspace_dir)
+    if google_tiers:
+        sync_flow2api_paygate_tiers(workspace_dir, google_tiers)
+        get_gateway_tier_capabilities(workspace_dir, force_refresh=True)
     for svc in services:
         sid = svc["id"]
         rt = runtime_cache.get(sid) or {}

@@ -28,7 +28,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from core import account_probe, account_sync, admin_auth, colab_client, health_check_runner, log_manager, model_catalog, model_tester, updater, v1_gateway
+from core import account_probe, account_sync, admin_auth, colab_client, health_check_runner, log_manager, model_catalog, model_health, model_tester, updater, v1_gateway
 from core.config import load_services
 
 MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -112,6 +112,8 @@ _ACCOUNT_SYNC = account_sync.AccountSyncManager(
     default_proxy_url=PROXY_URL,
     admin_token_getter=_get_gateway_admin_token,
     on_after_sync=_on_after_account_sync,
+    on_event=lambda msg, lvl="INFO": log_manager.append_event(msg, lvl),
+    account_cache_getter=lambda: _ACCOUNT_CACHE,
 )
 
 _COLAB_CLIENT = colab_client.ColabClient(
@@ -175,7 +177,8 @@ def _v1_gateway_info() -> dict[str, Any]:
     key = _ensure_v1_api_key()
     base = f"http://127.0.0.1:{SERVER_PORT}"
     try:
-        models = v1_gateway.aggregate_models(SERVICES, _get_service_api_key).get("data") or []
+        all_models = v1_gateway.aggregate_models(SERVICES, _get_service_api_key).get("data") or []
+        models = [m for m in all_models if not m.get("is_alias")]
     except Exception:
         models = []
     by_cat: dict[str, int] = {}
@@ -224,7 +227,8 @@ def _refresh_model_summary_once(force: bool = False) -> dict[str, Any]:
     if not force and _MODEL_SUMMARY_CACHE.get("total", 0) > 0 and (now - float(_MODEL_SUMMARY_CACHE.get("updated_at") or 0.0)) < 30.0:
         return _MODEL_SUMMARY_CACHE
     try:
-        models = v1_gateway.aggregate_models(SERVICES, _get_service_api_key).get("data") or []
+        all_models = v1_gateway.aggregate_models(SERVICES, _get_service_api_key).get("data") or []
+        models = [m for m in all_models if not m.get("is_alias")]
         by_cat: dict[str, int] = {}
         for m in models:
             cat = str(m.get("category") or "text")
@@ -759,13 +763,27 @@ def _background_monitor_loop() -> None:
         if tick % 20 == 0:
             threading.Thread(target=_refresh_model_summary_once, daemon=True).start()
         if tick % 30 == 0:
-            f2_state = (_ACCOUNT_CACHE.get("flow2api") or {}).get("state")
-            fm_state = (_ACCOUNT_CACHE.get("flowmusic2api") or {}).get("state")
+            f2_acc = _ACCOUNT_CACHE.get("flow2api") or {}
+            fm_acc = _ACCOUNT_CACHE.get("flowmusic2api") or {}
+            ai_acc = _ACCOUNT_CACHE.get("aistudio2api") or {}
+            gm_acc = _ACCOUNT_CACHE.get("gemini2api") or {}
             f2_running = bool((_RUNTIME_CACHE.get("flow2api") or {}).get("running"))
             fm_running = bool((_RUNTIME_CACHE.get("flowmusic2api") or {}).get("running"))
+            ai_running = bool((_RUNTIME_CACHE.get("aistudio2api") or {}).get("running"))
+            gm_running = bool((_RUNTIME_CACHE.get("gemini2api") or {}).get("running"))
+            bad_emails_by_service: dict[str, list[str]] = {}
+            if f2_running and f2_acc.get("bad_emails"):
+                bad_emails_by_service["flow2api"] = list(f2_acc["bad_emails"])
+            if fm_running and fm_acc.get("bad_emails"):
+                bad_emails_by_service["flowmusic2api"] = list(fm_acc["bad_emails"])
+            if ai_running and ai_acc.get("bad_emails"):
+                bad_emails_by_service["aistudio2api"] = list(ai_acc["bad_emails"])
+            if gm_running and gm_acc.get("bad_emails"):
+                bad_emails_by_service["gemini2api"] = list(gm_acc["bad_emails"])
             _ACCOUNT_SYNC.trigger_auto_heal_if_needed(
-                flow2api_bad=f2_running and f2_state == "err",
-                flowmusic_bad=fm_running and fm_state in ("warn", "err"),
+                flow2api_bad=f2_running and f2_acc.get("state") in ("warn", "err"),
+                flowmusic_bad=fm_running and fm_acc.get("state") in ("warn", "err"),
+                bad_emails_by_service=bad_emails_by_service,
             )
         if tick % 15 == 0:
             _rotate_logs_if_needed(force_trim=False)
@@ -1364,6 +1382,14 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "tasks": v1_gateway.list_tasks()})
             return
 
+        if path == "/api/v1-gateway/lifecycle":
+            self._send_json({
+                "ok": True,
+                "lifecycle": model_health.get_lifecycle_snapshot(),
+                "tier_capabilities": account_probe.get_gateway_tier_capabilities(WORKSPACE_DIR),
+            })
+            return
+
         if path == "/api/admin-auth":
             self._send_json({"ok": True, "state": admin_auth.get_admin_auth_state(WORKSPACE_DIR, _SETTINGS)})
             return
@@ -1527,6 +1553,14 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/v1-gateway/tasks":
             self._send_json({"ok": True, "tasks": v1_gateway.list_tasks()})
+            return
+
+        if path == "/api/v1-gateway/lifecycle":
+            self._send_json({
+                "ok": True,
+                "lifecycle": model_health.get_lifecycle_snapshot(),
+                "tier_capabilities": account_probe.get_gateway_tier_capabilities(WORKSPACE_DIR),
+            })
             return
 
         if path == "/api/admin-auth":
