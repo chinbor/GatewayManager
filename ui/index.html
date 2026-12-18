@@ -258,11 +258,20 @@
 
       <!-- Tab 3：可用模型 -->
       <div class="v1-panel" id="v1PanelModels">
-        <div class="v1-model-bar">
-          <input type="text" id="v1ModelSearch" placeholder="搜索模型名…" oninput="renderV1Models()">
-          <div class="v1-cat-filter" id="v1CatFilter"></div>
+        <div class="v1-model-bar" style="flex-direction:column;align-items:stretch;gap:8px;">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <input type="text" id="v1ModelSearch" placeholder="搜索模型名 / 用途 / 标签 / 网关…" oninput="renderV1Models()" style="flex:1;min-width:180px;">
+            <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#334155;cursor:pointer;white-space:nowrap;user-select:none;">
+              <input type="checkbox" id="v1OnlyRecommended" checked onchange="renderV1Models()">
+              <span>✨ 仅看主力推荐 (S/A &amp; auto/*)</span>
+            </label>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div class="v1-cat-filter" id="v1CatFilter"></div>
+            <div class="v1-cat-filter" id="v1TierFilter"></div>
+          </div>
         </div>
-        <div class="v1-model-list" id="v1ModelList"></div>
+        <div class="v1-model-list" id="v1ModelList" style="display:flex;flex-direction:column;gap:10px;"></div>
       </div>
 
       <!-- Tab 4：调用监控 & 异步任务队列 -->

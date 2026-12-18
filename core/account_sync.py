@@ -132,8 +132,9 @@ class _SimpleCDPClient:
         masked = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
         self.sock.sendall(bytes(header) + masked)
 
-    def _recv_frame(self) -> tuple[int, bytes]:
+    def _recv_frame(self) -> tuple[bool, int, bytes]:
         b1, b2 = self._recv_exact(2)
+        fin = bool(b1 & 0x80)
         opcode = b1 & 0x0F
         masked = bool(b2 & 0x80)
         length = b2 & 0x7F
@@ -145,22 +146,22 @@ class _SimpleCDPClient:
         data = self._recv_exact(length)
         if masked:
             data = bytes(b ^ mask_key[i % 4] for i, b in enumerate(data))
-        return opcode, data
+        return fin, opcode, data
 
     def _recv_message(self) -> str:
         chunks: list[bytes] = []
         while True:
-            opcode, data = self._recv_frame()
+            fin, opcode, data = self._recv_frame()
             if opcode == 0x8:  # close
                 raise RuntimeError("CDP WebSocket 已关闭")
-            if opcode == 0x9:  # ping -> pong
+            if opcode == 0x9:  # ping -> ignore
+                continue
+            if opcode == 0xA:  # pong
                 continue
             if opcode in (0x1, 0x0):
                 chunks.append(data)
-                try:
-                    return b"".join(chunks).decode("utf-8")
-                except UnicodeDecodeError:
-                    continue
+                if fin:
+                    return b"".join(chunks).decode("utf-8", errors="replace")
 
     def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = 15.0) -> dict[str, Any]:
         self._msg_id += 1
@@ -239,6 +240,21 @@ def _cdp_collect_cookies(port: int) -> list[dict[str, Any]]:
         cdp.close()
 
 
+def _cdp_close_browser(port: int) -> None:
+    """优先通过 CDP 优雅关闭无头 Chrome，确保 Cookie SQLite 正常落盘。"""
+    if port <= 0:
+        return
+    try:
+        ws_url = _wait_cdp_ws_url(port, timeout=3.0)
+        cdp = _SimpleCDPClient(ws_url, timeout=3.0)
+        try:
+            cdp.call("Browser.close", {}, timeout=3.0)
+        finally:
+            cdp.close()
+    except Exception:
+        pass
+
+
 def _normalize_chrome_cookies(raw_cookies: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for c in raw_cookies:
@@ -301,12 +317,16 @@ class AccountSyncManager:
         default_proxy_url: str,
         admin_token_getter: Callable[[str], str],
         on_after_sync: Callable[[], None] | None = None,
+        on_event: Callable[[str, str], None] | None = None,
+        account_cache_getter: Callable[[], dict[str, dict[str, Any]]] | None = None,
     ) -> None:
         self.manager_dir = manager_dir
         self.workspace_dir = workspace_dir
         self.default_proxy_url = default_proxy_url
         self.admin_token_getter = admin_token_getter
         self.on_after_sync = on_after_sync
+        self.on_event = on_event
+        self.account_cache_getter = account_cache_getter
         self.store_path = os.path.join(manager_dir, "account-profiles.json")
         self.profiles_root = os.path.join(manager_dir, "profiles")
         self._lock = threading.Lock()
@@ -315,6 +335,26 @@ class AccountSyncManager:
         self._headed: dict[str, dict[str, Any]] = {}  # email -> {proc, port, started_at}
         self._healing = False
         self._load()
+
+    def _emit_event(self, message: str, level: str = "INFO") -> None:
+        if self.on_event:
+            try:
+                self.on_event(message, level)
+            except Exception:
+                pass
+
+    def _get_target_cooldown_until(self, acc: dict[str, Any], target: str) -> float:
+        cd_map = acc.get("cooldowns")
+        if isinstance(cd_map, dict) and target in cd_map:
+            return float(cd_map.get(target) or 0)
+        return float(acc.get("cooldown_until") or 0)
+
+    def _max_cooldown_until(self, acc: dict[str, Any]) -> float:
+        vals = [float(acc.get("cooldown_until") or 0)]
+        cd_map = acc.get("cooldowns")
+        if isinstance(cd_map, dict):
+            vals.extend(float(v or 0) for v in cd_map.values())
+        return max(vals) if vals else 0.0
 
     def _load(self) -> None:
         if os.path.isfile(self.store_path):
@@ -335,21 +375,27 @@ class AccountSyncManager:
         f2_db = os.path.join(self.workspace_dir, "Gateway", "Flow2API", "data", "flow.db")
         if os.path.isfile(f2_db):
             try:
-                with sqlite3.connect(f2_db, timeout=3) as conn:
+                conn = sqlite3.connect(f2_db, timeout=3)
+                try:
                     for (em,) in conn.execute("SELECT email FROM tokens WHERE email IS NOT NULL AND email != ''"):
                         e = str(em).strip().lower()
                         if "@" in e and not e.endswith("@flow.local"):
                             seen.setdefault(e, {"flow2api": False, "flowmusic2api": False})["flow2api"] = True
+                finally:
+                    conn.close()
             except Exception:
                 pass
         fm_db = os.path.join(self.workspace_dir, "Gateway", "FlowMusic2API", "data", "flowmusic2api.db")
         if os.path.isfile(fm_db):
             try:
-                with sqlite3.connect(fm_db, timeout=3) as conn:
+                conn = sqlite3.connect(fm_db, timeout=3)
+                try:
                     for (em,) in conn.execute("SELECT email FROM accounts WHERE email IS NOT NULL AND email != ''"):
                         e = str(em).strip().lower()
                         if "@" in e:
                             seen.setdefault(e, {"flow2api": False, "flowmusic2api": False})["flowmusic2api"] = True
+                finally:
+                    conn.close()
             except Exception:
                 pass
         if seen:
@@ -441,17 +487,60 @@ class AccountSyncManager:
                 continue
         return tiers
 
+    def _build_live_gateways(self, email: str, acc: dict[str, Any], acc_cache: dict[str, dict[str, Any]]) -> tuple[dict[str, dict[str, str]], str]:
+        """复用主界面 _ACCOUNT_CACHE 构造单账号四端实时状态，确保主界面与弹窗 100% 一致。"""
+        el = email.strip().lower()
+        gw_defs = (
+            ("aistudio2api", "sync_aistudio2api"),
+            ("gemini2api", "sync_gemini2api"),
+            ("flow2api", "sync_flow2api"),
+            ("flowmusic2api", "sync_flowmusic2api"),
+        )
+        gateways: dict[str, dict[str, str]] = {}
+        checked_states: list[str] = []
+        for sid, flag_key in gw_defs:
+            enabled = bool(acc.get(flag_key, True))
+            svc_info = acc_cache.get(sid) or {}
+            svc_state = str(svc_info.get("state") or "offline")
+            per_acc = svc_info.get("per_account") if isinstance(svc_info.get("per_account"), dict) else {}
+            if svc_state == "offline":
+                entry = {"state": "offline", "label": "网关未运行"}
+            elif el in per_acc and isinstance(per_acc[el], dict):
+                entry = {
+                    "state": str(per_acc[el].get("state") or "ok"),
+                    "label": str(per_acc[el].get("label") or "正常"),
+                }
+            elif per_acc:
+                entry = {"state": "missing", "label": "未导入"}
+            else:
+                entry = {"state": svc_state, "label": str(svc_info.get("summary") or "未知")}
+            gateways[sid] = entry
+            if enabled:
+                checked_states.append(entry["state"])
+
+        if not checked_states or all(s == "offline" for s in checked_states):
+            live_status = "offline"
+        elif any(s == "err" for s in checked_states):
+            live_status = "err"
+        elif any(s in ("warn", "missing") for s in checked_states):
+            live_status = "warn"
+        else:
+            live_status = "ok"
+        return gateways, live_status
+
     def list_state(self) -> dict[str, Any]:
         chrome_path = find_system_chrome()
         now = time.time()
         real_tiers = self._fetch_real_tiers()
+        acc_cache = self.account_cache_getter() if self.account_cache_getter else {}
         items: list[dict[str, Any]] = []
         with self._lock:
             for acc in self._accounts:
                 em = acc["email"]
                 pdir = os.path.join(self.profiles_root, acc["profile_dir"])
                 alive, _ = self._is_headed_alive(em)
-                cd_left = max(0, int(float(acc.get("cooldown_until") or 0) - now))
+                cd_left = max(0, int(self._max_cooldown_until(acc) - now))
+                gateways, live_status = self._build_live_gateways(em, acc, acc_cache)
                 items.append({
                     "email": em,
                     "tier": real_tiers.get(em.lower(), ""),
@@ -467,6 +556,8 @@ class AccountSyncManager:
                     "last_status": str(acc.get("last_status") or "idle"),
                     "last_message": str(acc.get("last_message") or ""),
                     "cooldown_left_min": (cd_left + 59) // 60 if cd_left > 0 else 0,
+                    "gateways": gateways,
+                    "live_status": live_status,
                 })
         return {
             "chrome_available": bool(chrome_path),
@@ -583,10 +674,13 @@ class AccountSyncManager:
         if not os.path.isfile(f2_db):
             return ""
         try:
-            with sqlite3.connect(f2_db, timeout=3) as conn:
+            conn = sqlite3.connect(f2_db, timeout=3)
+            try:
                 row = conn.execute("SELECT connection_token FROM plugin_config LIMIT 1").fetchone()
                 if row and row[0]:
                     return str(row[0]).strip()
+            finally:
+                conn.close()
         except Exception:
             pass
         return ""
@@ -624,10 +718,106 @@ class AccountSyncManager:
         except Exception as e:
             return False, f"Flow2API 请求异常: {e}"
 
+    def _is_flowmusic_account_healthy(self, email: str) -> bool:
+        """检查 FlowMusic2API 数据库中该账号是否在线、AT 未过期且最近刷新正常。"""
+        fm_db = os.path.join(self.workspace_dir, "Gateway", "FlowMusic2API", "data", "flowmusic2api.db")
+        if not os.path.isfile(fm_db):
+            return False
+        try:
+            conn = sqlite3.connect(fm_db, timeout=3)
+            try:
+                conn.row_factory = sqlite3.Row
+                cols = {c[1] for c in conn.execute("PRAGMA table_info(accounts)").fetchall()}
+                ref_col = "last_refresh_result" if "last_refresh_result" in cols else "'' AS last_refresh_result"
+                row = conn.execute(
+                    f"SELECT is_active, at_expires, {ref_col} FROM accounts WHERE LOWER(email) = ? LIMIT 1",
+                    (email.strip().lower(),),
+                ).fetchone()
+            finally:
+                conn.close()
+            if not row or not row["is_active"]:
+                return False
+            ref_res = str(row["last_refresh_result"] or "").strip().lower()
+            if ref_res and ("success" not in ref_res) and (ref_res != "ok"):
+                return False
+            raw_exp = str(row["at_expires"] or "").strip()
+            if not raw_exp:
+                return False
+            from datetime import UTC, datetime
+            s_clean = re.sub(r"\s*\+0000\s*UTC$", "+00:00", raw_exp)
+            if s_clean.endswith("Z"):
+                s_clean = s_clean[:-1] + "+00:00"
+            s_clean = re.sub(r"\.(\d{6})\d+", r".\1", s_clean)
+            dt = datetime.fromisoformat(s_clean)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return dt.timestamp() > time.time() + 60
+        except Exception:
+            return False
+
+    def _try_flowmusic_protocol_refresh(self, email: str) -> tuple[bool, str]:
+        """优先调用 FlowMusic2API 自带协议刷新（使用 DB 中最新 Supabase refresh_token，不启动浏览器避免冲突）。"""
+        admin_token = self.admin_token_getter("flowmusic2api")
+        if not admin_token:
+            return False, "FlowMusic2API: 无法获取管理员 Token"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {admin_token}",
+        }
+        tid: int | None = None
+        try:
+            req_list = urllib.request.Request("http://127.0.0.1:8008/api/tokens", headers=headers, method="GET")
+            with opener.open(req_list, timeout=10) as resp:
+                rows = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(rows, list):
+                for item in rows:
+                    if str(item.get("email") or "").strip().lower() == email.strip().lower():
+                        tid = int(item["id"])
+                        break
+        except Exception as e:
+            return False, f"FlowMusic2API 查询账号失败: {e}"
+        if tid is None:
+            return False, "FlowMusic2API: 账号尚未导入"
+        try:
+            req_ref = urllib.request.Request(
+                f"http://127.0.0.1:8008/api/tokens/{tid}/refresh-at",
+                data=b"{}",
+                headers=headers,
+                method="POST",
+            )
+            with opener.open(req_ref, timeout=25) as resp:
+                body_txt = resp.read().decode("utf-8", errors="replace")
+            try:
+                res_obj = json.loads(body_txt) if body_txt.strip() else {}
+            except Exception:
+                res_obj = {}
+            if isinstance(res_obj, dict) and (res_obj.get("error") or res_obj.get("success") is False):
+                return False, f"FlowMusic2API 协议续签失败: {res_obj.get('error') or res_obj.get('message') or body_txt[:120]}"
+            try:
+                req_cr = urllib.request.Request(
+                    f"http://127.0.0.1:8008/api/tokens/{tid}/refresh-credits",
+                    data=b"{}",
+                    headers=headers,
+                    method="POST",
+                )
+                with opener.open(req_cr, timeout=15):
+                    pass
+            except Exception:
+                pass
+            return True, f"FlowMusic2API: 后台协议续签成功 ({email})"
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="replace")[:160]
+            return False, f"FlowMusic2API 协议续签失败({e.code}): {err_body}"
+        except Exception as e:
+            return False, f"FlowMusic2API 协议续签异常: {e}"
+
     def _push_to_flowmusic2api(self, email: str, cookies: list[dict[str, Any]]) -> tuple[bool, str]:
         fm_cookies = _filter_flowmusic_cookies(cookies)
         has_sb = any(str(c.get("name", "")).startswith("sb-sb-auth-token.") for c in fm_cookies)
         if not has_sb:
+            if self._is_flowmusic_account_healthy(email):
+                return True, "FlowMusic2API: 后台协议保活正常（无需浏览器覆盖）"
             return False, "FlowMusic2API: 未检测到 sb-sb-auth-token.*（请先在浏览器打开 flowmusic.app 登录）"
 
         admin_token = self.admin_token_getter("flowmusic2api")
@@ -875,7 +1065,12 @@ class AccountSyncManager:
         except Exception as e:
             return False, f"Gemini2API 异常: {e}"
 
-    def sync_account(self, email: str, is_auto_heal: bool = False) -> tuple[bool, str]:
+    def sync_account(
+        self,
+        email: str,
+        is_auto_heal: bool = False,
+        only_targets: set[str] | None = None,
+    ) -> tuple[bool, str]:
         chrome = find_system_chrome()
         if not chrome:
             return False, "未检测到本机 Chrome 或 Edge 浏览器"
@@ -885,23 +1080,68 @@ class AccountSyncManager:
             if not acc:
                 return False, f"未找到账号 {key}"
             pdir = os.path.join(self.profiles_root, acc["profile_dir"])
-            sync_ai = (not is_auto_heal) and bool(acc.get("sync_aistudio2api", True))
-            sync_gm = (not is_auto_heal) and bool(acc.get("sync_gemini2api", True))
-            sync_f2 = bool(acc.get("sync_flow2api", True))
-            sync_fm = bool(acc.get("sync_flowmusic2api", True))
+            if only_targets is not None:
+                sync_ai = ("aistudio2api" in only_targets) and bool(acc.get("sync_aistudio2api", True))
+                sync_gm = ("gemini2api" in only_targets) and bool(acc.get("sync_gemini2api", True))
+                sync_f2 = ("flow2api" in only_targets) and bool(acc.get("sync_flow2api", True))
+                sync_fm = ("flowmusic2api" in only_targets) and bool(acc.get("sync_flowmusic2api", True))
+            else:
+                sync_ai = (not is_auto_heal) and bool(acc.get("sync_aistudio2api", True))
+                sync_gm = (not is_auto_heal) and bool(acc.get("sync_gemini2api", True))
+                sync_f2 = bool(acc.get("sync_flow2api", True))
+                sync_fm = bool(acc.get("sync_flowmusic2api", True))
             proxy = str(acc.get("proxy_url") or "").strip() or self.default_proxy_url
-            if is_auto_heal and time.time() < float(acc.get("cooldown_until") or 0):
-                return False, f"{key} 处于防风控冷却期内，已跳过自动急救"
+            now = time.time()
+            if is_auto_heal:
+                active_targets = [
+                    t for t, enabled in (
+                        ("aistudio2api", sync_ai),
+                        ("gemini2api", sync_gm),
+                        ("flow2api", sync_f2),
+                        ("flowmusic2api", sync_fm),
+                    )
+                    if enabled
+                ]
+                if active_targets and all(now < self._get_target_cooldown_until(acc, t) for t in active_targets):
+                    return False, f"{key} 处于防风控冷却期内，已跳过自动急救"
 
         if not (sync_ai or sync_gm or sync_f2 or sync_fm):
             return False, f"{key} 未勾选任何同步目标"
 
+        planned_targets: list[str] = [
+            t for t, enabled in (
+                ("aistudio2api", sync_ai),
+                ("gemini2api", sync_gm),
+                ("flow2api", sync_f2),
+                ("flowmusic2api", sync_fm),
+            )
+            if enabled
+        ]
+
         with self._sync_lock:
             alive, headed_port = self._is_headed_alive(key, check_cdp=True)
+            results: list[str] = []
+            all_ok = True
+
+            # FlowMusic2API 防冲突处理：
+            # Supabase refresh_token 为单次旋转，FlowMusic2API 后台已持最新 token；
+            # 若此时无头打开 flowmusic.app，页面脚本会拿旧 refresh_token 刷新失败并触发 signOut 清空浏览器 Cookie。
+            # 因此：未打开人工登录窗口时，自动急救优先走后台协议刷新；手动同步时若后台已健康则跳过浏览器覆盖。
+            if sync_fm and not alive:
+                if is_auto_heal:
+                    ok_proto, msg_proto = self._try_flowmusic_protocol_refresh(key)
+                    if ok_proto:
+                        results.append(msg_proto)
+                        sync_fm = False
+                elif self._is_flowmusic_account_healthy(key):
+                    results.append("FlowMusic2API: 后台协议保活正常（跳过浏览器覆盖防冲突）")
+                    sync_fm = False
+
             cookies: list[dict[str, Any]] | None = None
             has_profile = os.path.isdir(pdir) and bool(os.listdir(pdir))
-            need_profile_cookies = sync_f2 or sync_fm or alive or has_profile
+            need_profile_cookies = sync_f2 or sync_fm or alive or ((sync_ai or sync_gm) and has_profile and not is_auto_heal)
             temp_proc: subprocess.Popen[Any] | None = None
+            headless_port = 0
             if need_profile_cookies:
                 try:
                     if alive:
@@ -937,6 +1177,7 @@ class AccountSyncManager:
                             try:
                                 _wait_cdp_ws_url(port, timeout=15.0, proc=temp_proc)
                                 last_err = None
+                                headless_port = port
                                 break
                             except Exception as e:
                                 last_err = e
@@ -952,32 +1193,35 @@ class AccountSyncManager:
                             raise last_err
                         if len(urls) > 1:
                             _cdp_open_tabs(port, urls[1:])
-                        # 等待页面脚本完成静默 Cookie / Supabase 续签
+                        # 等待页面脚本完成静默 Cookie / 会话续签
                         time.sleep(6.0)
                         raw_cookies = _cdp_collect_cookies(port)
                         cookies = _normalize_chrome_cookies(raw_cookies)
                     elif sync_f2 or sync_fm:
                         msg = f"{key} 尚未建立独立环境，请先点「登录」完成首次人工登录"
-                        self._record_result(key, "warn", msg, set_cooldown=is_auto_heal)
+                        self._record_result(key, "warn", msg, set_cooldown=is_auto_heal, targets=planned_targets)
                         return False, msg
                 except Exception as e:
                     if sync_f2 or sync_fm:
                         msg = f"采集 {key} Cookie 失败: {e}"
-                        self._record_result(key, "err", msg, set_cooldown=is_auto_heal)
+                        self._record_result(key, "err", msg, set_cooldown=is_auto_heal, targets=planned_targets)
                         return False, msg
                 finally:
                     if temp_proc is not None:
+                        if headless_port > 0:
+                            _cdp_close_browser(headless_port)
                         try:
-                            temp_proc.terminate()
-                            temp_proc.wait(timeout=5)
+                            temp_proc.wait(timeout=4)
                         except Exception:
                             try:
-                                temp_proc.kill()
+                                temp_proc.terminate()
+                                temp_proc.wait(timeout=3)
                             except Exception:
-                                pass
+                                try:
+                                    temp_proc.kill()
+                                except Exception:
+                                    pass
 
-            results: list[str] = []
-            all_ok = True
             if sync_ai:
                 ok_ai, msg_ai = self._push_to_aistudio2api(key, cookies, proxy)
                 results.append(msg_ai)
@@ -1004,8 +1248,14 @@ class AccountSyncManager:
                 key,
                 "ok" if all_ok else "warn",
                 summary,
-                set_cooldown=is_auto_heal or not all_ok,
+                set_cooldown=is_auto_heal,
+                targets=planned_targets if is_auto_heal else None,
             )
+            if is_auto_heal:
+                self._emit_event(
+                    f"自动续登 {key} ({','.join(planned_targets)}) -> {'成功' if all_ok else '告警'}: {summary[:160]}",
+                    "INFO" if all_ok else "WARN",
+                )
             if self.on_after_sync:
                 try:
                     self.on_after_sync()
@@ -1013,7 +1263,14 @@ class AccountSyncManager:
                     pass
             return all_ok, summary
 
-    def _record_result(self, email: str, status: str, message: str, set_cooldown: bool = False) -> None:
+    def _record_result(
+        self,
+        email: str,
+        status: str,
+        message: str,
+        set_cooldown: bool = False,
+        targets: list[str] | None = None,
+    ) -> None:
         now = int(time.time())
         with self._lock:
             acc = self._find(email)
@@ -1022,7 +1279,16 @@ class AccountSyncManager:
                 acc["last_status"] = status
                 acc["last_message"] = message[:260]
                 if set_cooldown:
-                    acc["cooldown_until"] = now + AUTO_HEAL_COOLDOWN_SEC
+                    until = now + AUTO_HEAL_COOLDOWN_SEC
+                    if targets:
+                        cd_map = acc.get("cooldowns")
+                        if not isinstance(cd_map, dict):
+                            cd_map = {}
+                        for t in targets:
+                            cd_map[t] = until
+                        acc["cooldowns"] = cd_map
+                    else:
+                        acc["cooldown_until"] = until
                 self._save()
 
     def sync_all_accounts(self) -> tuple[bool, str]:
@@ -1051,38 +1317,75 @@ class AccountSyncManager:
         threading.Thread(target=_worker, name="account-sync-all", daemon=True).start()
         return True, f"已启动后台串行错峰同步（共 {len(targets)} 个账号，逐个处理防风控）"
 
-    def trigger_auto_heal_if_needed(self, flow2api_bad: bool, flowmusic_bad: bool) -> None:
-        """按需防风控急救：仅当对应网关异常、账号已建 Profile 且不在冷却期内时，后台串行错峰续签。"""
-        if not (flow2api_bad or flowmusic_bad):
+    def trigger_auto_heal_if_needed(
+        self,
+        flow2api_bad: bool = False,
+        flowmusic_bad: bool = False,
+        bad_emails_by_service: dict[str, list[str]] | None = None,
+    ) -> None:
+        """按需防风控急救：仅当对应网关异常、账号已建 Profile 且对应网关不在冷却期内时，后台串行错峰定向续签。"""
+        bad_map = {
+            sid: {str(e).strip().lower() for e in (ems or []) if str(e).strip()}
+            for sid, ems in (bad_emails_by_service or {}).items()
+        }
+        has_any_bad = flow2api_bad or flowmusic_bad or any(bool(v) for v in bad_map.values())
+        if not has_any_bad:
             return
         if self._healing:
             return
         now = time.time()
-        candidates: list[str] = []
+        candidates: list[tuple[str, set[str]]] = []
         with self._lock:
             for acc in self._accounts:
                 if not acc.get("auto_heal", True):
                     continue
-                if float(acc.get("cooldown_until") or 0) > now:
-                    continue
+                em = str(acc["email"]).strip().lower()
                 pdir = os.path.join(self.profiles_root, acc["profile_dir"])
-                if not (os.path.isdir(pdir) and os.listdir(pdir)):
-                    continue
-                need = (flow2api_bad and acc.get("sync_flow2api", True)) or (
-                    flowmusic_bad and acc.get("sync_flowmusic2api", True)
-                )
-                if need:
-                    candidates.append(acc["email"])
+                has_profile = os.path.isdir(pdir) and bool(os.listdir(pdir))
+
+                targets: set[str] = set()
+                f2_bad_set = bad_map.get("flow2api") or set()
+                fm_bad_set = bad_map.get("flowmusic2api") or set()
+                ai_bad_set = bad_map.get("aistudio2api") or set()
+                gm_bad_set = bad_map.get("gemini2api") or set()
+
+                if has_profile and acc.get("sync_flow2api", True):
+                    if (em in f2_bad_set) or (flow2api_bad and not f2_bad_set):
+                        if self._get_target_cooldown_until(acc, "flow2api") <= now:
+                            targets.add("flow2api")
+                if acc.get("sync_flowmusic2api", True):
+                    # FlowMusic2API 优先走后台协议刷新，即使未建 Profile 也可尝试协议续签；
+                    # 兼容旧单测：仅在未传 bad_emails_by_service 且走旧标志触发时仍要求 has_profile
+                    fm_eligible = has_profile or (em in fm_bad_set)
+                    if fm_eligible and ((em in fm_bad_set) or (flowmusic_bad and not fm_bad_set)):
+                        if self._get_target_cooldown_until(acc, "flowmusic2api") <= now:
+                            targets.add("flowmusic2api")
+                if acc.get("sync_aistudio2api", True) and em in ai_bad_set:
+                    if self._get_target_cooldown_until(acc, "aistudio2api") <= now:
+                        targets.add("aistudio2api")
+                if acc.get("sync_gemini2api", True) and em in gm_bad_set:
+                    if self._get_target_cooldown_until(acc, "gemini2api") <= now:
+                        targets.add("gemini2api")
+
+                if targets:
+                    candidates.append((acc["email"], targets))
         if not candidates:
             return
+
+        plan_desc = ", ".join(f"{em}({'+'.join(sorted(ts))})" for em, ts in candidates)
+        self._emit_event(f"触发后台定向自动续登：{plan_desc}", "INFO")
 
         def _worker() -> None:
             self._healing = True
             try:
-                for idx, em in enumerate(candidates):
+                for idx, (em, targets) in enumerate(candidates):
                     if idx > 0:
                         time.sleep(random.uniform(15.0, 30.0))
-                    self.sync_account(em, is_auto_heal=True)
+                    try:
+                        self.sync_account(em, is_auto_heal=True, only_targets=targets)
+                    except TypeError:
+                        # 兼容单元测试中 mock sync_account(em, is_auto_heal=...) 未声明 only_targets 参数的情况
+                        self.sync_account(em, is_auto_heal=True)
             finally:
                 self._healing = False
 

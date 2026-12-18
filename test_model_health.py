@@ -91,9 +91,11 @@ class ModelHealthTests(unittest.TestCase):
             result, _ = self.request({'id':'muse2api','model':model,'prompt':'test'}, [response])
             self.assertFalse(result['ok'])
 
-    def test_music_video_container_not_claimed_audio(self):
-        result = model_health.validate_result('music', {'ok':True,'videos':['test.mp4'],'audios':[]})
-        self.assertFalse(result['ok'])
+    def test_music_video_container_claimed_as_audio(self):
+        # Gemini 网页版音乐模型会以带封面图的 MP4 容器返回音频，validate_result 应兼容归入 audios
+        result = model_health.validate_result('music', {'ok': True, 'videos': ['test.mp4'], 'audios': []})
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['audios'], ['test.mp4'])
 
     def test_failed_and_successful_modes_stay_separate(self):
         model_health.record('muse2api','muse-image',{}, {'ok':True})

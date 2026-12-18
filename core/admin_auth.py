@@ -179,11 +179,14 @@ def get_admin_auth_state(workspace_dir: str, settings: dict[str, Any]) -> dict[s
     fm_db = os.path.join(workspace_dir, "Gateway", "FlowMusic2API", "data", "flowmusic2api.db")
     if os.path.isfile(fm_db):
         try:
-            with sqlite3.connect(fm_db, timeout=3) as conn:
+            conn = sqlite3.connect(fm_db, timeout=3)
+            try:
                 row = conn.execute("SELECT username, password_hash FROM admin_config LIMIT 1").fetchone()
                 if row:
                     fm_user = str(row[0] or fm_user)
                     fm_has_pwd = bool(row[1])
+            finally:
+                conn.close()
         except Exception:
             pass
 
@@ -193,11 +196,14 @@ def get_admin_auth_state(workspace_dir: str, settings: dict[str, Any]) -> dict[s
     f2_db = os.path.join(workspace_dir, "Gateway", "Flow2API", "data", "flow.db")
     if os.path.isfile(f2_db):
         try:
-            with sqlite3.connect(f2_db, timeout=3) as conn:
+            conn = sqlite3.connect(f2_db, timeout=3)
+            try:
                 row = conn.execute("SELECT username, password FROM admin_config LIMIT 1").fetchone()
                 if row:
                     f2_user = str(row[0] or "admin")
                     f2_has_pwd = bool(row[1])
+            finally:
+                conn.close()
         except Exception:
             pass
 
@@ -309,7 +315,8 @@ def apply_admin_auth_settings(
     fm_db = os.path.join(workspace_dir, "Gateway", "FlowMusic2API", "data", "flowmusic2api.db")
     if os.path.isfile(fm_db):
         try:
-            with sqlite3.connect(fm_db, timeout=5) as conn:
+            conn = sqlite3.connect(fm_db, timeout=5)
+            try:
                 if new_password:
                     if bcrypt is None:
                         return False, "缺少 bcrypt 库，无法写入 FlowMusic2API 密码哈希", []
@@ -324,6 +331,8 @@ def apply_admin_auth_settings(
                         (username,),
                     )
                 conn.commit()
+            finally:
+                conn.close()
         except Exception as e:
             return False, f"更新 FlowMusic2API 数据库失败: {e}", []
 
@@ -332,7 +341,8 @@ def apply_admin_auth_settings(
     f2_changed = False
     if os.path.isfile(f2_db):
         try:
-            with sqlite3.connect(f2_db, timeout=5) as conn:
+            conn = sqlite3.connect(f2_db, timeout=5)
+            try:
                 row = conn.execute("SELECT username, password FROM admin_config LIMIT 1").fetchone()
                 old_u = str(row[0]) if row else ""
                 old_p = str(row[1]) if row else ""
@@ -344,6 +354,8 @@ def apply_admin_auth_settings(
                     )
                     conn.commit()
                     f2_changed = True
+            finally:
+                conn.close()
         except Exception as e:
             return False, f"更新 Flow2API 数据库失败: {e}", []
 
@@ -456,10 +468,13 @@ class AdminProxyManager:
             f2_db = os.path.join(self.workspace_dir, "Gateway", "Flow2API", "data", "flow.db")
             if os.path.isfile(f2_db):
                 try:
-                    with sqlite3.connect(f2_db, timeout=3) as conn:
+                    conn = sqlite3.connect(f2_db, timeout=3)
+                    try:
                         row = conn.execute("SELECT username, password FROM admin_config LIMIT 1").fetchone()
                         if row and row[0] and row[1]:
                             return str(row[0]), str(row[1])
+                    finally:
+                        conn.close()
                 except Exception:
                     pass
         if sid == "flowmusic2api":

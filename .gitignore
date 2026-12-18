@@ -12,6 +12,8 @@ profiles/
 colab-accounts/
 account-profiles.json
 model-health.json
+model-lifecycle.json
+v1-tasks.db
 test-results/
 settings.json
 *.log

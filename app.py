@@ -1834,11 +1834,13 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                                     elif fn.endswith(".webm"):
                                         ctype = "audio/webm"
                             elif disp_name == "model":
-                                val = (part.get_content() or "").strip()
+                                raw_v = part.get_payload(decode=True)
+                                val = (raw_v.decode("utf-8", errors="replace") if isinstance(raw_v, bytes) else str(part.get_content() or "")).strip()
                                 if val:
                                     model_name = val
                             elif disp_name == "prompt":
-                                prompt_text = (part.get_content() or "").strip()
+                                raw_v = part.get_payload(decode=True)
+                                prompt_text = (raw_v.decode("utf-8", errors="replace") if isinstance(raw_v, bytes) else str(part.get_content() or "")).strip()
                 except Exception:
                     audio_bytes = b""
             else:

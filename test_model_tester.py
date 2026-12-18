@@ -148,6 +148,43 @@ class ModelCatalogAndTesterTests(unittest.TestCase):
         wav_bytes = base64.b64decode(audios[0].split(",", 1)[1])
         self.assertTrue(wav_bytes.startswith(b"RIFF"))
 
+    def test_flow_video_extracts_uuid_video_media_id(self):
+        services = [{"id": "flow2api", "port": 8009}]
+        sse_lines = [
+            b'data: {"choices":[{"delta":{"content":"<video src=\'https://flow-content.google/video/53599ef4-de77-4b2e-921b-1909bad774ab?Expires=1\'></video>"}}]}\n',
+            b"data: [DONE]\n",
+            b"",
+        ]
+
+        class FakeStreamResp:
+            status = 200
+            reason = "OK"
+
+            def readline(self):
+                return sse_lines.pop(0) if sse_lines else b""
+
+        class FakeConn:
+            def __init__(self, host, port, timeout=None):
+                pass
+
+            def request(self, method, path, body=None, headers=None):
+                pass
+
+            def getresponse(self):
+                return FakeStreamResp()
+
+            def close(self):
+                pass
+
+        with patch("core.model_tester.http.client.HTTPConnection", FakeConn):
+            res = model_tester._run_model_test(
+                {"service_id": "flow2api", "model": "omni-1.2-flash", "prompt": "ocean"},
+                services,
+                lambda _: "k",
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res.get("video_media_id"), "53599ef4-de77-4b2e-921b-1909bad774ab")
+
 
 if __name__ == "__main__":
     unittest.main()

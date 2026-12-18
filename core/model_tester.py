@@ -105,6 +105,10 @@ def _run_model_test(
     images: list[str] = payload.get("images") or []
     aspect_ratio = (payload.get("aspect_ratio") or "").strip()
     duration_str = (payload.get("duration") or "").strip()
+    resolution = (payload.get("resolution") or "").strip()
+    quality = (payload.get("quality") or "").strip()
+    negative_prompt = (payload.get("negative_prompt") or "").strip()
+    voice = (payload.get("voice") or "").strip()
     temperature_val = payload.get("temperature")
     video_media_id = (payload.get("video_media_id") or "").strip()
     protocol = (payload.get("protocol") or "auto").strip()
@@ -203,6 +207,10 @@ def _run_model_test(
             body = {"model": model, "prompt": prompt}
             if aspect_ratio:
                 body["aspect_ratio"] = aspect_ratio
+            if resolution:
+                body["resolution"] = resolution
+            if quality:
+                body["quality"] = quality
             if duration_str and duration_str.isdigit():
                 body["duration"] = int(duration_str)
             if images:
@@ -245,8 +253,16 @@ def _run_model_test(
             headers["Authorization"] = f"Bearer {key}"
 
         final_prompt = prompt
-        if aspect_ratio and service_id in ("aistudio2api", "gemini2api"):
-            final_prompt = f"{prompt} (aspect ratio {aspect_ratio})"
+        if negative_prompt and "negative prompt" not in final_prompt.lower():
+            final_prompt = f"{final_prompt}\nNegative prompt: {negative_prompt}"
+        if voice and meta.get("category") == "audio":
+            final_prompt = f"[Voice: {voice}] {final_prompt}"
+        if aspect_ratio and service_id in ("aistudio2api", "gemini2api", "flow2api"):
+            final_prompt = f"{final_prompt} (aspect ratio {aspect_ratio})"
+        if resolution and service_id in ("aistudio2api", "gemini2api", "flow2api"):
+            final_prompt = f"{final_prompt} (resolution {resolution})"
+        if quality and service_id in ("aistudio2api", "gemini2api", "flow2api"):
+            final_prompt = f"{final_prompt} (quality {quality})"
 
         content_items: list[dict[str, Any]] = [{"type": "text", "text": final_prompt}]
         for data_url in images:
@@ -316,6 +332,22 @@ def _run_model_test(
         if extra_auds:
             out_auds = list(dict.fromkeys(extra_auds + out_auds))
 
+        # 提取 Flow2API 视频生成的 mediaGenerationId，供后续视频续写延长（*-extend）复用
+        extracted_vid_id = ""
+        m_vid_id = re.search(
+            r"(?:mediaGenerationId|video_media_id|media_id)\s*[:=]\s*['\"]?([A-Za-z0-9_-]{12,})['\"]?",
+            full_text + "\n" + "".join(reasoning_text),
+            re.I,
+        )
+        if m_vid_id:
+            extracted_vid_id = m_vid_id.group(1).strip()
+        if not extracted_vid_id and out_vids:
+            for vu in out_vids:
+                m_uuid = re.search(r"/video/([0-9a-f-]{36})", str(vu), re.I)
+                if m_uuid:
+                    extracted_vid_id = m_uuid.group(1)
+                    break
+
         if full_text.startswith("[错误:") and not out_imgs and not out_vids and not out_auds:
             return {
                 "ok": False,
@@ -323,7 +355,7 @@ def _run_model_test(
                 "error": full_text,
             }
 
-        return {
+        res_obj: dict[str, Any] = {
             "ok": True,
             "elapsed_sec": round(time.time() - t0, 2),
             "text": display_text,
@@ -331,6 +363,9 @@ def _run_model_test(
             "audios": out_auds,
             "videos": out_vids,
         }
+        if extracted_vid_id:
+            res_obj["video_media_id"] = extracted_vid_id
+        return res_obj
     except _LocalHttpError as he:
         return {"ok": False, "elapsed_sec": round(time.time() - t0, 2), "error": f"HTTP {he.status}: {he.detail or he.reason}"}
     except Exception as e:

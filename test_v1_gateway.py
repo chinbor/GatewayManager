@@ -129,6 +129,88 @@ class V1GatewayTests(unittest.TestCase):
             )
             self.assertEqual((cands_offline[0][0], cands_offline[0][1]), ("muse2api", "muse-spark"))
 
+    def test_normalize_media_params_size_frames_and_validation(self):
+        meta_img = model_catalog.classify_model_meta("muse2api", "muse-image-2.0")
+        p = v1_gateway.normalize_media_params(
+            {
+                "prompt": "a cat",
+                "size": "1920x1080",
+                "first_frame": "data:image/png;base64,AA",
+                "last_frame": "data:image/png;base64,BB",
+                "n": 2,
+                "resolution": "1080p",
+                "quality": "hd",
+            },
+            meta_img,
+            "image",
+        )
+        self.assertEqual(p["aspect_ratio"], "16:9")
+        self.assertEqual(p["images"], ["data:image/png;base64,AA", "data:image/png;base64,BB"])
+        self.assertEqual(p["n"], 2)
+        self.assertEqual(p["resolution"], "1080p")
+
+        meta_ext = model_catalog.classify_model_meta("flow2api", "omni-1.2-flash-extend")
+        with self.assertRaises(v1_gateway.V1Error) as cm:
+            v1_gateway.normalize_media_params({"prompt": "continue"}, meta_ext, "video")
+        self.assertEqual(cm.exception.status, 400)
+
+    def test_auto_excluded_live_and_gif_models(self):
+        FakeConn.body_by_port = {
+            2048: {"data": [{"id": "gemini-4-neon"}, {"id": "gemini-live-1"}, {"id": "gemini-live-duplex-1"}]},
+            18610: {"data": [{"id": "muse-image-2.0"}, {"id": "gemini-gif"}]},
+        }
+        with patch("core.model_catalog.http.client.HTTPConnection", FakeConn):
+            res = v1_gateway.aggregate_models(SERVICES, lambda _id: "k")
+        ids = {m["id"] for m in res["data"]}
+        self.assertIn("gemini-4-neon", ids)
+        self.assertNotIn("gemini-live-1", ids)
+        self.assertNotIn("gemini-live-duplex-1", ids)
+        self.assertNotIn("gemini-gif", ids)
+
+    def test_create_task_failover_across_candidates(self):
+        FakeConn.body_by_port = {
+            2048: {"data": [{"id": "gemini-nano-banana-3"}]},
+            18610: {"data": [{"id": "muse-image-2.0"}]},
+        }
+        calls = []
+
+        def fake_exec(service_id, model, *a, **kw):
+            calls.append((service_id, model))
+            if service_id == "aistudio2api":
+                return {"ok": False, "status": 503, "error": "upstream overloaded"}
+            return {"ok": True, "images": ["data:image/png;base64,AAAA"], "videos": [], "audios": [], "text": ""}
+
+        with (
+            patch("core.model_catalog.http.client.HTTPConnection", FakeConn),
+            patch.object(v1_gateway, "_execute", side_effect=fake_exec),
+            patch.object(v1_gateway, "_persist_task"),
+        ):
+            created = v1_gateway.create_task("image", {"model": "auto/image-best", "prompt": "a dog"}, SERVICES, lambda _id: "k")
+            self.assertEqual(created["status"], 200)
+            tid = created["body"]["id"]
+            for _ in range(40):
+                st = v1_gateway.get_task(tid, "image")
+                if st["status"] in ("succeeded", "failed"):
+                    break
+                import time as _t
+                _t.sleep(0.05)
+            self.assertEqual(st["status"], "succeeded")
+            self.assertTrue(st.get("failover"))
+            self.assertEqual(calls, [("aistudio2api", "gemini-nano-banana-3"), ("muse2api", "muse-image-2.0")])
+
+    def test_audio_speech_returns_audio_bytes(self):
+        FakeConn.body_by_port = {
+            2048: {"data": [{"id": "gemini-3.8-flash-tts"}]},
+            18610: {"data": []},
+        }
+        with (
+            patch("core.model_catalog.http.client.HTTPConnection", FakeConn),
+            patch.object(v1_gateway, "_execute", return_value={"ok": True, "audios": ["data:audio/mpeg;base64,SUQzAw=="]}),
+        ):
+            res = v1_gateway.audio_speech({"model": "auto/tts-best", "input": "hello"}, SERVICES, lambda _id: "k")
+            self.assertEqual(res["status"], 200)
+            self.assertTrue(res["raw_bytes"].startswith(b"ID3"))
+
     # ---------- messages 摊平 ----------
 
     def test_flatten_messages_text_and_images(self):
@@ -320,7 +402,14 @@ class V1GatewayTests(unittest.TestCase):
             tid = "boom"
             v1_gateway._TASKS[tid] = {"id": tid, "status": "queued", "updated_at": 0.0}
             with patch("core.v1_gateway._execute", side_effect=RuntimeError("upstream exploded")):
-                v1_gateway._run_task(tid, "image", "svc", "model", "p", [], "", "", SERVICES, lambda _id: "k")
+                v1_gateway._run_task(
+                tid,
+                "image",
+                [("svc", "model", {})],
+                {"prompt": "p", "images": [], "aspect_ratio": "", "duration": "", "video_media_id": "", "keep_url": False, "max_audios": 0, "n": 1},
+                SERVICES,
+                lambda _id: "k",
+            )
             task = v1_gateway._TASKS[tid]
             self.assertEqual(task["status"], "failed")
             self.assertIn("upstream exploded", task["error"])

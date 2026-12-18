@@ -6,15 +6,18 @@ from collections.abc import Callable
 from typing import Any
 
 DEFAULT_SWEEP_TARGETS: list[dict[str, str]] = [
-    {"id": "aistudio2api", "model": "gemini-2.5-flash", "prompt": "请只回复 TEST_OK。"},
-    {"id": "aistudio2api", "model": "gemini-3.1-flash-image", "prompt": "minimal watercolor icon of a tiny coffee cup"},
+    {"id": "aistudio2api", "model": "gemini-4-neon", "prompt": "请只回复 TEST_OK。"},
+    {"id": "aistudio2api", "model": "gemini-nano-banana-3", "prompt": "minimal watercolor icon of a tiny coffee cup"},
+    {"id": "aistudio2api", "model": "gemini-3.8-flash-tts", "prompt": "你好，这是语音合成测试。"},
     {"id": "gemini2api", "model": "gemini-3.5-flash-lite", "prompt": "请只回复 TEST_OK。"},
     {"id": "gemini2api", "model": "gemini-3.1-flash-image", "prompt": "minimal watercolor icon of a tiny book"},
-    {"id": "flow2api", "model": "gemini-3.1-flash-image", "prompt": "watercolor illustration of a quiet London street"},
+    {"id": "gemini2api", "model": "gemini-music", "prompt": "soft acoustic guitar lo-fi instrumental, calm mood"},
+    {"id": "flow2api", "model": "nano-banana-3", "prompt": "watercolor illustration of a quiet London street"},
     {"id": "flow2api", "model": "omni-1.2-flash", "prompt": "gentle rain over a cozy window, subtle motion"},
-    {"id": "flowmusic2api", "model": "lyria-fast", "prompt": "soft acoustic guitar lo-fi instrumental, calm mood"},
+    {"id": "flowmusic2api", "model": "lyria-4", "prompt": "soft piano and rain lo-fi instrumental, calm mood"},
     {"id": "muse2api", "model": "muse-spark", "prompt": "请只回复 TEST_OK。"},
-    {"id": "muse2api", "model": "muse-image", "prompt": "minimalist watercolor sketch of an umbrella"},
+    {"id": "muse2api", "model": "muse-image-2.0", "prompt": "minimalist watercolor sketch of an umbrella"},
+    {"id": "muse2api", "model": "muse-video-2.0", "prompt": "gentle rain over a cozy London bookshop window"},
 ]
 
 

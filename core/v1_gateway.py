@@ -21,9 +21,11 @@ import base64
 import collections
 import http.client
 import json
+import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import threading
 import time
@@ -43,6 +45,114 @@ _GATEWAY_SEMAPHORES: dict[str, threading.Semaphore] = {
 _TASK_LOCK = threading.Lock()
 _TASKS: dict[str, dict[str, Any]] = {}
 _MAX_TASKS = 500
+_TASK_DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "v1-tasks.db")
+_TASK_DB_READY = False
+
+
+def _init_task_db() -> None:
+    global _TASK_DB_READY
+    if _TASK_DB_READY:
+        return
+    try:
+        conn = sqlite3.connect(_TASK_DB_PATH, timeout=3)
+        try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS v1_tasks (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    service TEXT NOT NULL,
+                    prompt TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    error TEXT DEFAULT '',
+                    text TEXT DEFAULT '',
+                    video_media_id TEXT DEFAULT '',
+                    failover INTEGER DEFAULT 0,
+                    media_json TEXT DEFAULT '{}'
+                )
+                """
+            )
+            conn.execute(
+                "UPDATE v1_tasks SET status='failed', error='网关管理器已重启，任务中断', updated_at=? WHERE status IN ('queued','processing')",
+                (time.time(),),
+            )
+            conn.commit()
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT * FROM v1_tasks ORDER BY created_at DESC LIMIT 200"
+            ).fetchall()
+            for r in rows:
+                try:
+                    media = json.loads(r["media_json"] or "{}")
+                except Exception:
+                    media = {}
+                _TASKS.setdefault(
+                    r["id"],
+                    {
+                        "id": r["id"],
+                        "kind": r["kind"],
+                        "status": r["status"],
+                        "model": r["model"],
+                        "service": r["service"],
+                        "prompt": r["prompt"],
+                        "created_at": float(r["created_at"] or 0),
+                        "updated_at": float(r["updated_at"] or 0),
+                        "error": r["error"] or "",
+                        "text": r["text"] or "",
+                        "video_media_id": r["video_media_id"] or "",
+                        "failover": bool(r["failover"]),
+                        "media": media if isinstance(media, dict) else {},
+                    },
+                )
+        finally:
+            conn.close()
+        _TASK_DB_READY = True
+    except Exception:
+        _TASK_DB_READY = True
+
+
+def _persist_task(task: dict[str, Any]) -> None:
+    """将任务状态轻量落盘，忽略超大内联 data URL 防止数据库膨胀。"""
+    try:
+        raw_media = task.get("media") or {}
+        compact_media: dict[str, list[str]] = {}
+        for k in ("images", "videos", "audios"):
+            vals = raw_media.get(k) or []
+            compact_media[k] = [
+                u for u in vals if isinstance(u, str) and not (u.startswith("data:") and len(u) > 256_000)
+            ]
+        conn = sqlite3.connect(_TASK_DB_PATH, timeout=3)
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO v1_tasks
+                (id, kind, status, model, service, prompt, created_at, updated_at, error, text, video_media_id, failover, media_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(task.get("id") or ""),
+                    str(task.get("kind") or "image"),
+                    str(task.get("status") or "queued"),
+                    str(task.get("model") or ""),
+                    str(task.get("service") or ""),
+                    str(task.get("prompt") or "")[:200],
+                    float(task.get("created_at") or time.time()),
+                    float(task.get("updated_at") or time.time()),
+                    str(task.get("error") or "")[:500],
+                    str(task.get("text") or "")[:1000],
+                    str(task.get("video_media_id") or ""),
+                    1 if task.get("failover") else 0,
+                    json.dumps(compact_media, ensure_ascii=False),
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        pass
 
 # 异步任务并发上限：避免一次提交几十个任务把下游网关打爆或耗尽本机资源。
 _MAX_CONCURRENT_TASKS = int(os.environ.get("GM_V1_MAX_CONCURRENT", "4") or 4)
@@ -369,7 +479,26 @@ _KNOWN_PRO_MODELS: set[str] = set()
 _KNOWN_ULTRA_MODELS: set[str] = {
     "gemini-3.0-pro-image",
     "flow2api/gemini-3.0-pro-image",
+    "gemini-4-carbon",
+    "gemini-4-carbon-search",
+    "gemini-4-carbon-build",
+    "gemini-4-carbon-build-search",
 }
+
+# 不兼容 HTTP /v1 文本/媒体协议的实时流与失效特型模型（除非 v1_pinned_models 强留，默认自动隐藏）
+_AUTO_EXCLUDED_SUBSTRINGS: tuple[str, ...] = (
+    "-live-",
+    "gemini-live-",
+    "gemini-gif",
+    "gemini-video-gif",
+)
+
+
+def _is_auto_excluded(model_id: str) -> bool:
+    low = (model_id or "").strip().lower()
+    if low.endswith("-live"):
+        return True
+    return any(tok in low for tok in _AUTO_EXCLUDED_SUBSTRINGS)
 
 
 def aggregate_models(
@@ -398,7 +527,7 @@ def aggregate_models(
             mid = m["id"]
             pub = mid if mid not in seen else f"{svc['id']}/{mid}"
             is_pinned = _in_model_set(svc["id"], mid, pub, pinned)
-            if not is_pinned and _is_model_disabled(svc["id"], mid, pub, disabled):
+            if not is_pinned and (_is_model_disabled(svc["id"], mid, pub, disabled) or _is_auto_excluded(mid)):
                 continue
 
             lc_entry = lifecycle.get(f"{svc['id']}/{mid}") or {}
@@ -457,6 +586,7 @@ def aggregate_models(
                     "min_images": m.get("min_images", 0),
                     "max_images": m.get("max_images", 0),
                     "requires_video_id": m.get("requires_video_id", False),
+                    "supported_params": m.get("supported_params") or {},
                 }
             )
 
@@ -675,11 +805,106 @@ def _normalize_images(payload: dict[str, Any]) -> list[str]:
     imgs = payload.get("images")
     if imgs is None:
         imgs = payload.get("image")
-    if isinstance(imgs, str):
-        return [imgs]
-    if isinstance(imgs, list):
-        return [str(x) for x in imgs if x]
-    return []
+    out: list[str] = []
+    if isinstance(imgs, str) and imgs.strip():
+        out.append(imgs.strip())
+    elif isinstance(imgs, list):
+        out.extend(str(x).strip() for x in imgs if x and str(x).strip())
+    # 支持首尾帧语义参数（first_frame / last_frame）自动组装到 images
+    first_f = str(payload.get("first_frame") or "").strip()
+    last_f = str(payload.get("last_frame") or "").strip()
+    if first_f and first_f not in out:
+        out.insert(0, first_f)
+    if last_f and last_f not in out:
+        out.append(last_f)
+    return out
+
+
+def _normalize_aspect_ratio(raw: str) -> str:
+    """将 OpenAI 像素尺寸（如 1920x1080 / 1024x1792）归一化为标准宽高比（16:9 / 9:16）。"""
+    s = (raw or "").strip().lower()
+    if not s:
+        return ""
+    if ":" in s:
+        return s
+    m = re.match(r"^(\d{2,5})\s*[x*]\s*(\d{2,5})$", s)
+    if not m:
+        return raw.strip()
+    w, h = int(m.group(1)), int(m.group(2))
+    if w <= 0 or h <= 0:
+        return ""
+    ratio = w / h
+    known = [
+        ("1:1", 1.0),
+        ("16:9", 16 / 9),
+        ("9:16", 9 / 16),
+        ("4:3", 4 / 3),
+        ("3:4", 3 / 4),
+        ("3:2", 3 / 2),
+        ("2:3", 2 / 3),
+        ("21:9", 21 / 9),
+    ]
+    best = min(known, key=lambda kv: abs(kv[1] - ratio))
+    if abs(best[1] - ratio) <= 0.12:
+        return best[0]
+    g = math.gcd(w, h)
+    return f"{w // g}:{h // g}"
+
+
+def normalize_media_params(
+    payload: dict[str, Any],
+    meta: dict[str, Any],
+    kind: str,
+    is_alias: bool = False,
+) -> dict[str, Any]:
+    """统一归一化并前置校验媒体生成参数（兼容 OpenAI 与 BeefTV 参数约定）。"""
+    prompt = str(payload.get("prompt") or "").strip()
+    images = _normalize_images(payload)
+    raw_ar = str(payload.get("aspect_ratio") or payload.get("size") or "").strip()
+    aspect_ratio = _normalize_aspect_ratio(raw_ar)
+    duration = str(payload.get("duration") or "").strip()
+    resolution = str(payload.get("resolution") or "").strip()
+    quality = str(payload.get("quality") or "").strip()
+    negative_prompt = str(payload.get("negative_prompt") or "").strip()
+    voice = str(payload.get("voice") or "").strip()
+    video_media_id = str(payload.get("video_media_id") or "").strip()
+    keep_url = str(payload.get("response_format") or "").strip().lower() == "url"
+
+    raw_n = payload.get("n")
+    try:
+        n_val = int(raw_n) if raw_n is not None and int(raw_n) > 0 else 1
+    except Exception:
+        n_val = 1
+    n_val = max(1, min(4, n_val))
+
+    # 前置校验（仅针对非 alias 具体模型或必填项，不合法直接 400 秒回）
+    if meta.get("requires_video_id") and not video_media_id:
+        raise V1Error(400, "视频延长模型必须提供源视频 video_media_id（可从上一次视频任务返回的 video_media_id 字段获取）")
+    if not is_alias:
+        min_imgs = int(meta.get("min_images", 0))
+        max_imgs = int(meta.get("max_images", 0))
+        if min_imgs > 0 and len(images) < min_imgs:
+            raise V1Error(400, f"模型 {meta.get('id', '')} 至少需要 {min_imgs} 张参考图（当前 {len(images)} 张）")
+        if max_imgs >= 0 and len(images) > max_imgs and (max_imgs > 0 or kind == "video"):
+            if max_imgs == 0 and len(images) > 0:
+                raise V1Error(400, f"模型 {meta.get('id', '')} 不支持参考图输入")
+            if max_imgs > 0 and len(images) > max_imgs:
+                raise V1Error(400, f"模型 {meta.get('id', '')} 最多支持 {max_imgs} 张参考图（当前 {len(images)} 张）")
+
+    return {
+        "prompt": prompt,
+        "images": images,
+        "aspect_ratio": aspect_ratio,
+        "duration": duration,
+        "resolution": resolution,
+        "quality": quality,
+        "negative_prompt": negative_prompt,
+        "voice": voice,
+        "video_media_id": video_media_id,
+        "keep_url": keep_url,
+        "n": n_val,
+        "max_audios": n_val if kind == "audio" else 0,
+    }
 
 
 def _get_media_proxy() -> str:
@@ -852,6 +1077,10 @@ def _execute(
     video_media_id: str = "",
     keep_url: bool = False,
     max_audios: int = 0,
+    resolution: str = "",
+    quality: str = "",
+    negative_prompt: str = "",
+    voice: str = "",
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "service_id": service_id,
@@ -864,6 +1093,14 @@ def _execute(
         payload["aspect_ratio"] = aspect_ratio
     if duration:
         payload["duration"] = str(duration)
+    if resolution:
+        payload["resolution"] = resolution
+    if quality:
+        payload["quality"] = quality
+    if negative_prompt:
+        payload["negative_prompt"] = negative_prompt
+    if voice:
+        payload["voice"] = voice
     if video_media_id:
         payload["video_media_id"] = str(video_media_id).strip()
     sem = _GATEWAY_SEMAPHORES.get(service_id)
@@ -1191,22 +1428,60 @@ def images_generations(
 ) -> dict[str, Any]:
     t0 = time.monotonic()
     model_ref = str(payload.get("model") or "").strip()
+    explicit_sid = str(payload.get("service_id") or "").strip()
+    if explicit_sid and "/" not in model_ref and model_ref:
+        model_ref = f"{explicit_sid}/{model_ref}"
+    is_alias = model_ref in _AUTO_ALIAS_MAP
     try:
         candidates = resolve_model_candidates(model_ref, services, get_api_key, runtime_cache=runtime_cache)
     except V1Error as e:
         record_metric("/v1/images/generations", "", model_ref, False, e.status, (time.monotonic() - t0) * 1000, error=e.message)
         return {"body": _error_body(e.message), "status": e.status}
 
-    prompt = str(payload.get("prompt") or "").strip()
-    images = _normalize_images(payload)
-    aspect_ratio = str(payload.get("aspect_ratio") or payload.get("size") or "").strip()
-    keep_url = str(payload.get("response_format") or "").strip().lower() == "url"
+    try:
+        params = normalize_media_params(payload, candidates[0][2], "image", is_alias=is_alias)
+    except V1Error as e:
+        record_metric("/v1/images/generations", "", model_ref, False, e.status, (time.monotonic() - t0) * 1000, error=e.message)
+        return {"body": _error_body(e.message), "status": e.status}
 
     last_err = "生图失败"
     for idx, (service_id, model, _meta) in enumerate(candidates):
-        result = _execute(service_id, model, prompt, images, aspect_ratio, "", services, get_api_key, keep_url=keep_url)
+        result = _execute(
+            service_id,
+            model,
+            params["prompt"],
+            params["images"],
+            params["aspect_ratio"],
+            "",
+            services,
+            get_api_key,
+            keep_url=params["keep_url"],
+            resolution=params["resolution"],
+            quality=params["quality"],
+            negative_prompt=params["negative_prompt"],
+        )
         if result.get("ok"):
-            out_images = result.get("images") or []
+            out_images = list(result.get("images") or [])
+            while len(out_images) < params["n"]:
+                extra = _execute(
+                    service_id,
+                    model,
+                    params["prompt"],
+                    params["images"],
+                    params["aspect_ratio"],
+                    "",
+                    services,
+                    get_api_key,
+                    keep_url=params["keep_url"],
+                    resolution=params["resolution"],
+                    quality=params["quality"],
+                    negative_prompt=params["negative_prompt"],
+                )
+                if not extra.get("ok") or not extra.get("images"):
+                    break
+                for u in extra["images"]:
+                    if len(out_images) < params["n"]:
+                        out_images.append(u)
             model_health.observe_outcome(service_id, model, True, 200)
             record_metric("/v1/images/generations", service_id, model, True, 200, (time.monotonic() - t0) * 1000, failover=idx > 0)
             return {
@@ -1256,15 +1531,30 @@ def _task_public(task: dict[str, Any], kind: str) -> dict[str, Any]:
         out["audios"] = auds
         if kind == "video":
             out["video_url"] = (vids or [None])[0]
+            if task.get("video_media_id"):
+                out["video_media_id"] = task["video_media_id"]
         if kind == "audio" and not has_large_inline:
             out["audio_url"] = (auds or [None])[0]
+        if task.get("failover"):
+            out["failover"] = True
+        if task.get("attempts"):
+            out["attempts"] = list(task["attempts"])
         out["text"] = task.get("text", "")
     elif status == "failed":
         out["error"] = task.get("error", "生成失败")
+        if task.get("attempts"):
+            out["attempts"] = list(task["attempts"])
     return out
 
 
-def _run_task(task_id: str, kind: str, service_id: str, model: str, prompt: str, images: list[str], aspect_ratio: str, duration: str, services: list[dict[str, Any]], get_api_key: Callable[[str], str], video_media_id: str = "", keep_url: bool = False, max_audios: int = 0) -> None:
+def _run_task(
+    task_id: str,
+    kind: str,
+    candidates: list[tuple[str, str, dict[str, Any]]],
+    params: dict[str, Any],
+    services: list[dict[str, Any]],
+    get_api_key: Callable[[str], str],
+) -> None:
     t0 = time.monotonic()
     with _TASK_LOCK:
         task = _TASKS.get(task_id)
@@ -1273,43 +1563,130 @@ def _run_task(task_id: str, kind: str, service_id: str, model: str, prompt: str,
         task["status"] = "processing"
         task["started_at"] = time.time()
         task["updated_at"] = time.time()
-    result = None
-    try:
-        result = _execute(service_id, model, prompt, images, aspect_ratio, duration, services, get_api_key, video_media_id=video_media_id, keep_url=keep_url, max_audios=max_audios)
-    except Exception as exc:  # 兜底：非预期异常也不能让任务永远卡在 processing
-        result = {"ok": False, "error": f"internal error: {exc}"}
+        _persist_task(task)
+
+    prompt = params["prompt"]
+    images = params["images"]
+    aspect_ratio = params["aspect_ratio"]
+    duration = params["duration"]
+    video_media_id = params["video_media_id"]
+    keep_url = params["keep_url"]
+    max_audios = params["max_audios"]
+    resolution = params.get("resolution", "")
+    quality = params.get("quality", "")
+    negative_prompt = params.get("negative_prompt", "")
+    voice = params.get("voice", "")
+    target_n = int(params.get("n") or 1)
+
+    attempts: list[dict[str, Any]] = []
+    final_res: dict[str, Any] = {"ok": False, "error": "所有候选网关均不可用"}
+    final_sid = candidates[0][0] if candidates else ""
+    final_mid = candidates[0][1] if candidates else ""
+    used_failover = False
+
+    for idx, (service_id, model, _meta) in enumerate(candidates):
+        with _TASK_LOCK:
+            task = _TASKS.get(task_id)
+            if task is None or task.get("status") == "cancelled":
+                return
+            task["service"] = service_id
+            task["model"] = model
+            task["updated_at"] = time.time()
+
+        final_sid, final_mid = service_id, model
+        used_failover = idx > 0
+        try:
+            res = _execute(
+                service_id,
+                model,
+                prompt,
+                images,
+                aspect_ratio,
+                duration,
+                services,
+                get_api_key,
+                video_media_id=video_media_id,
+                keep_url=keep_url,
+                max_audios=max_audios,
+                resolution=resolution,
+                quality=quality,
+                negative_prompt=negative_prompt,
+                voice=voice,
+            )
+            # 生图且请求 n > 1 时，若上游单次仅返回 1 张则顺序补齐至 target_n 张
+            if res.get("ok") and kind == "image" and target_n > 1:
+                collected_imgs = list(res.get("images") or [])
+                while len(collected_imgs) < target_n:
+                    extra = _execute(
+                        service_id,
+                        model,
+                        prompt,
+                        images,
+                        aspect_ratio,
+                        duration,
+                        services,
+                        get_api_key,
+                        keep_url=keep_url,
+                        resolution=resolution,
+                        quality=quality,
+                        negative_prompt=negative_prompt,
+                    )
+                    if not extra.get("ok") or not extra.get("images"):
+                        break
+                    for u in extra["images"]:
+                        if len(collected_imgs) < target_n:
+                            collected_imgs.append(u)
+                res["images"] = collected_imgs
+        except Exception as exc:
+            res = {"ok": False, "error": f"internal error: {exc}"}
+
+        ok_now = bool(res.get("ok"))
+        err_now = "" if ok_now else str(res.get("error") or "生成失败")
+        attempts.append({"service": service_id, "model": model, "ok": ok_now, "error": err_now[:160]})
+        model_health.observe_outcome(
+            service_id,
+            model,
+            ok_now,
+            int(res.get("status") or (200 if ok_now else 502)),
+            err_now,
+        )
+        final_res = res
+        if ok_now:
+            break
+
     elapsed_ms = (time.monotonic() - t0) * 1000
     with _TASK_LOCK:
         task = _TASKS.get(task_id)
         if task is None or task.get("status") == "cancelled":
             return
         task["updated_at"] = time.time()
-        if result.get("ok"):
+        task["service"] = final_sid
+        task["model"] = final_mid
+        task["failover"] = used_failover
+        task["attempts"] = attempts
+        if final_res.get("ok"):
             task["status"] = "succeeded"
             task["media"] = {
-                "images": result.get("images") or [],
-                "videos": result.get("videos") or [],
-                "audios": result.get("audios") or [],
+                "images": final_res.get("images") or [],
+                "videos": final_res.get("videos") or [],
+                "audios": final_res.get("audios") or [],
             }
-            task["text"] = result.get("text", "")
+            task["text"] = final_res.get("text", "")
+            if final_res.get("video_media_id"):
+                task["video_media_id"] = str(final_res["video_media_id"])
         else:
             task["status"] = "failed"
-            task["error"] = str(result.get("error") or "生成失败")
-    model_health.observe_outcome(
-        service_id,
-        model,
-        bool(result.get("ok")),
-        int(result.get("status") or (200 if result.get("ok") else 502)),
-        "" if result.get("ok") else str(result.get("error") or "生成失败"),
-    )
+            task["error"] = str(final_res.get("error") or "生成失败")
+        _persist_task(task)
     record_metric(
         f"/v1/{kind}/task",
-        service_id,
-        model,
-        bool(result.get("ok")),
-        200 if result.get("ok") else 502,
+        final_sid,
+        final_mid,
+        bool(final_res.get("ok")),
+        200 if final_res.get("ok") else 502,
         elapsed_ms,
-        error="" if result.get("ok") else str(result.get("error") or "生成失败"),
+        failover=used_failover,
+        error="" if final_res.get("ok") else str(final_res.get("error") or "生成失败"),
     )
 
 
@@ -1361,58 +1738,172 @@ def create_task(
     payload: dict[str, Any],
     services: list[dict[str, Any]],
     get_api_key: Callable[[str], str],
+    runtime_cache: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    _init_task_db()
+    raw_model = str(payload.get("model") or "").strip()
+    explicit_sid = str(payload.get("service_id") or "").strip()
+    model_ref = f"{explicit_sid}/{raw_model}" if (explicit_sid and "/" not in raw_model and raw_model) else raw_model
+    is_alias = model_ref in _AUTO_ALIAS_MAP
     try:
-        service_id, model, _meta = resolve_model(payload.get("model", ""), services, get_api_key)
+        candidates = resolve_model_candidates(model_ref, services, get_api_key, runtime_cache=runtime_cache)
     except V1Error as e:
         return {"body": _error_body(e.message), "status": e.status}
 
-    prompt = str(payload.get("prompt") or "").strip()
-    images = _normalize_images(payload)
-    aspect_ratio = str(payload.get("aspect_ratio") or payload.get("size") or "").strip()
-    duration = str(payload.get("duration") or "").strip()
-    video_media_id = str(payload.get("video_media_id") or "").strip()
-    keep_url = str(payload.get("response_format") or "").strip().lower() == "url"
-    raw_n = payload.get("n")
+    service_id, model, meta = candidates[0]
     try:
-        max_audios = int(raw_n) if raw_n is not None and int(raw_n) > 0 else (1 if kind == "audio" else 0)
-    except Exception:
-        max_audios = 1 if kind == "audio" else 0
+        params = normalize_media_params(payload, meta, kind, is_alias=is_alias)
+    except V1Error as e:
+        return {"body": _error_body(e.message), "status": e.status}
 
     task_id = uuid.uuid4().hex
     with _TASK_LOCK:
-        _TASKS[task_id] = {
+        task_rec = {
             "id": task_id,
             "status": "queued",
             "kind": kind,
             "model": model,
             "service": service_id,
-            "prompt": prompt[:200],
+            "prompt": params["prompt"][:200],
             "created_at": time.time(),
             "updated_at": time.time(),
         }
+        _TASKS[task_id] = task_rec
         _prune_tasks_locked()
+        _persist_task(task_rec)
 
-    # 固定大小线程池：并发上限由 _MAX_CONCURRENT_TASKS 控制，
-    # 超出排队的任务保持 queued，避免无限制起线程把下游网关与本机压垮。
-    _EXECUTOR.submit(
-        _run_task,
-        task_id, kind, service_id, model, prompt, images, aspect_ratio, duration, services, get_api_key, video_media_id, keep_url, max_audios,
-    )
+    _EXECUTOR.submit(_run_task, task_id, kind, candidates, params, services, get_api_key)
     return {"body": {"id": task_id, "status": "queued", "model": model, "service": service_id}, "status": 200}
 
 
 def get_task(task_id: str, kind: str) -> dict[str, Any]:
+    _init_task_db()
     with _TASK_LOCK:
         task = _TASKS.get(str(task_id))
         if task is None:
             raise V1Error(404, f"unknown task: {task_id}")
-        # 超时守卫：同步生成调用无法中途打断，查询时把滞留任务判定为超时失败，
-        # 避免下游卡死时任务永远停在 processing。
         if task["status"] in ("queued", "processing"):
             started = task.get("started_at") or task.get("created_at") or 0
             if started and (time.time() - started) > _TASK_TIMEOUT_SEC:
                 task["status"] = "failed"
                 task["error"] = f"任务超时（超过 {int(_TASK_TIMEOUT_SEC)} 秒未完成）"
                 task["updated_at"] = time.time()
+                _persist_task(task)
         return _task_public(task, kind)
+
+
+def audio_speech(
+    payload: dict[str, Any],
+    services: list[dict[str, Any]],
+    get_api_key: Callable[[str], str],
+    runtime_cache: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """OpenAI 兼容 POST /v1/audio/speech：返回二进制音频字节或错误 JSON。"""
+    t0 = time.monotonic()
+    text_input = str(payload.get("input") or payload.get("prompt") or "").strip()
+    if not text_input:
+        return {"status": 400, "body": _error_body("input is required")}
+    model_ref = str(payload.get("model") or "auto/tts-best").strip()
+    voice = str(payload.get("voice") or "").strip()
+    try:
+        candidates = resolve_model_candidates(model_ref, services, get_api_key, runtime_cache=runtime_cache)
+    except V1Error as e:
+        return {"status": e.status, "body": _error_body(e.message)}
+
+    last_err = "TTS 生成失败"
+    for idx, (service_id, model, _meta) in enumerate(candidates):
+        res = _execute(
+            service_id,
+            model,
+            text_input,
+            [],
+            "",
+            "",
+            services,
+            get_api_key,
+            keep_url=False,
+            max_audios=1,
+            voice=voice,
+        )
+        ok_now = bool(res.get("ok")) and bool(res.get("audios"))
+        model_health.observe_outcome(service_id, model, ok_now, 200 if ok_now else 502, "" if ok_now else str(res.get("error") or ""))
+        if ok_now:
+            aud = str(res["audios"][0])
+            raw_bytes: bytes | None = None
+            ctype = "audio/mpeg"
+            if aud.startswith("data:") and ";base64," in aud:
+                hdr, b64 = aud.split(";base64,", 1)
+                ctype = hdr[5:].split(";", 1)[0].strip() or "audio/mpeg"
+                try:
+                    raw_bytes = base64.b64decode(b64)
+                except Exception:
+                    raw_bytes = None
+            elif _is_external_http_url(aud):
+                fetched = _download_remote_bytes(aud)
+                if fetched:
+                    raw_bytes, ctype = fetched[0], fetched[1] or "audio/mpeg"
+            if raw_bytes:
+                record_metric("/v1/audio/speech", service_id, model, True, 200, (time.monotonic() - t0) * 1000, failover=idx > 0)
+                return {"status": 200, "raw_bytes": raw_bytes, "content_type": ctype}
+            last_err = "TTS 返回的音频无法解码为二进制流"
+        else:
+            last_err = str(res.get("error") or "TTS 生成失败")
+        if idx + 1 < len(candidates):
+            continue
+        record_metric("/v1/audio/speech", service_id, model, False, 502, (time.monotonic() - t0) * 1000, failover=idx > 0, error=last_err)
+    return {"status": 502, "body": _error_body(last_err)}
+
+
+def audio_transcriptions(
+    audio_bytes: bytes,
+    content_type: str,
+    model_ref: str,
+    prompt: str,
+    services: list[dict[str, Any]],
+    get_api_key: Callable[[str], str],
+    runtime_cache: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """OpenAI 兼容 POST /v1/audio/transcriptions：将音频转写为文本 JSON {"text": "..."}。"""
+    t0 = time.monotonic()
+    if not audio_bytes:
+        return {"status": 400, "body": _error_body("audio file is required")}
+    ref = (model_ref or "gemini-transcribe-1").strip()
+    try:
+        candidates = resolve_model_candidates(ref, services, get_api_key, runtime_cache=runtime_cache)
+    except V1Error as e:
+        return {"status": e.status, "body": _error_body(e.message)}
+
+    mime = (content_type or "audio/mpeg").split(";", 1)[0].strip() or "audio/mpeg"
+    b64_data = base64.b64encode(audio_bytes).decode("ascii")
+    data_url = f"data:{mime};base64,{b64_data}"
+    inst = prompt.strip() or "请准确逐字转写这段音频内容，只输出转写文本。"
+
+    last_err = "音频转写失败"
+    for idx, (service_id, model, _meta) in enumerate(candidates):
+        port = _svc_port(services, service_id)
+        if port is None:
+            continue
+        chat_payload = {
+            "model": model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": inst},
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                    ],
+                }
+            ],
+            "stream": False,
+        }
+        res = _upstream_chat_passthrough(service_id, port, model, chat_payload, get_api_key(service_id))
+        if res.get("ok") and isinstance(res.get("body"), dict):
+            msg = ((res["body"].get("choices") or [{}])[0]).get("message") or {}
+            txt = str(msg.get("content") or "").strip()
+            record_metric("/v1/audio/transcriptions", service_id, model, True, 200, (time.monotonic() - t0) * 1000, failover=idx > 0)
+            return {"status": 200, "body": {"text": txt, "gateway": {"service": service_id, "model": model}}}
+        last_err = str(res.get("error") or "音频转写失败")
+        if idx + 1 < len(candidates):
+            continue
+        record_metric("/v1/audio/transcriptions", service_id, model, False, 502, (time.monotonic() - t0) * 1000, failover=idx > 0, error=last_err)
+    return {"status": 502, "body": _error_body(last_err)}

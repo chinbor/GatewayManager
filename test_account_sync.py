@@ -113,6 +113,75 @@ class TestAccountSyncAutoHeal(unittest.TestCase):
             self.assertTrue(ok2)
             self.assertEqual(touched, ["ai", "gm", "f2", "fm"])
 
+    def test_targeted_auto_heal_only_syncs_bad_email_and_gateway(self) -> None:
+        done = threading.Event()
+        calls: list[tuple[str, bool, set[str] | None]] = []
+
+        def fake_sync(em: str, is_auto_heal: bool = False, only_targets: set[str] | None = None):
+            calls.append((em, is_auto_heal, set(only_targets) if only_targets else None))
+            done.set()
+            return True, "ok"
+
+        with patch.object(self.mgr, "sync_account", side_effect=fake_sync):
+            self.mgr.trigger_auto_heal_if_needed(
+                flow2api_bad=True,
+                flowmusic_bad=False,
+                bad_emails_by_service={"flow2api": ["a@gmail.com"]},
+            )
+            self.assertTrue(done.wait(timeout=3.0))
+        self.assertEqual(calls, [("a@gmail.com", True, {"flow2api"})])
+
+    def test_manual_sync_failure_does_not_set_auto_heal_cooldown(self) -> None:
+        fake_cookies = [{"name": "SID", "value": "x", "domain": ".google.com", "path": "/"}]
+        with (
+            patch.object(account_sync, "find_system_chrome", return_value="chrome.exe"),
+            patch.object(self.mgr, "_is_headed_alive", return_value=(True, 9222)),
+            patch.object(account_sync, "_cdp_collect_cookies", return_value=fake_cookies),
+            patch.object(self.mgr, "_push_to_aistudio2api", return_value=(True, "ai ok")),
+            patch.object(self.mgr, "_push_to_gemini2api", return_value=(True, "gm ok")),
+            patch.object(self.mgr, "_push_to_flow2api", return_value=(True, "f2 ok")),
+            patch.object(self.mgr, "_push_to_flowmusic2api", return_value=(False, "fm fail")),
+        ):
+            ok, _ = self.mgr.sync_account("a@gmail.com", is_auto_heal=False)
+            self.assertFalse(ok)
+        acc = self.mgr._find("a@gmail.com")
+        assert acc is not None
+        self.assertEqual(float(acc.get("cooldown_until") or 0), 0.0)
+        self.assertFalse(acc.get("cooldowns"))
+
+    def test_flowmusic_auto_heal_prefers_protocol_refresh_without_chrome(self) -> None:
+        with (
+            patch.object(account_sync, "find_system_chrome", return_value="chrome.exe"),
+            patch.object(self.mgr, "_is_headed_alive", return_value=(False, 0)),
+            patch.object(self.mgr, "_try_flowmusic_protocol_refresh", return_value=(True, "FlowMusic2API: 协议续签成功")) as mock_proto,
+            patch.object(account_sync.subprocess, "Popen") as mock_popen,
+        ):
+            ok, msg = self.mgr.sync_account("a@gmail.com", is_auto_heal=True, only_targets={"flowmusic2api"})
+            self.assertTrue(ok)
+            self.assertIn("协议续签成功", msg)
+            mock_proto.assert_called_once_with("a@gmail.com")
+            mock_popen.assert_not_called()
+
+    def test_per_gateway_cooldown_isolation(self) -> None:
+        # 仅 flow2api 在冷却期，flowmusic2api 仍应正常触发自动续期
+        self.mgr._record_result("a@gmail.com", "ok", "f2 healed", set_cooldown=True, targets=["flow2api"])
+        done = threading.Event()
+        calls: list[tuple[str, set[str] | None]] = []
+
+        def fake_sync(em: str, is_auto_heal: bool = False, only_targets: set[str] | None = None):
+            calls.append((em, set(only_targets) if only_targets else None))
+            done.set()
+            return True, "ok"
+
+        with patch.object(self.mgr, "sync_account", side_effect=fake_sync):
+            self.mgr.trigger_auto_heal_if_needed(
+                flow2api_bad=True,
+                flowmusic_bad=True,
+                bad_emails_by_service={"flow2api": ["a@gmail.com"], "flowmusic2api": ["a@gmail.com"]},
+            )
+            self.assertTrue(done.wait(timeout=3.0))
+        self.assertEqual(calls, [("a@gmail.com", {"flowmusic2api"})])
+
 
 if __name__ == "__main__":
     unittest.main()

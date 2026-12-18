@@ -712,38 +712,38 @@ let stateData = null;
         lang: 'text',
         code: `Base URL：${base}
 API Key： ${key}
-模型名：  gemini-2.5-flash
+模型名：  auto/chat-best（或具体模型 ID，见「可用模型」页）
 
 Base URL 已包含 /v1，客户端只需填到这一层。`
       },
       {
-        title: 'curl：列出所有模型',
-        desc: '确认 Key 可用、查看完整模型清单',
+        title: 'curl：列出所有模型（含能力分类与梯队）',
+        desc: '确认 Key 可用、查看完整模型清单与能力画像',
         lang: 'bash',
         code: `curl ${base}/models \\
   -H "Authorization: Bearer ${key}"`
       },
       {
-        title: 'curl：文本对话',
-        desc: '同步返回，和 OpenAI 的 /v1/chat/completions 一致',
+        title: 'curl：文本对话（智能选择旗舰模型）',
+        desc: '同步返回，支持 auto/chat-best 或任意具体模型名',
         lang: 'bash',
         code: `curl ${base}/chat/completions \\
   -H "Authorization: Bearer ${key}" \\
   -H "Content-Type: application/json" \\
   -d '{
-    "model": "gemini-2.5-flash",
+    "model": "auto/chat-best",
     "messages": [{"role": "user", "content": "你好"}]
   }'`
       },
       {
         title: 'curl：生图（异步任务）',
-        desc: '提交后拿到 id，再轮询查询',
+        desc: 'auto/image-best 自动路由到当前最稳的旗舰生图模型',
         lang: 'bash',
         code: `# 1. 提交任务
 curl ${base}/images/tasks \\
   -H "Authorization: Bearer ${key}" \\
   -H "Content-Type: application/json" \\
-  -d '{"model": "muse-image", "prompt": "一只橘猫"}'
+  -d '{"model": "auto/image-best", "prompt": "一只橘猫"}'
 
 # 2. 用返回的 id 轮询
 curl ${base}/images/tasks/<任务id> \\
@@ -751,12 +751,12 @@ curl ${base}/images/tasks/<任务id> \\
       },
       {
         title: 'curl：音乐 / 音频（异步任务）',
-        desc: 'Lyria 等音乐模型走独立音频端点',
+        desc: 'auto/music-best 自动优先免积分旗舰音乐模型',
         lang: 'bash',
         code: `curl ${base}/audio/tasks \\
   -H "Authorization: Bearer ${key}" \\
   -H "Content-Type: application/json" \\
-  -d '{"model": "lyria-fast", "prompt": "calm lo-fi guitar"}'`
+  -d '{"model": "auto/music-best", "prompt": "calm lo-fi guitar"}'`
       },
     ];
 
@@ -803,22 +803,41 @@ curl ${base}/images/tasks/<任务id> \\
     renderV1Models();
   }
 
+  let v1TierFilter = 'all';
+
   function renderV1CatFilter() {
     const counts = {};
     for (const m of v1Models) {
+      if (m.is_alias) continue;
       const c = m.category || 'unknown';
       counts[c] = (counts[c] || 0) + 1;
     }
+    const realTotal = v1Models.filter((m) => !m.is_alias).length;
     const order = ['all', 'text', 'image', 'video', 'music', 'audio'];
     const label = { all: '全部' };
     document.getElementById('v1CatFilter').innerHTML = order
       .filter((k) => k === 'all' || counts[k])
       .map((k) => {
-        const n = k === 'all' ? v1Models.length : counts[k];
+        const n = k === 'all' ? realTotal : counts[k];
         return `<button class="v1-cat-btn ${v1CatFilter === k ? 'active' : ''}"
                   onclick="setV1Cat('${k}')">${label[k] || V1_CAT_LABEL[k] || k} ${n}</button>`;
       })
       .join('');
+
+    const tierEl = document.getElementById('v1TierFilter');
+    if (tierEl) {
+      const tiers = [
+        ['all', '全部梯队'],
+        ['auto', '⚡ auto/*'],
+        ['S', 'S 旗舰'],
+        ['A', 'A 均衡'],
+        ['B', 'B 轻量'],
+        ['Legacy', '旧代'],
+      ];
+      tierEl.innerHTML = tiers.map(([k, txt]) =>
+        `<button class="v1-cat-btn ${v1TierFilter === k ? 'active' : ''}" onclick="setV1Tier('${k}')">${txt}</button>`
+      ).join('');
+    }
   }
 
   function setV1Cat(cat) {
@@ -827,28 +846,113 @@ curl ${base}/images/tasks/<任务id> \\
     renderV1Models();
   }
 
+  function setV1Tier(tier) {
+    v1TierFilter = tier;
+    if (tier === 'B' || tier === 'Legacy') {
+      const cb = document.getElementById('v1OnlyRecommended');
+      if (cb) cb.checked = false;
+    }
+    renderV1CatFilter();
+    renderV1Models();
+  }
+
+  function copyModelId(id) {
+    navigator.clipboard.writeText(id).then(() => toast(`已复制模型 ID：${id}`)).catch(() => toast('复制失败', false));
+  }
+
   function renderV1Models() {
     const kw = (document.getElementById('v1ModelSearch').value || '').trim().toLowerCase();
+    const onlyRecEl = document.getElementById('v1OnlyRecommended');
+    const onlyRec = onlyRecEl ? onlyRecEl.checked : false;
+
     const list = v1Models.filter((m) => {
       if (v1CatFilter !== 'all' && (m.category || '') !== v1CatFilter) return false;
+      if (v1TierFilter === 'auto' && !m.is_alias) return false;
+      if (v1TierFilter !== 'all' && v1TierFilter !== 'auto') {
+        if (m.is_alias || (m.tier || '') !== v1TierFilter) return false;
+      }
+      if (onlyRec && !kw && v1TierFilter === 'all' && !m.recommended && !m.is_alias) return false;
       if (!kw) return true;
-      return (m.id || '').toLowerCase().includes(kw) || (m.gateway || '').toLowerCase().includes(kw);
+      const hay = [
+        m.id, m.gateway, m.gateway_name, m.sub_category_label, m.use_case,
+        ...(m.tags || []), ...(m.targets || []),
+      ].join(' ').toLowerCase();
+      return hay.includes(kw);
     });
+
     const box = document.getElementById('v1ModelList');
     if (list.length === 0) {
-      box.innerHTML = '<div class="v1-model-empty">没有匹配的模型</div>';
+      box.innerHTML = '<div class="v1-model-empty">没有匹配的模型（可取消勾选「仅看主力推荐」查看全部）</div>';
       return;
     }
-    box.innerHTML = list.map((m) => {
-      const cat = m.category || 'unknown';
-      return `<div class="v1-model-item">
-        <div class="v1-model-name">${escapeHtml(m.id)}</div>
-        <div class="v1-model-meta">
-          <span class="v1-cat-tag ${cat}">${V1_CAT_LABEL[cat] || cat}</span>
-          <span>${escapeHtml(m.gateway || '')}</span>
+
+    const tierStyle = (t, isAlias) => {
+      if (isAlias) return 'color:#0f766e;background:#f0fdfa;border:1px solid #99f6e4;';
+      if (t === 'S') return 'color:#b45309;background:#fef3c7;border:1px solid #fcd34d;';
+      if (t === 'A') return 'color:#6d28d9;background:#f5f3ff;border:1px solid #ddd6fe;';
+      if (t === 'B') return 'color:#1d4ed8;background:#eff6ff;border:1px solid #bfdbfe;';
+      return 'color:#64748b;background:#f1f5f9;border:1px solid #cbd5e1;';
+    };
+
+    const healthBadge = (h) => {
+      const st = (h && h.status) || '';
+      if (st === 'passed') return '<span style="font-size:10px;color:#047857;background:#ecfdf5;border:1px solid #a7f3d0;padding:1px 5px;border-radius:4px;">✅ 实测可用</span>';
+      if (st === 'failed') return '<span style="font-size:10px;color:#b91c1c;background:#fef2f2;border:1px solid #fecaca;padding:1px 5px;border-radius:4px;">❌ 近期失败</span>';
+      if (st === 'partial') return '<span style="font-size:10px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;padding:1px 5px;border-radius:4px;">⚠️ 部分可用</span>';
+      return '';
+    };
+
+    const groups = new Map();
+    for (const m of list) {
+      const gKey = m.is_alias
+        ? '0_alias'
+        : `${m.category || 'other'}::${m.sub_category_label || V1_CAT_LABEL[m.category] || '其他'}`;
+      const gTitle = m.is_alias
+        ? '⚡ 智能场景路由（推荐接入方直接填，自动选最强 + 容灾切换）'
+        : `${V1_CAT_LABEL[m.category] || m.category || '其他'} · ${m.sub_category_label || '通用'}`;
+      if (!groups.has(gKey)) groups.set(gKey, { title: gTitle, items: [] });
+      groups.get(gKey).items.push(m);
+    }
+
+    const htmlParts = [];
+    for (const [, grp] of groups) {
+      grp.items.sort((a, b) => (a.tier_rank ?? 9) - (b.tier_rank ?? 9));
+      const rowsHtml = grp.items.map((m) => {
+        const jsId = JSON.stringify(m.id).replace(/"/g, '&quot;');
+        const tBadge = m.is_alias
+          ? `<span style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;${tierStyle('', true)}">智能路由</span>`
+          : `<span style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;${tierStyle(m.tier, false)}">${escapeHtml(m.tier || 'A')}</span>`;
+        const tagsHtml = (m.tags || []).map((tg) =>
+          `<span style="font-size:10px;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;padding:1px 5px;border-radius:4px;">${escapeHtml(tg)}</span>`
+        ).join('');
+        const targetHint = m.is_alias && m.targets && m.targets.length
+          ? `<div style="font-size:11px;color:#64748b;margin-top:2px;">候选链：<code>${escapeHtml(m.targets.join(' → '))}</code></div>`
+          : '';
+        return `
+          <div style="border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;background:#fff;display:flex;flex-direction:column;gap:4px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <code style="font-size:12px;font-weight:600;color:#0f172a;">${escapeHtml(m.id)}</code>
+                ${tBadge}
+                <span style="font-size:11px;color:#64748b;">${escapeHtml(m.gateway_name || m.gateway || '')}</span>
+                ${healthBadge(m.health)}
+              </div>
+              <button class="btn btn-sm" style="padding:2px 8px;font-size:11px;" onclick="copyModelId(${jsId})">复制 ID</button>
+            </div>
+            <div style="font-size:11px;color:#334155;">${escapeHtml(m.use_case || '')}</div>
+            ${targetHint}
+            ${tagsHtml ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:2px;">${tagsHtml}</div>` : ''}
+          </div>
+        `;
+      }).join('');
+      htmlParts.push(`
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <div style="font-size:12px;font-weight:700;color:#334155;padding:2px 2px 0;">${escapeHtml(grp.title)} <span style="font-weight:400;color:#94a3b8;">(${grp.items.length})</span></div>
+          ${rowsHtml}
         </div>
-      </div>`;
-    }).join('');
+      `);
+    }
+    box.innerHTML = htmlParts.join('');
   }
 
   async function regenV1Key() {
@@ -1152,7 +1256,6 @@ curl ${base}/images/tasks/<任务id> \\
     box.innerHTML = list.map(a => {
       const em = escapeHtml(a.email);
       const jsEm = JSON.stringify(a.email).replace(/"/g, '&quot;');
-      const statusColor = a.last_status === 'ok' ? '#047857' : (a.last_status === 'err' ? '#b91c1c' : '#b45309');
       const syncTime = a.last_sync_at ? new Date(a.last_sync_at * 1000).toLocaleString() : '从未同步';
       const cdTag = a.cooldown_left_min > 0 ? `<span style="font-size:11px;color:#64748b;background:#f1f5f9;padding:1px 6px;border-radius:999px;">防风控冷却 ${a.cooldown_left_min}m</span>` : '';
       const profTag = a.profile_ready
@@ -1170,18 +1273,52 @@ curl ${base}/images/tasks/<任务id> \\
       const openTag = a.browser_open
         ? `<span style="font-size:11px;color:#1d4ed8;background:#eff6ff;border:1px solid #bfdbfe;padding:1px 6px;border-radius:999px;">登录窗口已开</span>`
         : '';
+      const liveMeta = {
+        ok: { text: '● 实时正常', style: 'color:#047857;background:#ecfdf5;border:1px solid #a7f3d0;' },
+        warn: { text: '● 含续期告警', style: 'color:#b45309;background:#fffbeb;border:1px solid #fde68a;' },
+        err: { text: '● 含离线/过期', style: 'color:#b91c1c;background:#fef2f2;border:1px solid #fecaca;' },
+        offline: { text: '● 网关未运行', style: 'color:#64748b;background:#f8fafc;border:1px solid #e2e8f0;' },
+      };
+      const lm = liveMeta[a.live_status] || liveMeta.offline;
+      const liveTag = `<span style="font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;${lm.style}">${lm.text}</span>`;
+
+      const gwPillStyle = (st) => {
+        if (st === 'ok') return 'color:#047857;background:#ecfdf5;border:1px solid #bbf7d0;';
+        if (st === 'warn') return 'color:#b45309;background:#fffbeb;border:1px solid #fde68a;';
+        if (st === 'err') return 'color:#b91c1c;background:#fef2f2;border:1px solid #fecaca;';
+        return 'color:#64748b;background:#f8fafc;border:1px solid #e2e8f0;';
+      };
+      const gwList = [
+        ['aistudio2api', 'AIStudio', a.sync_aistudio2api],
+        ['gemini2api', 'Gemini', a.sync_gemini2api],
+        ['flow2api', 'Flow2API', a.sync_flow2api],
+        ['flowmusic2api', 'FlowMusic', a.sync_flowmusic2api],
+      ];
+      const gws = a.gateways || {};
+      const gwPillsHtml = gwList.map(([sid, label, enabled]) => {
+        const g = gws[sid] || { state: 'offline', label: '未知' };
+        const opacity = enabled ? '1' : '0.45';
+        return `<span style="font-size:11px;padding:2px 7px;border-radius:6px;opacity:${opacity};${gwPillStyle(g.state)}">${label}: ${escapeHtml(g.label || g.state)}</span>`;
+      }).join('');
+
+      const msgColor = a.live_status === 'ok'
+        ? '#64748b'
+        : (a.last_status === 'err' ? '#b91c1c' : (a.last_status === 'warn' ? '#b45309' : '#64748b'));
       return `
         <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;background:#fff;display:flex;flex-direction:column;gap:8px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <strong style="font-size:13px;">${em}</strong>
-              ${tierTag}${profTag}${openTag}${cdTag}
+              ${tierTag}${liveTag}${profTag}${openTag}${cdTag}
             </div>
             <div style="display:flex;align-items:center;gap:6px;">
               <button class="btn btn-sm" onclick="openSyncLogin(${jsEm})">🌐 登录</button>
               <button class="btn btn-sm btn-primary" onclick="runSyncAccount(${jsEm}, this)">🔄 同步</button>
               <button class="btn btn-sm btn-danger" onclick="deleteSyncAccount(${jsEm})">删除</button>
             </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            ${gwPillsHtml}
           </div>
           <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;color:#334155;">
             <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_aistudio2api ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_aistudio2api', this.checked)"> AIStudio2API</label>
@@ -1191,12 +1328,24 @@ curl ${base}/images/tasks/<任务id> \\
             <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:#0f766e;"><input type="checkbox" ${a.auto_heal ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'auto_heal', this.checked)"> 失效后台自动续登</label>
             ${a.proxy_url ? `<span style="color:#64748b;">代理: ${escapeHtml(a.proxy_url)}</span>` : ''}
           </div>
-          <div style="font-size:11px;color:${statusColor};line-height:1.5;word-break:break-word;overflow-wrap:anywhere;">
-            <span>[${escapeHtml(syncTime)}]</span> ${escapeHtml(a.last_message || '就绪')}
+          <div style="font-size:11px;color:${msgColor};line-height:1.5;word-break:break-word;overflow-wrap:anywhere;">
+            <span>最近同步 [${escapeHtml(syncTime)}]</span> ${escapeHtml(a.last_message || '就绪')}
           </div>
         </div>
       `;
     }).join('');
+  }
+
+  async function refreshAccountSyncStateQuiet() {
+    if (!document.getElementById('accountSyncModal').classList.contains('show')) {
+      clearInterval(window._accountSyncLiveTimer);
+      return;
+    }
+    try {
+      const r = await fetch('/api/account-sync');
+      const d = await r.json();
+      if (d.ok && d.state) renderAccountSyncState(d.state);
+    } catch (e) {}
   }
 
   async function openAccountSyncModal() {
@@ -1210,6 +1359,8 @@ curl ${base}/images/tasks/<任务id> \\
     } catch (e) {
       toast('加载账号列表异常: ' + e, false);
     }
+    clearInterval(window._accountSyncLiveTimer);
+    window._accountSyncLiveTimer = setInterval(refreshAccountSyncStateQuiet, 5000);
   }
 
   async function addSyncAccount() {

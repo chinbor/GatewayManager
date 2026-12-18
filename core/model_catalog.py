@@ -14,6 +14,15 @@ _MODELS_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
 _MODELS_CACHE_TTL = 20.0
 
 
+def invalidate_models_cache(service_id: str | None = None) -> None:
+    """清空单个或全部网关的模型列表缓存（网关重启或更新后立即生效）。"""
+    with _MODELS_CACHE_LOCK:
+        if service_id:
+            _MODELS_CACHE.pop(service_id, None)
+        else:
+            _MODELS_CACHE.clear()
+
+
 def _classify_model_meta(service_id: str, model_id: str, desc: str = "") -> dict[str, Any]:
     """
     为每个模型返回精确的模态分类与支持的参数配置：
@@ -59,6 +68,24 @@ def _classify_model_meta(service_id: str, model_id: str, desc: str = "") -> dict
                 "protocols": ["chat_completions"],
                 "default_prompt": "gentle camera push in, raindrops rippling on the wet cobblestones, cinematic motion",
             }
+        if "extend" in mid:
+            return {
+                "id": model_id,
+                "desc": desc or "Flow 视频续写延长模型",
+                "category": "video",
+                "category_label": "视频模型",
+                "badge": "视频续写延长 (Extend)",
+                "modes_supported": ["基于源视频 mediaGenerationId 延长镜头"],
+                "supports_images": False,
+                "min_images": 0,
+                "max_images": 0,
+                "image_hint": "",
+                "aspect_ratios": [],
+                "durations": [],
+                "requires_video_id": True,
+                "protocols": ["chat_completions"],
+                "default_prompt": "continue the camera movement smoothly forward",
+            }
         if ("_r2v" in mid or "-r2v" in mid) or "omni" in mid:
             return {
                 "id": model_id,
@@ -76,24 +103,6 @@ def _classify_model_meta(service_id: str, model_id: str, desc: str = "") -> dict
                 "requires_video_id": False,
                 "protocols": ["chat_completions"],
                 "default_prompt": "a hand-drawn character walking across a rainy London bridge with a black umbrella",
-            }
-        if "extend" in mid:
-            return {
-                "id": model_id,
-                "desc": desc or "Veo 3.1 视频延长模型",
-                "category": "video",
-                "category_label": "视频模型",
-                "badge": "视频续写延长 (Extend)",
-                "modes_supported": ["基于源视频 mediaGenerationId 延长镜头"],
-                "supports_images": False,
-                "min_images": 0,
-                "max_images": 0,
-                "image_hint": "",
-                "aspect_ratios": [],
-                "durations": [],
-                "requires_video_id": True,
-                "protocols": ["chat_completions"],
-                "default_prompt": "continue the camera movement smoothly forward",
             }
         return {
             "id": model_id,
@@ -504,6 +513,17 @@ def _enrich_capability_profile(service_id: str, model_id: str, meta: dict[str, A
     meta["recommended"] = recommended
     meta["tags"] = tags
     meta["use_case"] = use_case
+    meta["supported_params"] = {
+        "aspect_ratios": list(meta.get("aspect_ratios") or []),
+        "durations": list(meta.get("durations") or []),
+        "min_images": int(meta.get("min_images", 0)),
+        "max_images": int(meta.get("max_images", 0)),
+        "requires_video_id": bool(meta.get("requires_video_id", False)),
+        "supports_n": cat in ("image", "audio", "music"),
+        "supports_negative_prompt": cat in ("image", "video"),
+        "supports_resolution": cat in ("image", "video"),
+        "supports_voice": cat == "audio",
+    }
 
 
 def list_service_models(
