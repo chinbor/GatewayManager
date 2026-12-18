@@ -1923,31 +1923,6 @@ def _load_tray_image():
     return Image.new("RGBA", (64, 64), (37, 99, 235, 255))
 
 
-def _open_fallback_window() -> None:
-    """无 pywebview 窗口（如 --no-window 托盘模式）时，用 Edge 应用窗口或默认浏览器打开主界面。"""
-    url = f"http://127.0.0.1:{SERVER_PORT}/"
-    edge_candidates = (
-        os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), r"Microsoft\Edge\Application\msedge.exe"),
-        os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), r"Microsoft\Edge\Application\msedge.exe"),
-    )
-    for edge in edge_candidates:
-        if os.path.isfile(edge):
-            try:
-                profile_dir = os.path.join(MANAGER_DIR, ".app-profile")
-                subprocess.Popen(
-                    [edge, f"--app={url}", f"--user-data-dir={profile_dir}", "--window-size=1360,820"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                return
-            except Exception:
-                pass
-    try:
-        webbrowser.open(url)
-    except Exception:
-        pass
-
-
 def show_main_window(*_args: Any) -> None:
     if _WEBVIEW_WINDOW is not None:
         try:
@@ -1956,7 +1931,10 @@ def show_main_window(*_args: Any) -> None:
             return
         except Exception:
             pass
-    _open_fallback_window()
+    try:
+        webbrowser.open(f"http://127.0.0.1:{SERVER_PORT}/")
+    except Exception:
+        pass
 
 
 def quit_application(*_args: Any) -> None:
@@ -2031,13 +2009,7 @@ def main() -> None:
     _start_system_tray()
 
     url = f"http://127.0.0.1:{SERVER_PORT}/"
-    if "--no-window" in sys.argv:
-        try:
-            while not _FORCE_EXIT:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            pass
-        return
+    start_hidden = "--no-window" in sys.argv
 
     import webview
     _WEBVIEW_WINDOW = webview.create_window(
@@ -2046,6 +2018,7 @@ def main() -> None:
         width=1360,
         height=820,
         min_size=(1100, 660),
+        hidden=start_hidden,
     )
 
     def _on_closing():
