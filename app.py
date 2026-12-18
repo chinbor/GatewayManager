@@ -207,6 +207,8 @@ def _v1_gateway_info() -> dict[str, Any]:
             {"method": "GET", "path": "/v1/videos/{id}", "desc": "轮询视频任务"},
             {"method": "POST", "path": "/v1/audio/tasks", "desc": "异步音频/音乐任务（Lyria 等）"},
             {"method": "GET", "path": "/v1/audio/tasks/{id}", "desc": "轮询音频任务"},
+            {"method": "POST", "path": "/v1/audio/speech", "desc": "OpenAI 标准语音合成（TTS，返回音频流）"},
+            {"method": "POST", "path": "/v1/audio/transcriptions", "desc": "OpenAI 标准语音转写（ASR，返回文本）"},
         ],
     }
 
@@ -858,6 +860,8 @@ def _restart_service_sync(svc: dict[str, Any], wait_ready: float = 60.0) -> tupl
         if _is_port_open(svc["port"], timeout=0.3):
             _PENDING_ACTION.pop(sid, None)
             _refresh_runtime_once()
+            model_catalog.invalidate_models_cache(sid)
+            v1_gateway.invalidate_model_index()
             _bump_seq()
             return True, "已重启"
         time.sleep(0.5)
@@ -1474,11 +1478,16 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
-        try:
-            payload = json.loads(raw)
-        except Exception:
+        raw_bytes = self.rfile.read(length) if length > 0 else b""
+        content_type_hdr = str(self.headers.get("Content-Type") or "")
+        if "multipart/form-data" in content_type_hdr.lower():
             payload = {}
+        else:
+            raw = raw_bytes.decode("utf-8", errors="replace") if raw_bytes else "{}"
+            try:
+                payload = json.loads(raw)
+            except Exception:
+                payload = {}
 
         if path == "/api/window/show":
             show_main_window()
@@ -1757,19 +1766,111 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
         if path == "/v1/images/tasks":
             if not self._check_v1_auth():
                 return
-            self._v1_call(lambda: v1_gateway.create_task("image", payload, SERVICES, _get_service_api_key))
+            self._v1_call(lambda: v1_gateway.create_task("image", payload, SERVICES, _get_service_api_key, runtime_cache=_RUNTIME_CACHE))
             return
 
         if path == "/v1/videos":
             if not self._check_v1_auth():
                 return
-            self._v1_call(lambda: v1_gateway.create_task("video", payload, SERVICES, _get_service_api_key))
+            self._v1_call(lambda: v1_gateway.create_task("video", payload, SERVICES, _get_service_api_key, runtime_cache=_RUNTIME_CACHE))
             return
 
         if path == "/v1/audio/tasks":
             if not self._check_v1_auth():
                 return
-            self._v1_call(lambda: v1_gateway.create_task("audio", payload, SERVICES, _get_service_api_key))
+            self._v1_call(lambda: v1_gateway.create_task("audio", payload, SERVICES, _get_service_api_key, runtime_cache=_RUNTIME_CACHE))
+            return
+
+        if path == "/v1/audio/speech":
+            if not self._check_v1_auth():
+                return
+            res = v1_gateway.audio_speech(payload, SERVICES, _get_service_api_key, runtime_cache=_RUNTIME_CACHE)
+            if res.get("raw_bytes"):
+                raw_b = res["raw_bytes"]
+                self.send_response(int(res.get("status", 200)))
+                self.send_header("Content-Type", str(res.get("content_type") or "audio/mpeg"))
+                self.send_header("Content-Length", str(len(raw_b)))
+                self.end_headers()
+                self.wfile.write(raw_b)
+            else:
+                self._send_json(res.get("body") or {"error": {"message": "TTS 失败"}}, status=int(res.get("status", 502)))
+            return
+
+        if path == "/v1/audio/transcriptions":
+            if not self._check_v1_auth():
+                return
+            audio_bytes = b""
+            ctype = str(payload.get("content_type") or "audio/mpeg")
+            model_name = str(payload.get("model") or "gemini-transcribe-1")
+            prompt_text = str(payload.get("prompt") or "")
+
+            if "multipart/form-data" in content_type_hdr.lower() and raw_bytes:
+                try:
+                    from email import policy as _email_policy
+                    from email.parser import BytesParser as _BytesParser
+
+                    header_blob = f"Content-Type: {content_type_hdr}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8")
+                    msg = _BytesParser(policy=_email_policy.default).parsebytes(header_blob + raw_bytes)
+                    if msg.is_multipart():
+                        for part in msg.iter_parts():
+                            disp_name = part.get_param("name", header="content-disposition") or ""
+                            if disp_name == "file":
+                                p_bytes = part.get_payload(decode=True)
+                                if isinstance(p_bytes, bytes) and p_bytes:
+                                    audio_bytes = p_bytes
+                                p_ct = part.get_content_type()
+                                if p_ct and p_ct != "application/octet-stream":
+                                    ctype = p_ct
+                                else:
+                                    fn = (part.get_filename() or "").lower()
+                                    if fn.endswith(".wav"):
+                                        ctype = "audio/wav"
+                                    elif fn.endswith(".mp3"):
+                                        ctype = "audio/mpeg"
+                                    elif fn.endswith(".ogg"):
+                                        ctype = "audio/ogg"
+                                    elif fn.endswith(".m4a"):
+                                        ctype = "audio/mp4"
+                                    elif fn.endswith(".webm"):
+                                        ctype = "audio/webm"
+                            elif disp_name == "model":
+                                val = (part.get_content() or "").strip()
+                                if val:
+                                    model_name = val
+                            elif disp_name == "prompt":
+                                prompt_text = (part.get_content() or "").strip()
+                except Exception:
+                    audio_bytes = b""
+            else:
+                raw_b64 = str(payload.get("audio_base64") or payload.get("file") or "").strip()
+                if raw_b64:
+                    if raw_b64.startswith("data:") and ";base64," in raw_b64:
+                        hdr, raw_b64 = raw_b64.split(";base64,", 1)
+                        ctype = hdr[5:].split(";", 1)[0].strip() or ctype
+                    try:
+                        import base64 as _b64
+                        audio_bytes = _b64.b64decode(raw_b64)
+                    except Exception:
+                        audio_bytes = b""
+            self._v1_call(
+                lambda: v1_gateway.audio_transcriptions(
+                    audio_bytes,
+                    ctype,
+                    model_name,
+                    prompt_text,
+                    SERVICES,
+                    _get_service_api_key,
+                    runtime_cache=_RUNTIME_CACHE,
+                )
+            )
+            return
+
+        if path.startswith("/v1/tasks/") and path.endswith("/cancel"):
+            if not self._check_v1_auth():
+                return
+            tid = path[len("/v1/tasks/"):-len("/cancel")].strip("/")
+            ok, msg = v1_gateway.cancel_task(tid)
+            self._send_json({"ok": ok, "message": msg}, status=200 if ok else 404)
             return
 
         self.send_error(404)
@@ -1820,13 +1921,40 @@ def _load_tray_image():
     return Image.new("RGBA", (64, 64), (37, 99, 235, 255))
 
 
+def _open_fallback_window() -> None:
+    """无 pywebview 窗口（如 --no-window 托盘模式）时，用 Edge 应用窗口或默认浏览器打开主界面。"""
+    url = f"http://127.0.0.1:{SERVER_PORT}/"
+    edge_candidates = (
+        os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), r"Microsoft\Edge\Application\msedge.exe"),
+        os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), r"Microsoft\Edge\Application\msedge.exe"),
+    )
+    for edge in edge_candidates:
+        if os.path.isfile(edge):
+            try:
+                profile_dir = os.path.join(MANAGER_DIR, ".app-profile")
+                subprocess.Popen(
+                    [edge, f"--app={url}", f"--user-data-dir={profile_dir}", "--window-size=1360,820"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return
+            except Exception:
+                pass
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
+
+
 def show_main_window(*_args: Any) -> None:
     if _WEBVIEW_WINDOW is not None:
         try:
             _WEBVIEW_WINDOW.show()
             _WEBVIEW_WINDOW.restore()
+            return
         except Exception:
             pass
+    _open_fallback_window()
 
 
 def quit_application(*_args: Any) -> None:
