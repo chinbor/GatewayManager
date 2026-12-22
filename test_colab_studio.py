@@ -34,6 +34,11 @@ class ColabStudioTests(unittest.TestCase):
             "colab/foley",
             "colab/stem-split",
             "colab/rmbg",
+            "colab/video-to-gif",
+            "colab/kokoro-tts",
+            "colab/music-acestep",
+            "colab/sdxl-lightning",
+            "colab/ltx-video",
         ):
             self.assertIn(expected, ids)
 
@@ -105,6 +110,50 @@ class ColabStudioTests(unittest.TestCase):
         self.assertTrue(r4["ok"])
         self.assertEqual(len(r4["audios"]), 2)
         self.assertEqual(fake_stem.calls[0]["gpu"], "CPU")
+
+    def test_kokoro_tts_and_new_high_value_models(self):
+        tiny_mp4 = "data:video/mp4;base64," + base64.b64encode(b"\x00\x00\x00\x18ftypmp42").decode("ascii")
+
+        # 1. kokoro-tts via /v1/audio/speech (CPU default)
+        fake_kokoro = _FakeColabClient({"audio_b64": base64.b64encode(b"RIFF_KOKORO_WAV").decode("ascii"), "mime": "audio/wav"})
+        colab_studio.set_colab_client(fake_kokoro)
+        tts = v1_gateway.audio_speech({"model": "colab/kokoro-tts", "input": "你好，这是免费 CPU 旁白测试"}, [], lambda _: "")
+        self.assertEqual(tts["status"], 200)
+        self.assertEqual(tts["content_type"], "audio/wav")
+        self.assertEqual(tts["raw_bytes"], b"RIFF_KOKORO_WAV")
+        self.assertEqual(fake_kokoro.calls[0]["gpu"], "CPU")
+
+        # 2. video-to-gif (CPU default)
+        fake_gif = _FakeColabClient({"gif_b64": base64.b64encode(b"GIF89a").decode("ascii"), "mime": "image/gif"})
+        colab_studio.set_colab_client(fake_gif)
+        rg = colab_studio.execute_colab_task("image", "colab/video-to-gif", {"source_videos": [tiny_mp4], "boomerang": True})
+        self.assertTrue(rg["ok"])
+        self.assertTrue(rg["images"][0].startswith("data:image/gif;base64,"))
+        self.assertEqual(fake_gif.calls[0]["gpu"], "CPU")
+
+        # 3. music-acestep (T4)
+        fake_music = _FakeColabClient({"audio_b64": base64.b64encode(b"ACESTEP_WAV").decode("ascii"), "mime": "audio/wav"})
+        colab_studio.set_colab_client(fake_music)
+        rm = colab_studio.execute_colab_task("audio", "colab/music-acestep", {"prompt": "pop", "lyrics": "星辰大海"})
+        self.assertTrue(rm["ok"])
+        self.assertTrue(rm["audios"][0].startswith("data:audio/wav;base64,"))
+        self.assertEqual(fake_music.calls[0]["gpu"], "T4")
+
+        # 4. sdxl-lightning (T4)
+        fake_img = _FakeColabClient({"image_b64": base64.b64encode(b"SDXL_PNG").decode("ascii"), "mime": "image/png"})
+        colab_studio.set_colab_client(fake_img)
+        ri = colab_studio.execute_colab_task("image", "colab/sdxl-lightning", {"prompt": "cyberpunk studio", "aspect_ratio": "16:9"})
+        self.assertTrue(ri["ok"])
+        self.assertTrue(ri["images"][0].startswith("data:image/png;base64,"))
+        self.assertEqual(fake_img.calls[0]["gpu"], "T4")
+
+        # 5. ltx-video (T4)
+        fake_vid = _FakeColabClient({"video_b64": base64.b64encode(b"LTX_MP4").decode("ascii"), "mime": "video/mp4"})
+        colab_studio.set_colab_client(fake_vid)
+        rv = colab_studio.execute_colab_task("video", "colab/ltx-video", {"prompt": "neon rain street"})
+        self.assertTrue(rv["ok"])
+        self.assertTrue(rv["videos"][0].startswith("data:video/mp4;base64,"))
+        self.assertEqual(fake_vid.calls[0]["gpu"], "T4")
 
 
 if __name__ == "__main__":

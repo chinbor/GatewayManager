@@ -459,11 +459,16 @@
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <span style="font-size:11.5px;color:#64748b;">快捷场景模板：</span>
           <button class="btn btn-sm" onclick="applyColabPreset('gpu_check')">🖥️ GPU体检</button>
-          <button class="btn btn-sm" onclick="applyColabPreset('voice_clone')">🎙️ 语音克隆(T4)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('video_to_gif')">🎞️ 视频转GIF(CPU)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('kokoro_tts')">🗣️ 极速旁白(CPU)</button>
           <button class="btn btn-sm" onclick="applyColabPreset('whisper_srt')">📝 字级字幕(CPU)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('stem_split')">🎵 人声分离(CPU)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('voice_clone')">🎙️ 语音克隆(T4)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('music_acestep')">🎶 唱词音乐(T4)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('sdxl_lightning')">⚡ 4步生图(T4)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('ltx_video')">🎥 极速视频(T4)</button>
           <button class="btn btn-sm" onclick="applyColabPreset('upscale_rife')">🎬 超分补帧(T4)</button>
           <button class="btn btn-sm" onclick="applyColabPreset('foley_sfx')">🔊 画面拟音(T4)</button>
-          <button class="btn btn-sm" onclick="applyColabPreset('stem_split')">🎵 人声分离(CPU)</button>
           <button class="btn btn-sm" onclick="applyColabPreset('rmbg')">✂️ 智能抠图(T4)</button>
         </div>
         <textarea id="colabScriptInput" rows="4" style="width:100%;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font-family:ui-monospace,Consolas,monospace;font-size:12px;resize:vertical;">import subprocess, torch

@@ -138,6 +138,108 @@ COLAB_VIRTUAL_MODELS: tuple[dict[str, Any], ...] = (
             "gpu": ["T4", "CPU"],
         },
     },
+    {
+        "id": "colab/video-to-gif",
+        "category": "image",
+        "sub_category": "t2i",
+        "sub_category_label": "视频转GIF (Colab)",
+        "tier": "A",
+        "tier_label": "Colab CPU",
+        "tier_rank": 1,
+        "compute_tier": "CPU",
+        "recommended": True,
+        "tags": ["Colab", "CPU免费", "高清GIF", "FFmpeg"],
+        "use_case": "视频片段转高清无噪点循环 GIF（两遍调色板优化，支持回弹循环，0 CU 消耗，POST /v1/images/tasks）",
+        "supported_params": {
+            "endpoint": "/v1/images/tasks",
+            "source_videos": True,
+            "fps": [8, 12, 15],
+            "width": True,
+            "duration": True,
+            "boomerang": True,
+            "gpu": ["CPU"],
+        },
+    },
+    {
+        "id": "colab/kokoro-tts",
+        "category": "audio",
+        "sub_category": "tts",
+        "sub_category_label": "极速旁白 (Colab)",
+        "tier": "A",
+        "tier_label": "Colab CPU",
+        "tier_rank": 1,
+        "compute_tier": "CPU",
+        "recommended": True,
+        "tags": ["Colab", "CPU免费", "82M秒出", "Kokoro"],
+        "use_case": "82M 超轻量开源 TTS，CPU 1~2 秒出片，适合大批量短剧旁白与配音草稿（POST /v1/audio/speech）",
+        "supported_params": {
+            "endpoint": "/v1/audio/speech",
+            "voice": True,
+            "speed": True,
+            "gpu": ["CPU", "T4"],
+        },
+    },
+    {
+        "id": "colab/music-acestep",
+        "category": "audio",
+        "sub_category": "music",
+        "sub_category_label": "唱词歌曲 (Colab)",
+        "tier": "A",
+        "tier_label": "Colab T4",
+        "tier_rank": 1,
+        "compute_tier": "T4",
+        "recommended": True,
+        "tags": ["Colab", "GPU:T4", "带歌词演唱", "ACE-Step"],
+        "use_case": "T4 约 20 秒生成 1~3 分钟带中/英文人声唱词的完整主题曲或插曲（POST /v1/audio/tasks）",
+        "supported_params": {
+            "endpoint": "/v1/audio/tasks",
+            "prompt": True,
+            "lyrics": True,
+            "duration": True,
+            "gpu": ["T4", "L4"],
+        },
+    },
+    {
+        "id": "colab/sdxl-lightning",
+        "category": "image",
+        "sub_category": "t2i",
+        "sub_category_label": "4步极速生图 (Colab)",
+        "tier": "A",
+        "tier_label": "Colab T4",
+        "tier_rank": 1,
+        "compute_tier": "T4",
+        "recommended": True,
+        "tags": ["Colab", "GPU:T4", "4步3秒出图", "支持LoRA"],
+        "use_case": "SDXL-Lightning 4 步极速出 1024px 高清图，无商业审查拦截，支持加载 HuggingFace LoRA（POST /v1/images/tasks）",
+        "supported_params": {
+            "endpoint": "/v1/images/tasks",
+            "prompt": True,
+            "negative_prompt": True,
+            "aspect_ratio": True,
+            "lora": True,
+            "gpu": ["T4", "L4"],
+        },
+    },
+    {
+        "id": "colab/ltx-video",
+        "category": "video",
+        "sub_category": "t2v",
+        "sub_category_label": "极速分镜视频 (Colab)",
+        "tier": "A",
+        "tier_label": "Colab T4",
+        "tier_rank": 1,
+        "compute_tier": "T4",
+        "recommended": True,
+        "tags": ["Colab", "GPU:T4", "2B极速视频", "LTX-Video"],
+        "use_case": "LTX-Video 2B 轻量视频生成，T4 约 20~40 秒出动态分镜草稿或空镜 B-roll（POST /v1/videos）",
+        "supported_params": {
+            "endpoint": "/v1/videos",
+            "prompt": True,
+            "negative_prompt": True,
+            "fps": [16, 24],
+            "gpu": ["T4", "L4"],
+        },
+    },
 )
 
 COLAB_MODEL_IDS: frozenset[str] = frozenset(m["id"] for m in COLAB_VIRTUAL_MODELS)
@@ -453,6 +555,253 @@ print("{_MARKER_START}" + json.dumps(payload, ensure_ascii=False) + "{_MARKER_EN
 """
 
 
+def build_video_to_gif_script(
+    video_b64: str,
+    ext: str = ".mp4",
+    fps: int = 12,
+    width: int = 480,
+    start: float = 0.0,
+    duration: float = 5.0,
+    boomerang: bool = False,
+) -> str:
+    cfg = json.dumps(
+        {
+            "b64": video_b64,
+            "ext": ext,
+            "fps": max(4, min(24, int(fps or 12))),
+            "width": max(160, min(960, int(width or 480))),
+            "start": max(0.0, float(start or 0.0)),
+            "duration": max(0.5, min(20.0, float(duration or 5.0))),
+            "boomerang": bool(boomerang),
+        },
+        ensure_ascii=False,
+    )
+    return f"""import base64, json, os, subprocess, tempfile
+cfg = json.loads({json.dumps(cfg, ensure_ascii=False)})
+with tempfile.TemporaryDirectory() as td:
+    in_path = os.path.join(td, "in" + cfg["ext"])
+    pal_path = os.path.join(td, "palette.png")
+    out_gif = os.path.join(td, "out.gif")
+    with open(in_path, "wb") as f:
+        f.write(base64.b64decode(cfg["b64"]))
+    base_vf = f"fps={{cfg['fps']}},scale={{cfg['width']}}:-1:flags=lanczos"
+    trim_args = ["-ss", str(cfg["start"]), "-t", str(cfg["duration"])]
+    if cfg["boomerang"]:
+        fg = f"[0:v]{{base_vf}},split[a][b];[b]reverse[r];[a][r]concat=n=2:v=1:a=0,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3"
+        subprocess.check_call(["ffmpeg", "-y", *trim_args, "-i", in_path, "-filter_complex", fg, "-loop", "0", out_gif])
+    else:
+        subprocess.check_call(["ffmpeg", "-y", *trim_args, "-i", in_path, "-vf", base_vf + ",palettegen=stats_mode=diff", pal_path])
+        subprocess.check_call(["ffmpeg", "-y", *trim_args, "-i", in_path, "-i", pal_path, "-lavfi", base_vf + " [x]; [x][1:v] paletteuse=dither=bayer:bayer_scale=3", "-loop", "0", out_gif])
+    with open(out_gif, "rb") as f:
+        b64_out = base64.b64encode(f.read()).decode("ascii")
+    payload = {{"gif_b64": b64_out, "mime": "image/gif"}}
+    print("{_MARKER_START}" + json.dumps(payload, ensure_ascii=False) + "{_MARKER_END}")
+"""
+
+
+def build_kokoro_tts_script(text: str, voice: str = "zf_xiaobei", speed: float = 1.0) -> str:
+    # 自动按字符判断语言：含中文用 'z'，含日文用 'j'，默认英文 'a'
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", text or ""))
+    lang_code = "z" if has_cjk else "a"
+    eff_voice = (voice or "").strip() or ("zf_xiaobei" if has_cjk else "af_heart")
+    cfg = json.dumps(
+        {"text": text, "voice": eff_voice, "lang": lang_code, "speed": max(0.5, min(2.0, float(speed or 1.0)))},
+        ensure_ascii=False,
+    )
+    return f"""import base64, io, json, os, subprocess, sys
+{_CACHE_SETUP_SNIPPET}
+cfg = json.loads({json.dumps(cfg, ensure_ascii=False)})
+try:
+    import kokoro  # noqa: F401
+except Exception:
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "kokoro>=0.9.2", "soundfile", "misaki[zh]"])
+
+import numpy as np, soundfile as sf
+from kokoro import KPipeline
+
+pipe = KPipeline(lang_code=cfg["lang"])
+chunks = [audio for _, _, audio in pipe(cfg["text"], voice=cfg["voice"], speed=cfg["speed"])]
+if not chunks:
+    raise RuntimeError("Kokoro-82M 未生成有效音频帧")
+wav = np.concatenate(chunks)
+buf = io.BytesIO()
+sf.write(buf, wav, 24000, format="WAV")
+payload = {{"audio_b64": base64.b64encode(buf.getvalue()).decode("ascii"), "mime": "audio/wav"}}
+print("{_MARKER_START}" + json.dumps(payload, ensure_ascii=False) + "{_MARKER_END}")
+"""
+
+
+def build_acestep_script(prompt: str, lyrics: str = "", duration: float = 60.0) -> str:
+    cfg = json.dumps(
+        {
+            "prompt": prompt or "cinematic pop, emotional piano, clean studio mix",
+            "lyrics": lyrics or "[instrumental]",
+            "duration": max(15.0, min(240.0, float(duration or 60.0))),
+        },
+        ensure_ascii=False,
+    )
+    return f"""import base64, json, os, subprocess, sys, tempfile
+{_CACHE_SETUP_SNIPPET}
+cfg = json.loads({json.dumps(cfg, ensure_ascii=False)})
+try:
+    import acestep  # noqa: F401
+except Exception:
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/ace-step/ACE-Step.git"])
+
+from acestep.pipeline_ace_step import ACEStepPipeline
+
+with tempfile.TemporaryDirectory() as td:
+    out_wav = os.path.join(td, "song.wav")
+    pipe = ACEStepPipeline(dtype="bfloat16", cpu_offload=True)
+    pipe(
+        audio_duration=cfg["duration"],
+        prompt=cfg["prompt"],
+        lyrics=cfg["lyrics"],
+        infer_step=27,
+        guidance_scale=15.0,
+        save_path=out_wav,
+    )
+    if not os.path.isfile(out_wav):
+        raise RuntimeError("ACE-Step 未生成 song.wav")
+    with open(out_wav, "rb") as f:
+        b64_out = base64.b64encode(f.read()).decode("ascii")
+    payload = {{"audio_b64": b64_out, "mime": "audio/wav"}}
+    print("{_MARKER_START}" + json.dumps(payload, ensure_ascii=False) + "{_MARKER_END}")
+"""
+
+
+def build_sdxl_lightning_script(
+    prompt: str,
+    negative_prompt: str = "",
+    width: int = 1024,
+    height: int = 1024,
+    lora: str = "",
+) -> str:
+    cfg = json.dumps(
+        {
+            "prompt": prompt,
+            "neg": negative_prompt,
+            "w": max(512, min(1536, int(width or 1024))),
+            "h": max(512, min(1536, int(height or 1024))),
+            "lora": lora,
+        },
+        ensure_ascii=False,
+    )
+    return f"""import base64, io, json, os, subprocess, sys
+{_CACHE_SETUP_SNIPPET}
+cfg = json.loads({json.dumps(cfg, ensure_ascii=False)})
+try:
+    import diffusers, safetensors  # noqa: F401
+except Exception:
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "diffusers", "transformers", "accelerate", "safetensors", "huggingface_hub"])
+
+import torch
+from diffusers import StableDiffusionXLPipeline, UNet2DConditionModel, EulerDiscreteScheduler
+from huggingface_hub import hf_hub_download
+from safetensors.torch import load_file
+
+base = "stabilityai/stable-diffusion-xl-base-1.0"
+unet = UNet2DConditionModel.from_config(base, subfolder="unet").to("cuda", torch.float16)
+ckpt = hf_hub_download("ByteDance/SDXL-Lightning", "sdxl_lightning_4step_unet.safetensors")
+unet.load_state_dict(load_file(ckpt, device="cuda"))
+pipe = StableDiffusionXLPipeline.from_pretrained(base, unet=unet, torch_dtype=torch.float16, variant="fp16").to("cuda")
+pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config, timestep_spacing="trailing")
+if cfg.get("lora"):
+    pipe.load_lora_weights(cfg["lora"])
+img = pipe(
+    prompt=cfg["prompt"],
+    negative_prompt=cfg["neg"] or None,
+    width=cfg["w"],
+    height=cfg["h"],
+    num_inference_steps=4,
+    guidance_scale=0,
+).images[0]
+buf = io.BytesIO()
+img.save(buf, format="PNG")
+payload = {{"image_b64": base64.b64encode(buf.getvalue()).decode("ascii"), "mime": "image/png"}}
+print("{_MARKER_START}" + json.dumps(payload, ensure_ascii=False) + "{_MARKER_END}")
+"""
+
+
+def build_ltx_video_script(
+    prompt: str,
+    negative_prompt: str = "",
+    width: int = 768,
+    height: int = 512,
+    num_frames: int = 49,
+    fps: int = 24,
+) -> str:
+    cfg = json.dumps(
+        {
+            "prompt": prompt,
+            "neg": negative_prompt or "worst quality, inconsistent motion, blurry, jittery, distorted",
+            "w": max(384, min(1024, int(width or 768))),
+            "h": max(256, min(768, int(height or 512))),
+            "frames": max(17, min(97, int(num_frames or 49))),
+            "fps": max(12, min(30, int(fps or 24))),
+        },
+        ensure_ascii=False,
+    )
+    return f"""import base64, json, os, subprocess, sys, tempfile
+{_CACHE_SETUP_SNIPPET}
+cfg = json.loads({json.dumps(cfg, ensure_ascii=False)})
+try:
+    import diffusers  # noqa: F401
+except Exception:
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "diffusers>=0.32.0", "transformers", "accelerate", "sentencepiece", "imageio[ffmpeg]"])
+
+import torch
+from diffusers import LTXPipeline
+from diffusers.utils import export_to_video
+
+pipe = LTXPipeline.from_pretrained("Lightricks/LTX-Video", torch_dtype=torch.bfloat16)
+pipe.enable_model_cpu_offload()
+video = pipe(
+    prompt=cfg["prompt"],
+    negative_prompt=cfg["neg"],
+    width=cfg["w"],
+    height=cfg["h"],
+    num_frames=cfg["frames"],
+    num_inference_steps=30,
+).frames[0]
+with tempfile.TemporaryDirectory() as td:
+    out_mp4 = os.path.join(td, "ltx.mp4")
+    export_to_video(video, out_mp4, fps=cfg["fps"])
+    with open(out_mp4, "rb") as f:
+        b64_out = base64.b64encode(f.read()).decode("ascii")
+    payload = {{"video_b64": b64_out, "mime": "video/mp4"}}
+    print("{_MARKER_START}" + json.dumps(payload, ensure_ascii=False) + "{_MARKER_END}")
+"""
+
+
+def run_kokoro_tts(
+    text: str,
+    voice: str = "",
+    speed: float = 1.0,
+    gpu: str = "CPU",
+    email: str = "",
+    timeout: float = 180.0,
+) -> dict[str, Any]:
+    """调用 Colab CPU/GPU 运行 Kokoro-82M 超轻量 TTS，返回 {ok, status, raw_bytes, content_type, error}。"""
+    client = _COLAB_CLIENT
+    if client is None:
+        return {"ok": False, "status": 503, "error": "Colab 算力客户端未初始化，请先在管家控制台完成 Colab 授权"}
+    if not (text or "").strip():
+        return {"ok": False, "status": 400, "error": "input text 不能为空"}
+    script = build_kokoro_tts_script(text=text.strip(), voice=voice, speed=speed)
+    res = client.run_script(script, gpu=gpu or "CPU", timeout=timeout, email=email)
+    if not res.get("ok"):
+        return {"ok": False, "status": 502, "error": str(res.get("error") or "Colab Kokoro TTS 执行失败")}
+    payload = extract_json_payload(str(res.get("output") or ""))
+    if not payload or not payload.get("audio_b64"):
+        return {"ok": False, "status": 502, "error": "Colab Kokoro TTS 未返回 WAV 音频数据"}
+    try:
+        raw_bytes = base64.b64decode(payload["audio_b64"])
+    except Exception:
+        return {"ok": False, "status": 502, "error": "Colab Kokoro TTS 音频 base64 解析失败"}
+    return {"ok": True, "status": 200, "raw_bytes": raw_bytes, "content_type": "audio/wav"}
+
+
 def run_whisper_srt(
     audio_bytes: bytes,
     content_type: str = "audio/wav",
@@ -553,6 +902,84 @@ def execute_colab_task(kind: str, model_id: str, params: dict[str, Any]) -> dict
             if payload.get("no_vocals_b64"):
                 audios.append(f"data:audio/wav;base64,{payload['no_vocals_b64']}")
             return {"ok": True, "audios": audios, "text": "已分离：audios[0]=人声干声(vocals), audios[1]=伴奏(no_vocals)"}
+
+        if mid == "colab/video-to-gif":
+            vids = params.get("source_videos") or []
+            if not vids:
+                return {"ok": False, "error": "colab/video-to-gif 需要传入源视频（video / source_videos）"}
+            b64, ext = _load_media_b64(str(vids[0]), default_ext=".mp4", max_mb=40)
+            script = build_video_to_gif_script(
+                b64,
+                ext=ext,
+                fps=int(params.get("fps") or 12),
+                width=int(params.get("width") or 480),
+                start=float(params.get("start") or 0.0),
+                duration=float(params.get("duration") or 5.0),
+                boomerang=bool(params.get("boomerang", False)),
+            )
+            res = client.run_script(script, gpu=str(params.get("gpu") or "CPU"), timeout=180.0, email=email)
+            if not res.get("ok"):
+                return {"ok": False, "error": str(res.get("error") or "Colab 视频转 GIF 失败")}
+            payload = extract_json_payload(str(res.get("output") or ""))
+            if not payload or not payload.get("gif_b64"):
+                return {"ok": False, "error": "Colab 视频转 GIF 未返回 GIF 数据"}
+            return {"ok": True, "images": [f"data:image/gif;base64,{payload['gif_b64']}"]}
+
+        if mid == "colab/music-acestep":
+            prompt = str(params.get("prompt") or "").strip()
+            lyrics = str(params.get("lyrics") or "").strip()
+            if not prompt and not lyrics:
+                return {"ok": False, "error": "colab/music-acestep 需要传入风格 prompt 或歌词 lyrics"}
+            dur = float(params.get("duration") or 60.0)
+            script = build_acestep_script(prompt=prompt, lyrics=lyrics, duration=dur)
+            res = client.run_script(script, gpu=str(params.get("gpu") or "T4"), timeout=420.0, email=email)
+            if not res.get("ok"):
+                return {"ok": False, "error": str(res.get("error") or "Colab ACE-Step 音乐生成失败")}
+            payload = extract_json_payload(str(res.get("output") or ""))
+            if not payload or not payload.get("audio_b64"):
+                return {"ok": False, "error": "Colab ACE-Step 未返回 WAV 音频数据"}
+            return {"ok": True, "audios": [f"data:audio/wav;base64,{payload['audio_b64']}"]}
+
+        if mid == "colab/sdxl-lightning":
+            prompt = str(params.get("prompt") or "").strip()
+            if not prompt:
+                return {"ok": False, "error": "colab/sdxl-lightning 需要传入生图提示词 prompt"}
+            ar = str(params.get("aspect_ratio") or "1:1")
+            ar_map = {"16:9": (1344, 768), "9:16": (768, 1344), "4:3": (1152, 896), "3:4": (896, 1152)}
+            w, h = ar_map.get(ar, (int(params.get("width") or 1024), int(params.get("height") or 1024)))
+            script = build_sdxl_lightning_script(
+                prompt=prompt,
+                negative_prompt=str(params.get("negative_prompt") or ""),
+                width=w,
+                height=h,
+                lora=str(params.get("lora") or ""),
+            )
+            res = client.run_script(script, gpu=str(params.get("gpu") or "T4"), timeout=300.0, email=email)
+            if not res.get("ok"):
+                return {"ok": False, "error": str(res.get("error") or "Colab SDXL-Lightning 生图失败")}
+            payload = extract_json_payload(str(res.get("output") or ""))
+            if not payload or not payload.get("image_b64"):
+                return {"ok": False, "error": "Colab SDXL-Lightning 未返回 PNG 数据"}
+            return {"ok": True, "images": [f"data:image/png;base64,{payload['image_b64']}"]}
+
+        if mid == "colab/ltx-video":
+            prompt = str(params.get("prompt") or "").strip()
+            if not prompt:
+                return {"ok": False, "error": "colab/ltx-video 需要传入视频提示词 prompt"}
+            script = build_ltx_video_script(
+                prompt=prompt,
+                negative_prompt=str(params.get("negative_prompt") or ""),
+                width=int(params.get("width") or 768),
+                height=int(params.get("height") or 512),
+                fps=int(params.get("fps") or 24),
+            )
+            res = client.run_script(script, gpu=str(params.get("gpu") or "T4"), timeout=420.0, email=email)
+            if not res.get("ok"):
+                return {"ok": False, "error": str(res.get("error") or "Colab LTX-Video 生成失败")}
+            payload = extract_json_payload(str(res.get("output") or ""))
+            if not payload or not payload.get("video_b64"):
+                return {"ok": False, "error": "Colab LTX-Video 未返回 MP4 数据"}
+            return {"ok": True, "videos": [f"data:video/mp4;base64,{payload['video_b64']}"]}
 
         return {"ok": False, "error": f"不支持的 Colab 异步模型: {model_id}"}
     except ValueError as exc:

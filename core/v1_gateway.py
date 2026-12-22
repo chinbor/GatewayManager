@@ -849,6 +849,12 @@ def normalize_media_params(
         "fps": int(payload.get("fps") or 0) if str(payload.get("fps") or "").isdigit() else 0,
         "gpu": str(payload.get("gpu") or "").strip(),
         "email": str(payload.get("email") or "").strip(),
+        "lyrics": str(payload.get("lyrics") or "").strip(),
+        "lora": str(payload.get("lora") or "").strip(),
+        "start": float(payload.get("start") or 0.0) if payload.get("start") is not None else 0.0,
+        "boomerang": bool(payload.get("boomerang", False)),
+        "width": int(payload.get("width") or 0) if str(payload.get("width") or "").isdigit() else 0,
+        "height": int(payload.get("height") or 0) if str(payload.get("height") or "").isdigit() else 0,
     }
 
 
@@ -1765,6 +1771,27 @@ def audio_speech(
     voice = str(payload.get("voice") or "").strip()
     ref_audio = str(payload.get("reference_audio") or "").strip()
     ref_text = str(payload.get("reference_text") or "").strip()
+
+    # Colab Kokoro-82M 超轻量旁白路由（默认免费 CPU，1~2 秒出片）
+    if model_ref.lower() in ("colab/kokoro-tts", "auto/kokoro-tts"):
+        gpu = str(payload.get("gpu") or "CPU").strip()
+        email = str(payload.get("email") or "").strip()
+        speed = float(payload.get("speed") or 1.0)
+        k_res = colab_studio.run_kokoro_tts(text=text_input, voice=voice, speed=speed, gpu=gpu, email=email)
+        ok_k = bool(k_res.get("ok"))
+        st_code = int(k_res.get("status") or (200 if ok_k else 502))
+        record_metric(
+            "/v1/audio/speech",
+            "colab",
+            "colab/kokoro-tts",
+            ok_k,
+            st_code,
+            (time.monotonic() - t0) * 1000,
+            error="" if ok_k else str(k_res.get("error") or ""),
+        )
+        if ok_k:
+            return {"status": 200, "raw_bytes": k_res["raw_bytes"], "content_type": k_res.get("content_type") or "audio/wav"}
+        return {"status": st_code, "body": _error_body(str(k_res.get("error") or "Kokoro TTS 失败"))}
 
     # Colab 开源语音克隆路由（model="colab/voice-clone"|"auto/voice-clone" 或传入 reference_audio）
     if model_ref.lower() in ("colab/voice-clone", "auto/voice-clone") or ref_audio:

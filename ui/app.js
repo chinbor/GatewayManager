@@ -721,6 +721,26 @@ let stateData = null;
       gpu: 'T4',
       code: `# 智能透明背景抠图检查（对应 /v1/images/tasks model="colab/rmbg"）\nimport subprocess, sys\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "rembg[cpu]", "onnxruntime", "pillow"])\nfrom rembg import remove\nprint("RMBG / rembg ready for transparent PNG matting!")`,
     },
+    video_to_gif: {
+      gpu: 'CPU',
+      code: `# 免费 CPU 视频转高清循环 GIF 检查（对应 /v1/images/tasks model="colab/video-to-gif"）\nimport subprocess\nprint(subprocess.check_output(["ffmpeg", "-version"]).decode().splitlines()[0])\nprint("FFmpeg palettegen/paletteuse ready (0 CU on CPU)!")`,
+    },
+    kokoro_tts: {
+      gpu: 'CPU',
+      code: `# 免费 CPU 跑 Kokoro-82M 极速自然旁白（对应 /v1/audio/speech model="colab/kokoro-tts"）\nimport subprocess, sys\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "kokoro>=0.9.2", "soundfile", "misaki[zh]"])\nfrom kokoro import KPipeline\nprint("Kokoro-82M ready (CPU 1~2s TTS)!")`,
+    },
+    music_acestep: {
+      gpu: 'T4',
+      code: `# ACE-Step 带歌词人声音乐生成检查（对应 /v1/audio/tasks model="colab/music-acestep"）\nimport subprocess, sys, torch\nprint("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/ace-step/ACE-Step.git"])\nprint("ACE-Step ready (20s full vocal song on T4)!")`,
+    },
+    sdxl_lightning: {
+      gpu: 'T4',
+      code: `# SDXL-Lightning 4 步极速生图检查（对应 /v1/images/tasks model="colab/sdxl-lightning"）\nimport subprocess, sys, torch\nprint("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "diffusers", "transformers", "accelerate", "safetensors", "huggingface_hub"])\nprint("SDXL-Lightning 4-step ready (2~4s per 1024px image on T4)!")`,
+    },
+    ltx_video: {
+      gpu: 'T4',
+      code: `# LTX-Video 2B 极速分镜视频检查（对应 /v1/videos model="colab/ltx-video"）\nimport subprocess, sys, torch\nprint("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "diffusers>=0.32.0", "transformers", "accelerate", "sentencepiece", "imageio[ffmpeg]"])\nprint("LTX-Video 2B ready (20~40s storyboard clips on T4)!")`,
+    },
   };
 
   function applyColabPreset(key) {
