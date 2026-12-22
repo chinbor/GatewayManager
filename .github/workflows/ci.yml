@@ -11,8 +11,8 @@ permissions:
 
 jobs:
   test-and-lint:
-    name: Unit Tests & Syntax Check
-    runs-on: ubuntu-latest
+    name: Unit Tests & Syntax Check (Windows)
+    runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
