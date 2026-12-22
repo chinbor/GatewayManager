@@ -36,6 +36,27 @@ _GATEWAY_FOLDER_NAMES: dict[str, str] = {
     "muse2api": "muse2api",
 }
 
+COMMON_LOCAL_PROXIES: tuple[tuple[str, int, str], ...] = (
+    ("127.0.0.1", 7897, "Clash Verge / Mihomo"),
+    ("127.0.0.1", 7890, "Clash"),
+    ("127.0.0.1", 10808, "v2rayN (10808)"),
+    ("127.0.0.1", 10809, "v2rayN HTTP (10809)"),
+)
+
+
+def detect_local_proxies(timeout: float = 0.25) -> list[dict[str, Any]]:
+    """探测常见本机代理端口（7897 / 7890 / 10808 / 10809）。"""
+    found: list[dict[str, Any]] = []
+    for host, port, label in COMMON_LOCAL_PROXIES:
+        if _tcp_reachable(host, port, timeout=timeout):
+            found.append({
+                "url": f"http://{host}:{port}",
+                "host": host,
+                "port": port,
+                "label": label,
+            })
+    return found
+
 
 def resolve_python_runtime(app_dir: str, gateway_folder: str = "") -> dict[str, str]:
     """按优先级解析可用 Python 运行时：网关独立 .venv > 内置便携 runtime/python > 根目录 .venv > 系统 PATH。"""
@@ -191,12 +212,19 @@ def run_preflight_checks(
                 "hint": "",
             })
         else:
+            detected = detect_local_proxies()
+            if detected:
+                cand_str = "、".join(f"{d['url']} ({d['label']})" for d in detected[:3])
+                hint = f"检测到可用本机代理：{cand_str}。请点击顶部「⚙ 设置」一键切换。"
+            else:
+                hint = "如本机需要代理访问 Google 服务，请先启动代理客户端，或在顶部「⚙ 设置」中修改/留空代理地址。"
             checks.append({
                 "id": "proxy",
                 "name": "本地代理连通性",
                 "status": "warn",
                 "detail": f"未检测到监听中的本地代理（{p_host}:{p_port}）。",
-                "hint": "如本机需要代理访问 Google 服务，请先启动代理客户端，或通过环境变量 GM_PROXY_URL 指定代理地址。",
+                "hint": hint,
+                "detected_proxies": detected,
             })
     else:
         checks.append({

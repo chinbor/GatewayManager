@@ -14,6 +14,9 @@ on:
 permissions:
   contents: write
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   build-windows:
     name: Build Windows All-in-One Package
@@ -163,8 +166,11 @@ jobs:
           $sitePkg = Join-Path $pyRuntime "Lib\site-packages"
           New-Item -ItemType Directory -Force -Path $sitePkg | Out-Null
           @('import os, sys', '_cwd = os.getcwd()', 'if _cwd and _cwd not in sys.path: sys.path.insert(0, _cwd)') | Set-Content -Encoding utf8 -Path (Join-Path $sitePkg "sitecustomize.py")
+          # 过滤可选的 playwright（~43MB，Flow2API 已做优雅降级，且无内置 Chromium 时默认不启用）以大幅瘦身安装包
+          $flowSlimReq = Join-Path $env:TEMP "flow2api-slim-requirements.txt"
+          Get-Content "gateways/Flow2API/requirements.txt" | Where-Object { $_ -notmatch '^\s*playwright\b' } | Set-Content -Encoding utf8 -Path $flowSlimReq
           python -m pip install --target $sitePkg --no-warn-script-location --no-compile `
-            -r "gateways/Flow2API/requirements.txt" `
+            -r $flowSlimReq `
             -r "gateways/muse2api/requirements.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

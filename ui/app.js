@@ -634,6 +634,9 @@ let stateData = null;
 
   function openAlertSettingsModal() {
     const d = stateData || {};
+    document.getElementById('cfgProxyUrl').value = d.proxy_url ?? '';
+    const hint = document.getElementById('proxyDetectHint');
+    if (hint) { hint.style.display = 'none'; hint.textContent = ''; }
     document.getElementById('cfgNotifyEnabled').checked = d.notify_enabled !== false;
     document.getElementById('cfgLowCreditWarn').value = d.low_credit_warn ?? 200;
     document.getElementById('cfgCookieExpireDays').value = d.cookie_expire_warn_days ?? 7;
@@ -641,8 +644,42 @@ let stateData = null;
     document.getElementById('alertSettingsModal').classList.add('show');
   }
 
+  async function detectLocalProxy() {
+    const btn = document.getElementById('btnDetectProxy');
+    const hint = document.getElementById('proxyDetectHint');
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch('/api/proxy/detect');
+      const d = await r.json();
+      const list = d.detected || [];
+      if (list.length > 0) {
+        document.getElementById('cfgProxyUrl').value = list[0].url;
+        if (hint) {
+          hint.style.display = 'block';
+          hint.style.color = '#059669';
+          hint.textContent = '✅ 已探测并填入：' + list.map(x => `${x.url} (${x.label})`).join(' / ');
+        }
+      } else {
+        if (hint) {
+          hint.style.display = 'block';
+          hint.style.color = '#d97706';
+          hint.textContent = '⚠️ 未探测到常见代理端口（7897 / 7890 / 10808 / 10809），可手动输入或留空直连。';
+        }
+      }
+    } catch (e) {
+      if (hint) {
+        hint.style.display = 'block';
+        hint.style.color = '#dc2626';
+        hint.textContent = '探测失败：' + e;
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   async function saveAlertSettings() {
     const payload = {
+      proxy_url: (document.getElementById('cfgProxyUrl').value || '').trim(),
       notify_enabled: !!document.getElementById('cfgNotifyEnabled').checked,
       low_credit_warn: Math.max(0, parseInt(document.getElementById('cfgLowCreditWarn').value || '0', 10) || 0),
       cookie_expire_warn_days: Math.max(0, parseInt(document.getElementById('cfgCookieExpireDays').value || '0', 10) || 0),
@@ -650,8 +687,9 @@ let stateData = null;
     };
     const r = await postJson('/api/settings', payload);
     if (r.status) applyState(r.status, true);
-    toast(r.message || '预警设置已保存');
+    toast(r.message || '设置已保存');
     closeModal('alertSettingsModal');
+    refreshPreflight(true);
   }
 
   const COLAB_PRESETS = {

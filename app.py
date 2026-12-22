@@ -28,7 +28,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from core import account_probe, account_sync, admin_auth, colab_client, colab_voice_clone, health_check_runner, log_manager, model_catalog, model_health, model_tester, preflight, updater, v1_gateway
+from core import account_probe, account_sync, admin_auth, colab_client, colab_voice_clone, config as gm_config, health_check_runner, log_manager, model_catalog, model_health, model_tester, preflight, v1_gateway
 from core.config import APP_DIR, BUNDLE_DIR, gateway_path, load_services
 
 MANAGER_DIR = APP_DIR
@@ -56,7 +56,6 @@ _STATE_LOCK = threading.Lock()
 _STATE_SEQ = 1
 _RUNTIME_CACHE: dict[str, dict[str, Any]] = {}
 _ACCOUNT_CACHE: dict[str, dict[str, Any]] = {}
-_VERSION_CACHE: dict[str, dict[str, Any]] = {}
 _PENDING_ACTION: dict[str, str] = {}
 
 _USER_STOPPED: set[str] = set()
@@ -76,7 +75,7 @@ _SETTINGS: dict[str, Any] = {
     "low_credit_warn": 200,
     "cookie_expire_warn_days": 7,
     "colab_idle_stop_minutes": 30,
-    "auto_update_check_hours": 24,
+    "proxy_url": PROXY_URL,
     # 聚合网关（/v1）鉴权：require_v1_auth 为 False 时保持旧行为（不校验）
     "require_v1_auth": True,
     "v1_api_key": "",
@@ -149,7 +148,19 @@ def _save_settings() -> None:
         pass
 
 
+def _apply_proxy_url(new_proxy: str) -> None:
+    """同步更新内存与各子模块的本地代理地址（留空表示直连）。"""
+    global PROXY_URL
+    cleaned = str(new_proxy or "").strip()
+    PROXY_URL = cleaned
+    gm_config.PROXY_URL = cleaned
+    _SETTINGS["proxy_url"] = cleaned
+    _ACCOUNT_SYNC.default_proxy_url = cleaned
+    _COLAB_CLIENT.proxy_url = cleaned
+
+
 _load_settings()
+_apply_proxy_url(str(_SETTINGS.get("proxy_url") if "proxy_url" in _SETTINGS else PROXY_URL))
 
 
 def _ensure_v1_api_key() -> str:
@@ -539,85 +550,6 @@ def _refresh_accounts_once() -> None:
             _notify_tray("⚡ Colab 空闲自动释放", f"{em} 已空闲超过 {idle_min} 分钟，已自动停止 GPU 会话。")
 
 
-def _refresh_local_versions_once() -> None:
-    for svc in SERVICES:
-        sid = svc["id"]
-        vs = svc.get("version_source") or {}
-        vtype = vs.get("type")
-        cur = _VERSION_CACHE.get(sid) or {}
-        local_ver = cur.get("local_version", "-")
-        local_commit = cur.get("local_commit")
-        built_commit = cur.get("built_commit", "")
-        needs_rebuild = False
-        try:
-            if vtype == "git":
-                repo_dir = os.path.join(WORKSPACE_DIR, vs["dir_rel"])
-                commit = subprocess.check_output(
-                    ["git", "-C", repo_dir, "rev-parse", "--short", "HEAD"],
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
-                ).strip()
-                local_commit = commit
-                local_ver = f"git@{commit}"
-                vjson = vs.get("version_json_rel")
-                if vjson and os.path.isfile(os.path.join(WORKSPACE_DIR, vjson)):
-                    with open(os.path.join(WORKSPACE_DIR, vjson), encoding="utf-8") as f:
-                        vd = json.load(f)
-                        if vd.get("version"):
-                            local_ver = f"v{vd['version']} ({commit})"
-                elif vs.get("build_kind"):
-                    built_commit = updater.get_built_commit(repo_dir)
-                    exe_abs = os.path.join(WORKSPACE_DIR, vs.get("exe_rel") or "")
-                    needs_rebuild = (not os.path.isfile(exe_abs)) or (
-                        not updater.commits_match(built_commit, commit)
-                    )
-                    if not needs_rebuild:
-                        local_ver = f"编译@{commit}"
-                    elif built_commit:
-                        local_ver = f"编译@{built_commit[:7]}→源码@{commit}"
-                    else:
-                        local_ver = f"源码@{commit}(待编译)"
-            elif vtype == "github_release":
-                log_rel = vs.get("log_rel")
-                ver = None
-                if log_rel and os.path.isfile(os.path.join(WORKSPACE_DIR, log_rel)):
-                    with open(os.path.join(WORKSPACE_DIR, log_rel), "r", encoding="utf-8", errors="ignore") as f:
-                        ms = re.findall(r"版本=(v?\d+\.\d+\.\d+)", f.read())
-                        if ms:
-                            ver = ms[-1]
-                if not ver:
-                    readme_rel = vs.get("readme_rel")
-                    if readme_rel and os.path.isfile(os.path.join(WORKSPACE_DIR, readme_rel)):
-                        with open(os.path.join(WORKSPACE_DIR, readme_rel), "r", encoding="utf-8", errors="ignore") as f:
-                            m = re.search(r"当前版本：(v?\d+\.\d+\.\d+)", f.read())
-                            if m:
-                                ver = m.group(1)
-                local_ver = ver or "本地版"
-        except Exception:
-            pass
-
-        has_upd = bool(cur.get("has_update"))
-        upd_msg = cur.get("update_message", "")
-        if needs_rebuild and not has_upd:
-            has_upd = True
-            upd_msg = f"待编译 ({local_commit})"
-
-        _VERSION_CACHE[sid] = {
-            **cur,
-            "type": vtype,
-            "repo": vs.get("repo"),
-            "can_git_pull": vtype == "git",
-            "can_align": bool(cur.get("can_align")),
-            "local_version": local_ver,
-            "local_commit": local_commit,
-            "built_commit": built_commit,
-            "needs_rebuild": needs_rebuild,
-            "has_update": has_upd,
-            "update_message": upd_msg,
-        }
-
-
 def _suppress_wails_tray_icons() -> None:
     """移除 AIStudio2API / Gemini2API (Wails 打包版) 在系统托盘注册的多余图标，仅保留后台服务运行。"""
     try:
@@ -729,26 +661,8 @@ def _check_watchdog() -> None:
             _notify_tray("🛡 进程守护自动自愈", f"检测到 {svc['name']} 意外退出，已自动重新拉起。")
 
 
-def _auto_check_remote_updates() -> None:
-    """每日一次后台自动检查更新，有新版本时托盘提醒（不打扰、不自动拉取）。"""
-    try:
-        before = {sid: (v or {}).get("remote_version") for sid, v in _VERSION_CACHE.items()}
-        check_remote_updates(None)
-        newly = []
-        for svc in SERVICES:
-            sid = svc["id"]
-            v = _VERSION_CACHE.get(sid) or {}
-            if v.get("has_update") and v.get("remote_version") != before.get(sid):
-                newly.append(f"{svc['name']} → {v.get('remote_version')}")
-        if newly:
-            _notify_tray("⬆ 发现新版本", "、".join(newly) + "。打开管家点击更新。")
-    except Exception:
-        pass
-
-
 def _background_monitor_loop() -> None:
     log_manager.append_event("GatewayManager 后台监控线程启动")
-    _refresh_local_versions_once()
     _refresh_runtime_once()
     _suppress_wails_tray_icons()
     last_wails_pids = tuple((_RUNTIME_CACHE.get(sid) or {}).get("pid") for sid in ("aistudio2api", "gemini2api"))
@@ -756,9 +670,6 @@ def _background_monitor_loop() -> None:
     threading.Thread(target=lambda: _refresh_model_summary_once(force=True), daemon=True).start()
     threading.Thread(target=lambda: _COLAB_CLIENT.refresh_all_accounts(force=False), daemon=True).start()
     _rotate_logs_if_needed(force_trim=False)
-    # 启动 5 分钟后首查，之后按设置项 auto_update_check_hours（默认 24h，0 为关闭）定时查更新
-    _UPDATE_CHECK_TICKS = 150
-    update_check_at = _UPDATE_CHECK_TICKS
     tick = 0
     while not _FORCE_EXIT:
         time.sleep(2.0)
@@ -798,10 +709,6 @@ def _background_monitor_loop() -> None:
             )
         if tick % 15 == 0:
             _rotate_logs_if_needed(force_trim=False)
-        hours = float(_SETTINGS.get("auto_update_check_hours") or 0)
-        if hours > 0 and tick >= update_check_at:
-            update_check_at = tick + max(300, int(hours * 1800))
-            threading.Thread(target=_auto_check_remote_updates, daemon=True).start()
 
 
 # ======================== 启停与版本更新 ========================
@@ -977,229 +884,6 @@ def control_service(service_id: str, action: str, by_watchdog: bool = False) -> 
     return False, f"未知操作: {action}"
 
 
-def check_remote_updates(service_id: str | None = None) -> dict[str, Any]:
-    """内置单仓模式已停用面板一键更新，统一由每日巡检雷达与仓库迭代推进。"""
-    return _VERSION_CACHE
-
-
-def pull_git_update(service_id: str) -> tuple[bool, str]:
-    return False, "已切换为内置单仓模式，请通过每日巡检雷达与仓库迭代统一更新"
-
-    repo_dir = os.path.join(WORKSPACE_DIR, vs["dir_rel"])
-    env = os.environ.copy()
-    env["HTTP_PROXY"] = PROXY_URL
-    env["HTTPS_PROXY"] = PROXY_URL
-    try:
-        prev_head = subprocess.check_output(
-            ["git", "-C", repo_dir, "rev-parse", "HEAD"],
-            text=True,
-            env=env,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        ).strip()
-        dirty = subprocess.check_output(
-            ["git", "-C", repo_dir, "status", "--porcelain"],
-            text=True,
-            env=env,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        ).strip()
-        stashed = False
-        if dirty:
-            st_res = subprocess.run(
-                ["git", "-C", repo_dir, "stash", "push", "-m", "manager-auto-stash"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=env,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-            stashed = "No local changes to save" not in (st_res.stdout or "")
-
-        upstream_branch = vs.get("upstream_branch") or "main"
-        remote_ref = f"origin/{upstream_branch}"
-        try:
-            subprocess.check_output(
-                ["git", "-C", repo_dir, "fetch", "origin", upstream_branch],
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=env,
-                timeout=45,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-        except subprocess.CalledProcessError as e:
-            if stashed:
-                subprocess.run(["git", "-C", repo_dir, "stash", "pop"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
-            return False, f"{svc['name']} 拉取失败: {updater.tail_of_output(e)}"
-
-        # preflight 三分类：快进 / 分叉 / 历史不相关，先诊断再动手
-        diag = updater.diagnose_update(repo_dir, remote_ref)
-        _VERSION_CACHE[service_id]["can_align"] = diag["kind"] in ("unrelated", "diverged")
-        if diag["kind"] == "unrelated":
-            if stashed:
-                subprocess.run(["git", "-C", repo_dir, "stash", "pop"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
-            return False, f"{svc['name']} 更新受阻: {diag['detail']}。可在检测更新里点「对齐远端」按钮处理"
-        if diag["kind"] == "diverged":
-            ok_bk, bk = updater.backup_branch(repo_dir, label="pre-update")
-            bk_note = f"已自动备份到 {bk}，" if ok_bk else ""
-            if stashed:
-                subprocess.run(["git", "-C", repo_dir, "stash", "pop"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
-            return False, f"{svc['name']} 更新受阻: {diag['detail']}。{bk_note}可先手动合并或用「对齐远端」按钮重置到远端"
-
-        out = subprocess.check_output(
-            ["git", "-C", repo_dir, "merge", "--no-edit", "--ff-only", remote_ref],
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-            timeout=45,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        ).strip()
-
-        if stashed:
-            pop_res = subprocess.run(
-                ["git", "-C", repo_dir, "stash", "pop"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=env,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-            if pop_res.returncode != 0:
-                return False, f"{svc['name']} 拉取成功，但本地补丁恢复冲突，请检查 {vs['dir_rel']}：{pop_res.stderr.strip()[:120]}"
-
-        cur_head = subprocess.check_output(
-            ["git", "-C", repo_dir, "rev-parse", "HEAD"],
-            text=True,
-            env=env,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        ).strip()
-
-        # 既没有新提交、也不需要重建时，不要白白断一次连接
-        built_before = updater.get_built_commit(repo_dir) if vs.get("build_kind") else ""
-        needs_build = bool(vs.get("build_kind")) and built_before != cur_head
-        if cur_head == prev_head and not needs_build:
-            _refresh_local_versions_once()
-            check_remote_updates(service_id)
-            return True, f"{svc['name']} 已是本地最新（{cur_head[:7]}），无需重建与重启"
-
-        if vs.get("build_kind"):
-            effective_prev = built_before or prev_head
-            force_fe = not bool(built_before)
-            was_running = bool((_RUNTIME_CACHE.get(svc["id"]) or {}).get("running"))
-            ok_build, msg_build = updater.build_go_gateway(
-                svc,
-                vs,
-                repo_dir,
-                WORKSPACE_DIR,
-                env,
-                was_running,
-                control_service,
-                prev_head=effective_prev,
-                cur_head=cur_head,
-                force_frontend=force_fe,
-            )
-            if not ok_build:
-                _refresh_local_versions_once()
-                check_remote_updates(service_id)
-                return False, f"{svc['name']} 源码已同步，但{msg_build}"
-        else:
-            # 非 Go 项目（Python）：源码拉下来不会自动生效，必须重启进程
-            was_running = bool((_RUNTIME_CACHE.get(svc["id"]) or {}).get("running"))
-            if was_running:
-                ok_restart, msg_restart = _restart_service_sync(svc)
-                if not ok_restart:
-                    _refresh_local_versions_once()
-                    check_remote_updates(service_id)
-                    return False, f"{svc['name']} 源码已更新，但{msg_restart}，请手动重启"
-
-        _refresh_local_versions_once()
-        check_remote_updates(service_id)
-        tail = out.splitlines()[-1] if out else "OK"
-        if vs.get("build_kind"):
-            return True, f"{svc['name']} 更新完成并已重启：{tail}"
-        if was_running:
-            return True, f"{svc['name']} 更新完成并已重启：{tail}"
-        return True, f"{svc['name']} 更新完成（服务未运行，下次启动生效）：{tail}"
-    except subprocess.CalledProcessError as e:
-        return False, f"{svc.get('name', '')} 更新失败: {updater.tail_of_output(e)}"
-    except Exception as e:
-        return False, f"更新失败: {e}"
-
-
-def align_git_remote(service_id: str) -> tuple[bool, str]:
-    """历史不相关（上游重置过仓库）时的一键对齐：内容一致才允许，先备份再对齐。"""
-    svc = next((s for s in SERVICES if s["id"] == service_id), None)
-    if not svc:
-        return False, "未知服务"
-    vs = svc.get("version_source") or {}
-    if vs.get("type") != "git":
-        return False, "不支持此操作"
-    repo_dir = os.path.join(WORKSPACE_DIR, vs["dir_rel"])
-    env = os.environ.copy()
-    env["HTTP_PROXY"] = PROXY_URL
-    env["HTTPS_PROXY"] = PROXY_URL
-    try:
-        upstream_branch = vs.get("upstream_branch") or "main"
-        subprocess.check_output(
-            ["git", "-C", repo_dir, "fetch", "origin", upstream_branch],
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-            timeout=45,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-    except subprocess.CalledProcessError as e:
-        return False, f"fetch 失败: {updater.tail_of_output(e)}"
-    ok, msg = updater.align_to_remote(repo_dir, f"origin/{upstream_branch}")
-    if ok and vs.get("build_kind"):
-        # 对齐后源码变了但 exe 还是旧的：复用编译链路重编译并重启，一次到底
-        built_before = updater.get_built_commit(repo_dir)
-        cur_head = subprocess.check_output(
-            ["git", "-C", repo_dir, "rev-parse", "HEAD"],
-            text=True,
-            env=env,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        ).strip()
-        if not updater.commits_match(built_before, cur_head):
-            was_running = bool((_RUNTIME_CACHE.get(svc["id"]) or {}).get("running"))
-            ok_build, msg_build = updater.build_go_gateway(
-                svc,
-                vs,
-                repo_dir,
-                WORKSPACE_DIR,
-                env,
-                was_running,
-                control_service,
-                prev_head=built_before or cur_head,
-                cur_head=cur_head,
-                force_frontend=not bool(built_before),
-            )
-            if not ok_build:
-                _refresh_local_versions_once()
-                check_remote_updates(service_id)
-                return False, f"{svc['name']} 对齐完成，但{msg_build}"
-            msg = f"{msg}；已重新编译并重启"
-    elif ok and not vs.get("build_kind"):
-        # 非 Go 项目：对齐后重启进程让新源码生效
-        was_running = bool((_RUNTIME_CACHE.get(svc["id"]) or {}).get("running"))
-        if was_running:
-            ok_restart, msg_restart = _restart_service_sync(svc)
-            if ok_restart:
-                msg = f"{msg}；已重启生效"
-            else:
-                msg = f"{msg}；但{msg_restart}，请手动重启"
-    _refresh_local_versions_once()
-    check_remote_updates(service_id)
-    prefix = f"{svc['name']} " if ok else ""
-    return ok, f"{prefix}{msg}"
-
-
 # ======================== 状态快照与深度过期巡检 ========================
 
 def deep_inspect_accounts() -> tuple[bool, str]:
@@ -1255,7 +939,6 @@ def get_fast_status() -> dict[str, Any]:
             "autostart": autostart,
             "watchdog_restarts": _WATCHDOG_RESTARTS.get(sid, 0),
             "account": _ACCOUNT_CACHE.get(sid) or {"state": "unknown", "summary": "检测中...", "detail": ""},
-            "version": _VERSION_CACHE.get(sid) or {"local_version": "-", "update_message": ""},
         })
 
     return {
@@ -1270,7 +953,7 @@ def get_fast_status() -> dict[str, Any]:
         "low_credit_warn": int(_SETTINGS.get("low_credit_warn") or 0),
         "cookie_expire_warn_days": int(_SETTINGS.get("cookie_expire_warn_days") or 0),
         "colab_idle_stop_minutes": int(_SETTINGS.get("colab_idle_stop_minutes") or 0),
-        "auto_update_check_hours": int(_SETTINGS.get("auto_update_check_hours") or 0),
+        "proxy_url": PROXY_URL,
         "total_log_mb": _TOTAL_LOG_MB,
         "model_total": int(_MODEL_SUMMARY_CACHE.get("total") or 0),
         "models_by_category": dict(_MODEL_SUMMARY_CACHE.get("by_category") or {}),
@@ -1390,6 +1073,14 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                 runtime_cache=rt_snap,
                 account_cache=acc_snap,
             ))
+            return
+
+        if path == "/api/proxy/detect":
+            self._send_json({
+                "ok": True,
+                "current": PROXY_URL,
+                "detected": preflight.detect_local_proxies(),
+            })
             return
 
         if path == "/api/v1-gateway":
@@ -1550,14 +1241,15 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                 "low_credit_warn",
                 "cookie_expire_warn_days",
                 "colab_idle_stop_minutes",
-                "auto_update_check_hours",
             ):
                 if k in payload:
                     _SETTINGS[k] = payload[k]
+            if "proxy_url" in payload:
+                _apply_proxy_url(str(payload.get("proxy_url") or "").strip())
             _save_settings()
             _bump_seq()
-            log_manager.append_event("已更新守护与预警设置")
-            self._send_json({"ok": True, "message": "守护设置已保存", "status": get_fast_status()})
+            log_manager.append_event("已更新系统与预警设置")
+            self._send_json({"ok": True, "message": "设置已保存", "status": get_fast_status()})
             return
 
         if path == "/api/v1-gateway/tasks/cancel":
@@ -1708,24 +1400,6 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             cnt, saved = _rotate_logs_if_needed(force_trim=True)
             msg = f"已裁剪 {cnt} 个大日志文件，释放 {saved} MB" if cnt else f"当前日志共 {_TOTAL_LOG_MB} MB，无需裁剪"
             self._send_json({"ok": True, "message": msg, "status": get_fast_status()})
-            return
-
-        if path == "/api/version/check":
-            sid = payload.get("id") or None
-            check_remote_updates(sid)
-            self._send_json({"ok": True, "message": "版本检查完成", "status": get_fast_status()})
-            return
-
-        if path == "/api/version/update":
-            sid = payload.get("id", "")
-            ok, msg = pull_git_update(sid)
-            self._send_json({"ok": ok, "message": msg, "status": get_fast_status()})
-            return
-
-        if path == "/api/version/align":
-            sid = payload.get("id", "")
-            ok, msg = align_git_remote(sid)
-            self._send_json({"ok": ok, "message": msg, "status": get_fast_status()})
             return
 
         if path == "/api/test-model":

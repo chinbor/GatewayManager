@@ -86,6 +86,24 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(ids["browser"], "warn")
             self.assertEqual(ids["proxy"], "warn")
 
+    def test_detect_local_proxies_and_hint(self):
+        with tempfile.TemporaryDirectory() as td:
+            services = [{"id": "flow2api", "name": "Flow2API", "port": 8009}]
+
+            def fake_tcp(host, port, timeout=0.6):
+                return port == 7890
+
+            with mock.patch.object(preflight, "_find_browser_path", return_value=("Google Chrome", "C:\\chrome.exe")), \
+                 mock.patch.object(preflight, "_tcp_reachable", side_effect=fake_tcp):
+                detected = preflight.detect_local_proxies()
+                self.assertEqual(len(detected), 1)
+                self.assertEqual(detected[0]["url"], "http://127.0.0.1:7890")
+                res = preflight.run_preflight_checks(app_dir=td, services=services, proxy_url="http://127.0.0.1:7897")
+            proxy_chk = next(c for c in res["checks"] if c["id"] == "proxy")
+            self.assertEqual(proxy_chk["status"], "warn")
+            self.assertIn("http://127.0.0.1:7890", proxy_chk["hint"])
+            self.assertEqual(len(proxy_chk["detected_proxies"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
