@@ -125,37 +125,67 @@ def collect_upstream_repo(
 ) -> dict[str, Any]:
     repo = item["repo"]
     branch = item.get("branch") or "main"
+    synced_sha = str(item.get("synced_sha") or "").strip()
+    watch_paths = [str(p).strip().lower() for p in (item.get("watch_paths") or []) if str(p).strip()]
     since_iso = since.strftime("%Y-%m-%dT%H:%M:%SZ")
     result: dict[str, Any] = {
         "id": item.get("id") or repo,
         "name": item.get("name") or repo,
         "repo": repo,
         "branch": branch,
+        "synced_sha": synced_sha,
+        "mode": "compare" if synced_sha else "since",
+        "ahead_by": 0,
         "commits": [],
+        "changed_files": [],
+        "watched_files": [],
         "releases": [],
         "error": "",
     }
-    try:
-        q = urllib.parse.urlencode({"sha": branch, "since": since_iso, "per_page": 30})
-        commits = _gh_api_get(f"/repos/{repo}/commits?{q}", token=token)
-        if isinstance(commits, list):
-            for c in commits:
-                sha = str(c.get("sha") or "")[:7]
-                commit_obj = c.get("commit") or {}
-                msg_first = str(commit_obj.get("message") or "").splitlines()[0].strip()
-                author = str(((commit_obj.get("author") or {}).get("name")) or "")
-                date = str(((commit_obj.get("author") or {}).get("date")) or "")
-                html_url = str(c.get("html_url") or f"https://github.com/{repo}/commit/{sha}")
-                result["commits"].append({
-                    "sha": sha,
-                    "title": msg_first,
-                    "author": author,
-                    "date": date,
-                    "url": html_url,
-                    "high_signal": _is_high_signal_commit(msg_first),
-                })
-    except Exception as exc:
-        result["error"] = f"commits fetch failed: {exc}"
+
+    def _parse_commit(c: dict[str, Any]) -> dict[str, Any]:
+        sha = str(c.get("sha") or "")[:7]
+        commit_obj = c.get("commit") or {}
+        msg_first = str(commit_obj.get("message") or "").splitlines()[0].strip()
+        author = str(((commit_obj.get("author") or {}).get("name")) or "")
+        date = str(((commit_obj.get("author") or {}).get("date")) or "")
+        html_url = str(c.get("html_url") or f"https://github.com/{repo}/commit/{sha}")
+        return {
+            "sha": sha,
+            "title": msg_first,
+            "author": author,
+            "date": date,
+            "url": html_url,
+            "high_signal": _is_high_signal_commit(msg_first),
+        }
+
+    used_compare = False
+    if synced_sha:
+        try:
+            cmp_data = _gh_api_get(f"/repos/{repo}/compare/{synced_sha}...{branch}", token=token)
+            if isinstance(cmp_data, dict) and "commits" in cmp_data:
+                used_compare = True
+                result["ahead_by"] = int(cmp_data.get("ahead_by") or 0)
+                raw_commits = list(cmp_data.get("commits") or [])
+                raw_commits.reverse()  # 最新提交排前
+                result["commits"] = [_parse_commit(c) for c in raw_commits[:30]]
+                files = [str(f.get("filename") or "") for f in (cmp_data.get("files") or []) if isinstance(f, dict) and f.get("filename")]
+                result["changed_files"] = files[:40]
+                if watch_paths:
+                    result["watched_files"] = [fn for fn in files if any(wp in fn.lower() for wp in watch_paths)][:20]
+        except Exception as exc:
+            result["mode"] = "since_fallback"
+            result["error"] = f"compare({synced_sha}...{branch}) failed, fallback to time window: {exc}"
+
+    if not used_compare:
+        try:
+            q = urllib.parse.urlencode({"sha": branch, "since": since_iso, "per_page": 30})
+            commits = _gh_api_get(f"/repos/{repo}/commits?{q}", token=token)
+            if isinstance(commits, list):
+                result["commits"] = [_parse_commit(c) for c in commits]
+                result["ahead_by"] = len(result["commits"])
+        except Exception as exc:
+            result["error"] = f"commits fetch failed: {exc}"
 
     try:
         rels = _gh_api_get(f"/repos/{repo}/releases?per_page=5", token=token)
@@ -327,13 +357,19 @@ def render_markdown_report(snapshot: dict[str, Any]) -> str:
     for up in snapshot.get("upstreams") or []:
         commits = up.get("commits") or []
         rels = up.get("releases") or []
+        watched = up.get("watched_files") or []
+        changed = up.get("changed_files") or []
+        synced = up.get("synced_sha") or ""
         total_commits += len(commits)
         hs = sum(1 for c in commits if c.get("high_signal"))
         high_signal_commits += hs
-        badge = f"🔴 高信号 {hs} / 共 {len(commits)} 提交" if hs else (f"🟢 {len(commits)} 个新提交" if commits else "⚪ 无新提交")
-        lines.append(f"### {up['name']} (`{up['repo']}`) — {badge}")
+        base_tag = f" · 基线 `{synced}...{up.get('branch', 'main')}`" if synced else ""
+        badge = f"🔴 高信号 {hs} / 未同步 {len(commits)} 提交" if hs else (f"🟢 未同步 {len(commits)} 提交" if commits else "✅ 与 main 同步")
+        lines.append(f"### {up['name']} (`{up['repo']}`{base_tag}) — {badge}")
         if up.get("error"):
             lines.append(f"- ⚠️ 抓取异常：`{up['error']}`")
+        if watched:
+            lines.append(f"- 📂 命中关键源码路径（{len(watched)}/{len(changed)} 个变动文件）：`{'`, `'.join(watched[:8])}`" + (" ..." if len(watched) > 8 else ""))
         for r in rels:
             lines.append(f"- 🚀 新 Release：[{r['name']}]({r['url']}) (`{r['tag']}`)")
         for c in commits[:15]:

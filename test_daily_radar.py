@@ -52,6 +52,9 @@ class DailyRadarTests(unittest.TestCase):
                     "name": "Flow2API",
                     "repo": "TheSmallHanCat/flow2api",
                     "branch": "main",
+                    "synced_sha": "b9133d5",
+                    "changed_files": ["src/services/flow_frontend.py", "README.md"],
+                    "watched_files": ["src/services/flow_frontend.py"],
                     "commits": [
                         {
                             "sha": "a276555",
@@ -72,6 +75,8 @@ class DailyRadarTests(unittest.TestCase):
         md = daily_radar.render_markdown_report(snap)
         self.assertIn("Flow2API", md)
         self.assertIn("高信号 1", md)
+        self.assertIn("b9133d5...main", md)
+        self.assertIn("src/services/flow_frontend.py", md)
         self.assertIn("机器可读 JSON 快照", md)
         self.assertIn('"a276555"', md)
 

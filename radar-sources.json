@@ -9,6 +9,7 @@
       "name": "AIStudio2API",
       "repo": "Mag1cFall/AIStudio2API",
       "branch": "main",
+      "synced_sha": "e0f1c3a",
       "watch_paths": ["internal/", "api/", "models"]
     },
     {
@@ -16,6 +17,7 @@
       "name": "Gemini2API",
       "repo": "Mag1cFall/Gemini-Web2API",
       "branch": "main",
+      "synced_sha": "6d24335",
       "watch_paths": ["internal/", "api/", "models"]
     },
     {
@@ -23,6 +25,7 @@
       "name": "FlowMusic2API",
       "repo": "genz27/FlowMusic2API",
       "branch": "main",
+      "synced_sha": "5cbfe19",
       "watch_paths": ["internal/", "api/"]
     },
     {
@@ -30,6 +33,7 @@
       "name": "Flow2API",
       "repo": "TheSmallHanCat/flow2api",
       "branch": "main",
+      "synced_sha": "a276555",
       "watch_paths": ["src/services/", "src/core/", "src/api/"]
     },
     {
@@ -37,7 +41,8 @@
       "name": "Muse2API",
       "repo": "czg86389-hub/muse2api",
       "branch": "main",
-      "watch_paths": ["app/", "src/"]
+      "synced_sha": "3db24a1",
+      "watch_paths": ["app/", "src/", "engine.py", "proxy.py"]
     }
   ],
   "social_feeds": [
