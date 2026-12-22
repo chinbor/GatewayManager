@@ -155,6 +155,21 @@ class ColabStudioTests(unittest.TestCase):
         self.assertTrue(rv["videos"][0].startswith("data:video/mp4;base64,"))
         self.assertEqual(fake_vid.calls[0]["gpu"], "T4")
 
+    def test_colab_client_detects_bundled_embed_python_cli(self):
+        import os, tempfile
+        from core.colab_client import ColabClient
+
+        with tempfile.TemporaryDirectory() as td:
+            py_exe = os.path.join(td, "runtime", "python", "python.exe")
+            pkg_dir = os.path.join(td, "runtime", "python", "Lib", "site-packages", "colab_cli")
+            os.makedirs(pkg_dir, exist_ok=True)
+            with open(py_exe, "wb") as f:
+                f.write(b"MZ")
+            client = ColabClient(manager_dir=td, workspace_dir=td)
+            cmd = client._cli_cmd()
+            self.assertEqual(cmd[0], py_exe)
+            self.assertIn("colab_cli.cli", cmd[-1])
+
 
 if __name__ == "__main__":
     unittest.main()

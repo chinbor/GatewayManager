@@ -1347,6 +1347,13 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             })
             return
 
+        if path == "/api/colab/install":
+            ok, msg = _COLAB_CLIENT.install_cli()
+            if ok:
+                _bump_seq()
+            self._send_json({"ok": ok, "message": msg, "colab": _COLAB_CLIENT.get_fast_state()})
+            return
+
         if path == "/api/colab/login":
             em = str(payload.get("email") or "")
             ok, msg, auth_url = _COLAB_CLIENT.start_login(email=em)

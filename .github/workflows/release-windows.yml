@@ -171,12 +171,13 @@ jobs:
           Get-Content "gateways/Flow2API/requirements.txt" | Where-Object { $_ -notmatch '^\s*playwright\b' } | Set-Content -Encoding utf8 -Path $flowSlimReq
           python -m pip install --target $sitePkg --no-warn-script-location --no-compile `
             -r $flowSlimReq `
-            -r "gateways/muse2api/requirements.txt"
+            -r "gateways/muse2api/requirements.txt" `
+            google-colab-cli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          # Smoke-test embedded Python runtime against both Python gateways
+          # Smoke-test embedded Python runtime against both Python gateways and colab_cli
           $embedPy = (Resolve-Path (Join-Path $pyRuntime "python.exe")).Path
-          & $embedPy -c "import fastapi, uvicorn, aiosqlite, curl_cffi, httpx, requests, websocket, nodriver, tomli, bcrypt, prometheus_client; print('Embedded runtime OK')"
+          & $embedPy -c "import fastapi, uvicorn, aiosqlite, curl_cffi, httpx, requests, websocket, nodriver, tomli, bcrypt, prometheus_client, colab_cli; print('Embedded runtime OK')"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           Push-Location "$stage/gateways/Flow2API"

@@ -113,9 +113,11 @@ let stateData = null;
           <td><span style="font-size:11px;color:#94a3b8;">按需启停</span></td>
           <td>
             <div class="row-actions">
-              ${colab.authenticated
-                ? `<button class="btn btn-sm" onclick="refreshColabQuick()">刷新</button>`
-                : `<button class="btn btn-sm btn-success" onclick="triggerColabLogin()">登录</button>`
+              ${!colab.installed
+                ? `<button class="btn btn-sm btn-success" onclick="installColabCli(this)">⬇ 一键安装</button>`
+                : (colab.authenticated
+                    ? `<button class="btn btn-sm" onclick="refreshColabQuick()">刷新</button>`
+                    : `<button class="btn btn-sm btn-success" onclick="triggerColabLogin()">登录</button>`)
               }
               <button class="btn btn-sm btn-primary" onclick="openColabModal()">⚡ 算力台</button>
               ${colab.active_sessions > 0 ? `<button class="btn btn-sm btn-danger" onclick="stopAllColabSessions()">释放</button>` : ''}
@@ -1584,6 +1586,20 @@ curl ${base}/images/tasks/<任务id> \\
   async function onColabAccountChange() {
     currentColabEmail = getSelectedColabEmail();
     await refreshColabModal(true);
+  }
+
+  async function installColabCli(btn) {
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ 安装中...'; }
+    toast('正在一键安装 google-colab-cli，请稍候约 20~40 秒...');
+    try {
+      const d = await postJson('/api/colab/install', {});
+      toast(d.message || (d.ok ? '安装成功' : '安装失败'), !!d.ok);
+      pollStatus();
+    } catch (e) {
+      toast('安装请求异常: ' + e, false);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '⬇ 一键安装'; }
+    }
   }
 
   async function openColabModal() {

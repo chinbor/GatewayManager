@@ -69,15 +69,66 @@ class ColabClient:
         self._login_url = ""
         self._cli_path = self._find_cli()
 
-    def _find_cli(self) -> str:
+    def _cli_cmd(self) -> list[str]:
+        """解析可用的 colab CLI 启动命令（支持 .venv / 便携 runtime/python / 系统 PATH）。"""
         for cand in (
             os.path.join(self.manager_dir, ".venv", "Scripts", "colab.exe"),
+            os.path.join(self.manager_dir, "runtime", "python", "Scripts", "colab.exe"),
             os.path.join(self.workspace_dir, "gateways", "Flow2API", ".venv", "Scripts", "colab.exe"),
-            os.path.join(self.workspace_dir, "Gateway", "Flow2API", ".venv", "Scripts", "colab.exe"),
         ):
             if os.path.isfile(cand):
-                return cand
-        return shutil.which("colab") or ""
+                return [cand]
+        # Windows Release 便携嵌入式 Python（通过 --target 安装在 Lib/site-packages/colab_cli）
+        embed_py = os.path.join(self.manager_dir, "runtime", "python", "python.exe")
+        embed_pkg = os.path.join(self.manager_dir, "runtime", "python", "Lib", "site-packages", "colab_cli")
+        if os.path.isfile(embed_py) and os.path.isdir(embed_pkg):
+            return [embed_py, "-c", "import sys; from colab_cli.cli import main; sys.exit(main())"]
+        found = shutil.which("colab")
+        return [found] if found else []
+
+    def _find_cli(self) -> str:
+        cmd = self._cli_cmd()
+        return cmd[0] if cmd else ""
+
+    def install_cli(self) -> tuple[bool, str]:
+        """一键安装 google-colab-cli（优先安装到管家 .venv，兼容源码运行与便携目录）。"""
+        if self._cli_cmd():
+            return True, "google-colab-cli 已安装，无需重复安装"
+        import sys as _sys
+
+        py_cands = [
+            os.path.join(self.manager_dir, ".venv", "Scripts", "python.exe"),
+            os.path.join(self.workspace_dir, "gateways", "Flow2API", ".venv", "Scripts", "python.exe"),
+        ]
+        if not getattr(_sys, "frozen", False) and os.path.isfile(_sys.executable):
+            py_cands.append(_sys.executable)
+        sys_py = shutil.which("python") or shutil.which("python3")
+        if sys_py:
+            py_cands.append(sys_py)
+
+        py_exe = next((p for p in py_cands if p and os.path.isfile(p)), "")
+        if not py_exe:
+            return False, "未找到可用 Python 环境，请下载完整 Windows Release 安装包或先安装 Python 3.10+"
+        try:
+            res = subprocess.run(
+                [py_exe, "-m", "pip", "install", "-q", "google-colab-cli"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=self._build_env(),
+                timeout=180.0,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            if res.returncode != 0:
+                tail = _strip_ansi((res.stderr or res.stdout or "")[-300:])
+                return False, f"安装失败：{tail or f'exit {res.returncode}'}"
+            self._cli_path = self._find_cli()
+            if not self._cli_cmd():
+                return False, "pip 安装完成但未定位到 colab 可执行文件，请重启管家后重试"
+            return True, "google-colab-cli 一键安装成功！现在可以点击「登录」授权 Google Colab。"
+        except Exception as exc:
+            return False, f"安装异常：{exc}"
 
     def _build_env(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -196,11 +247,11 @@ class ColabClient:
         return bool(self._load_account_token(email))
 
     def _run_cmd_raw(self, args: list[str], timeout: float = 25.0) -> tuple[int, str]:
-        cli = self._find_cli()
-        if not cli:
+        cmd = self._cli_cmd()
+        if not cmd:
             return -1, "未安装 google-colab-cli"
         res = subprocess.run(
-            [cli, *args],
+            [*cmd, *args],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -377,8 +428,8 @@ class ColabClient:
         return self.get_fast_state(self._active_email)
 
     def start_login(self, email: str = "") -> tuple[bool, str, str]:
-        cli = self._find_cli()
-        if not cli:
+        cmd = self._cli_cmd()
+        if not cmd:
             return False, "未安装 google-colab-cli", ""
         target_email = self._resolve_email(email)
         self._active_email = target_email
@@ -397,7 +448,7 @@ class ColabClient:
         os.makedirs(self._account_dir(target_email), exist_ok=True)
         try:
             proc = subprocess.Popen(
-                [cli, "--config", self._state_path(target_email), "usage"],
+                [*cmd, "--config", self._state_path(target_email), "usage"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
