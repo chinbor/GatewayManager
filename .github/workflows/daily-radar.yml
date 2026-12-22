@@ -1,0 +1,40 @@
+name: Daily Radar
+
+on:
+  schedule:
+    # 每天 UTC 00:30（北京时间 08:30）自动巡检一次
+    - cron: "30 0 * * *"
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: "回溯小时数（留空使用 radar-sources.json 默认值 48）"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  collect-and-publish:
+    name: Collect Upstream, Issues & Social Signals
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Daily Radar and update board Issue
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_HOURS: ${{ github.event.inputs.hours }}
+        run: |
+          if [ -n "$INPUT_HOURS" ]; then
+            python scripts/daily_radar.py --config radar-sources.json --hours "$INPUT_HOURS" --upsert-issue
+          else
+            python scripts/daily_radar.py --config radar-sources.json --upsert-issue
+          fi

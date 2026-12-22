@@ -1,0 +1,61 @@
+{
+  "lookback_hours": 48,
+  "self_repo": "chinbor/GatewayManager",
+  "board_label": "radar/daily",
+  "board_title": "[Daily Radar] 上游网关更新、Issues 与多渠道用户反馈巡检看板",
+  "upstream_repos": [
+    {
+      "id": "aistudio2api",
+      "name": "AIStudio2API",
+      "repo": "Mag1cFall/AIStudio2API",
+      "branch": "main",
+      "watch_paths": ["internal/", "api/", "models"]
+    },
+    {
+      "id": "gemini2api",
+      "name": "Gemini2API",
+      "repo": "Mag1cFall/Gemini-Web2API",
+      "branch": "main",
+      "watch_paths": ["internal/", "api/", "models"]
+    },
+    {
+      "id": "flowmusic2api",
+      "name": "FlowMusic2API",
+      "repo": "genz27/FlowMusic2API",
+      "branch": "main",
+      "watch_paths": ["internal/", "api/"]
+    },
+    {
+      "id": "flow2api",
+      "name": "Flow2API",
+      "repo": "TheSmallHanCat/flow2api",
+      "branch": "main",
+      "watch_paths": ["src/services/", "src/core/", "src/api/"]
+    },
+    {
+      "id": "muse2api",
+      "name": "Muse2API",
+      "repo": "czg86389-hub/muse2api",
+      "branch": "main",
+      "watch_paths": ["app/", "src/"]
+    }
+  ],
+  "social_feeds": [
+    {
+      "id": "x-mentions-example",
+      "name": "X / Twitter 提及与评论（示例，填入 RSSHub / RSS 地址后启用）",
+      "type": "rss",
+      "url": "",
+      "keywords": ["GatewayManager"],
+      "enabled": false
+    },
+    {
+      "id": "community-feedback-example",
+      "name": "社区帖子 / 反馈表单 JSON Feed（示例，填入地址后启用）",
+      "type": "json_feed",
+      "url": "",
+      "keywords": [],
+      "enabled": false
+    }
+  ]
+}
