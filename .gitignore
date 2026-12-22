@@ -6,20 +6,20 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 
-# 本地运行态与测试产物
-.app-profile/
-profiles/
-browser-profiles/
-colab-accounts/
-logs/
-account-profiles.json
-model-health.json
-model-lifecycle.json
-v1-tasks.db
-v1-tasks.db-wal
-v1-tasks.db-shm
-test-results/
-settings.json
+# 本地运行态与测试产物（带前导 / 仅忽略仓库根目录，避免误伤 gateways/ 内同名源码目录）
+/.app-profile/
+/profiles/
+/browser-profiles/
+/colab-accounts/
+/logs/
+/account-profiles.json
+/model-health.json
+/model-lifecycle.json
+/v1-tasks.db
+/v1-tasks.db-wal
+/v1-tasks.db-shm
+/test-results/
+/settings.json
 *.log
 
 # 内置 gateways/ 下的运行态数据、凭证、日志、虚拟环境与编译产物（仅提交纯净源码，单层 * 避免误伤 internal/auth 等源码包）
