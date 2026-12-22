@@ -28,14 +28,14 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from core import account_probe, account_sync, admin_auth, colab_client, health_check_runner, log_manager, model_catalog, model_health, model_tester, updater, v1_gateway
-from core.config import gateway_path, load_services
+from core import account_probe, account_sync, admin_auth, colab_client, colab_voice_clone, health_check_runner, log_manager, model_catalog, model_health, model_tester, updater, v1_gateway
+from core.config import APP_DIR, BUNDLE_DIR, gateway_path, load_services
 
-MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
+MANAGER_DIR = APP_DIR
 WORKSPACE_DIR = MANAGER_DIR
-UI_DIR = os.path.join(MANAGER_DIR, "ui")
-LOGO_ICO_PATH = os.path.join(MANAGER_DIR, "logo.ico")
-LOGO_PNG_PATH = os.path.join(MANAGER_DIR, "logo.png")
+UI_DIR = os.path.join(BUNDLE_DIR, "ui") if os.path.isdir(os.path.join(BUNDLE_DIR, "ui")) else os.path.join(MANAGER_DIR, "ui")
+LOGO_ICO_PATH = os.path.join(BUNDLE_DIR, "logo.ico") if os.path.isfile(os.path.join(BUNDLE_DIR, "logo.ico")) else os.path.join(MANAGER_DIR, "logo.ico")
+LOGO_PNG_PATH = os.path.join(BUNDLE_DIR, "logo.png") if os.path.isfile(os.path.join(BUNDLE_DIR, "logo.png")) else os.path.join(MANAGER_DIR, "logo.png")
 STARTUP_DIR = os.path.join(
     os.environ.get("APPDATA", ""),
     r"Microsoft\Windows\Start Menu\Programs\Startup",
@@ -123,6 +123,7 @@ _COLAB_CLIENT = colab_client.ColabClient(
     proxy_url=PROXY_URL,
     emails_getter=lambda: [a["email"] for a in (_ACCOUNT_SYNC.list_state().get("accounts") or [])],
 )
+colab_voice_clone.set_colab_client(_COLAB_CLIENT)
 
 _WEBVIEW_WINDOW: Any = None
 _TRAY_ICON: Any = None

@@ -35,7 +35,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from core import account_probe, config as gm_config, model_catalog, model_health, model_tester
+from core import account_probe, colab_voice_clone, config as gm_config, model_catalog, model_health, model_tester
 
 # 按上游网关粒度的并发保护（如 flow2api 浏览器打码队列偏串行，限制为 1 并发自动排队）
 _GATEWAY_SEMAPHORES: dict[str, threading.Semaphore] = {
@@ -1805,6 +1805,34 @@ def audio_speech(
         return {"status": 400, "body": _error_body("input is required")}
     model_ref = str(payload.get("model") or "auto/tts-best").strip()
     voice = str(payload.get("voice") or "").strip()
+    ref_audio = str(payload.get("reference_audio") or "").strip()
+    ref_text = str(payload.get("reference_text") or "").strip()
+
+    # Colab 开源语音克隆路由（model="colab/voice-clone"|"auto/voice-clone" 或传入 reference_audio）
+    if model_ref.lower() in ("colab/voice-clone", "auto/voice-clone") or ref_audio:
+        gpu = str(payload.get("gpu") or "T4").strip()
+        email = str(payload.get("email") or "").strip()
+        clone_res = colab_voice_clone.synthesize_voice_clone(
+            text=text_input,
+            reference_audio=ref_audio,
+            reference_text=ref_text,
+            gpu=gpu,
+            email=email,
+        )
+        ok_clone = bool(clone_res.get("ok"))
+        st_code = int(clone_res.get("status") or (200 if ok_clone else 502))
+        record_metric(
+            "/v1/audio/speech",
+            "colab",
+            "colab/voice-clone",
+            ok_clone,
+            st_code,
+            (time.monotonic() - t0) * 1000,
+            error="" if ok_clone else str(clone_res.get("error") or ""),
+        )
+        if ok_clone:
+            return {"status": 200, "raw_bytes": clone_res["raw_bytes"], "content_type": clone_res.get("content_type") or "audio/wav"}
+        return {"status": st_code, "body": _error_body(str(clone_res.get("error") or "语音克隆失败"))}
     try:
         candidates = resolve_model_candidates(model_ref, services, get_api_key, runtime_cache=runtime_cache)
     except V1Error as e:

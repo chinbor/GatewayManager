@@ -1,8 +1,15 @@
 import json
 import os
+import sys
 from typing import Any
 
-APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# 兼容源码运行与 PyInstaller 打包后的便携目录（配置/数据库/gateways 始终落在 exe 同级目录）
+if getattr(sys, "frozen", False):
+    APP_DIR = os.path.dirname(os.path.abspath(sys.executable))
+    BUNDLE_DIR = getattr(sys, "_MEIPASS", APP_DIR)
+else:
+    APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    BUNDLE_DIR = APP_DIR
 WORKSPACE_DIR = APP_DIR
 GATEWAYS_DIR = os.path.join(APP_DIR, "gateways")
 SERVICES_JSON_PATH = os.path.join(APP_DIR, "services.json")
