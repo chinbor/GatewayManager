@@ -56,13 +56,21 @@ jobs:
           corepack enable
 
           # 1. Gemini2API (pnpm web build -> internal/webui/dist + pure Go build)
+          npm install -g pnpm
           Push-Location "gateways/Gemini2API/web"
           pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
+          if ((Test-Path "gateways/Gemini2API/web/dist") -and (-not (Get-ChildItem "gateways/Gemini2API/internal/webui/dist" -File -ErrorAction SilentlyContinue))) {
+            New-Item -ItemType Directory -Force -Path "gateways/Gemini2API/internal/webui/dist" | Out-Null
+            Copy-Item "gateways/Gemini2API/web/dist/*" "gateways/Gemini2API/internal/webui/dist/" -Recurse -Force
+          }
           Push-Location "gateways/Gemini2API"
           $env:CGO_ENABLED = "0"
           go build -trimpath -tags "production,nomsgpack" -ldflags "-s -w -H windowsgui" -o "gemini-web2api.exe" ./cmd/gemini-web2api
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
 
           # 2. FlowMusic2API (pure Go build ./cmd/server)
