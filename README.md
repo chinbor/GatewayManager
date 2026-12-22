@@ -18,10 +18,14 @@
 
 ## 核心特性
 
-- **多网关生命周期总控台**
-  - 一键启停与开机自启管理（支持 `AIStudio2API`、`Gemini2API`、`FlowMusic2API`、`Flow2API`、`muse2api` 等本地网关，可在 `services.json` 自由裁剪/扩展）。
-  - 看门狗进程自愈、大日志自动裁剪、上游 Git 更新检查与 Go 二进制重编译。
+- **All-in-One 多网关生命周期总控台**
+  - 内置 5 大 2API 网关源码（`AIStudio2API`、`Gemini2API`、`FlowMusic2API`、`Flow2API`、`muse2api`），Windows Release 安装包直接内置嵌入式 Python 3.12 与编译好的二进制，**零宿主机依赖解压即用**。
+  - 看门狗进程自愈、大日志自动裁剪、**首次启动环境自检（`🧪 自检`）**、**面板代理可视化配置与端口自动探测**（`7897 / 7890 / 10808 / 10809`）。
   - 桌面端原生 `pywebview` 窗口 + 系统托盘常驻（`--no-window` 支持静默隐藏，点击托盘随时唤出）。
+- **Colab 开源算力工具箱（11 个 `/v1` 虚拟模型，CPU 0 CU + T4 分层）**
+  - **免费 CPU（0 CU）**：`colab/video-to-gif`（高清循环 GIF）、`colab/kokoro-tts`（82M 极速旁白）、`colab/whisper-srt`（字级 SRT 字幕）、`colab/stem-split`（Demucs 人声分离）。
+  - **经济 T4**：`colab/voice-clone`（F5-TTS 音色克隆）、`colab/music-acestep`（带歌词人声歌曲）、`colab/sdxl-lightning`（4 步极速生图/LoRA）、`colab/ltx-video`（2B 极速分镜视频）、`colab/upscale-rife`（超分+补帧）、`colab/foley`（MMAudio 画面拟音）、`colab/rmbg`（透明 PNG 抠图）。
+  - 内置多账号 CU 监控与 **空闲自动释放守护**（默认 30 分钟自动销毁闲置 VM 防烧额度）。
 - **OpenAI 兼容统一多模态聚合层（`/v1/*`）**
   - 统一文本对话（真流式 SSE + 工具调用透传）、文/图生图、文/图/多图参考生视频、视频续写、AI 作曲、TTS 语音合成与 ASR 语音转写。
   - **跨平台媒体输出标准化**：自动代下载受限外链图片/音频为标准 `data:<mime>;base64,...`（支持 `response_format="url"` 透传），并将 MP4/M4A 音频自动转码为通用 MP3。
@@ -69,12 +73,19 @@
 
 ## 快速开始
 
-### 1. 环境要求
+### 方式一：下载 Windows 开箱即用安装包（推荐）
+
+前往 [GitHub Releases](https://github.com/chinbor/GatewayManager/releases) 下载最新版 `GatewayManager-v*-windows-amd64.zip`（内置 `GatewayManager.exe` + 5 大网关 + 嵌入式 Python 3.12 运行时，**无需安装 Python / Go / Node.js**）：
+
+1. 解压到短路径目录（如 `D:\GatewayManager`）；
+2. 双击 `GatewayManager.exe` 启动；
+3. 点击顶部 **`⚙ 设置` → `🔍 自动探测`** 确认本地代理，点击 **`🧪 自检`** 检查环境，在下方账号池点击 **一键登录 Google** 即可开始使用。
+
+### 方式二：从源码运行（开发者）
+
 - **Python 3.10+**（核心 HTTP 与 `/v1` 聚合层仅依赖标准库）
 - **可选依赖**（桌面窗口与托盘图标）：`pywebview`、`pystray`、`Pillow`
 - **可选工具**：`ffmpeg`（用于将 `.m4a` / MP4 容器音频自动转为通用 MP3，加入 `PATH` 即可自动识别）
-
-### 2. 安装与初始化配置
 
 ```bash
 git clone https://github.com/chinbor/GatewayManager.git
