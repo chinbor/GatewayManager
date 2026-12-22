@@ -22,23 +22,23 @@ test-results/
 settings.json
 *.log
 
-# 内置 gateways/ 下的运行态数据、凭证、日志、虚拟环境与编译产物（仅提交纯净源码）
-gateways/**/.venv/
-gateways/**/auth/
-gateways/**/data/
-gateways/**/tmp/
-gateways/**/runtime/
-gateways/**/.deps/
-gateways/**/.tools/
-gateways/**/.env
-gateways/**/config/setting.toml
+# 内置 gateways/ 下的运行态数据、凭证、日志、虚拟环境与编译产物（仅提交纯净源码，单层 * 避免误伤 internal/auth 等源码包）
+gateways/*/.venv/
+gateways/*/auth/
+gateways/*/data/
+gateways/*/tmp/
+gateways/*/runtime/
+gateways/*/.deps/
+gateways/*/.tools/
+gateways/*/.env
+gateways/*/config/setting.toml
 gateways/**/*.db
 gateways/**/*.db-wal
 gateways/**/*.db-shm
 gateways/**/*.exe
 gateways/**/*.exe.bak
-gateways/**/service.pid
-gateways/**/logs.txt
-gateways/**/后台导入说明.json
-gateways/**/Flow模型代号抓包结论.md
-gateways/**/使用说明.md
+gateways/*/service.pid
+gateways/*/logs.txt
+gateways/*/后台导入说明.json
+gateways/*/Flow模型代号抓包结论.md
+gateways/*/使用说明.md

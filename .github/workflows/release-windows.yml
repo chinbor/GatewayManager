@@ -27,10 +27,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Set up Go 1.24
+      - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: "1.25"
+          cache: false
 
       - name: Set up Node.js 20
         uses: actions/setup-node@v4
@@ -52,19 +53,27 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path "dist_stage/gateways" | Out-Null
+          corepack enable
 
-          # 1. AIStudio2API
+          # 1. AIStudio2API (npm web build + go build)
+          Push-Location "gateways/AIStudio2API/web"
+          npm ci --no-audit --no-fund
+          npm run build
+          Pop-Location
           Push-Location "gateways/AIStudio2API"
           go build -trimpath -ldflags "-s -w" -o "aistudio2api.exe" ./cmd/aistudio2api
           Pop-Location
 
-          # 2. Gemini2API
+          # 2. Gemini2API (pnpm web build + go build)
+          Push-Location "gateways/Gemini2API/web"
+          pnpm install --frozen-lockfile
+          pnpm run build
+          Pop-Location
           Push-Location "gateways/Gemini2API"
           go build -trimpath -ldflags "-s -w" -o "gemini-web2api.exe" ./cmd/gemini-web2api
           Pop-Location
 
-          # 3. FlowMusic2API
+          # 3. FlowMusic2API (pure Go build)
           Push-Location "gateways/FlowMusic2API"
           go build -trimpath -ldflags "-s -w" -o "flowmusic2api.exe" ./cmd/flowmusic2api
           Pop-Location
