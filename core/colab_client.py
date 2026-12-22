@@ -63,6 +63,7 @@ class ColabClient:
         self._version = ""
         self._active_email = ""
         self._per_account: dict[str, dict[str, Any]] = {}
+        self._last_activity: dict[str, float] = {}
         self._login_proc: subprocess.Popen[str] | None = None
         self._login_email = ""
         self._login_url = ""
@@ -494,11 +495,37 @@ class ColabClient:
         self.refresh_status(force=True, email=target_email)
         return rc == 0, out or (f"已释放 {target_email} 全部 Colab 会话" if rc == 0 else "停止会话失败")
 
+    def check_idle_auto_stop(self, idle_minutes: int) -> list[str]:
+        """空闲自动熔断防烧 CU：释放超过 idle_minutes 分钟无活动的活跃 Colab GPU 会话。"""
+        if not idle_minutes or idle_minutes <= 0:
+            return []
+        threshold = float(idle_minutes) * 60.0
+        now = time.monotonic()
+        to_stop: list[str] = []
+        with self._lock:
+            for em, cached in self._per_account.items():
+                if int(cached.get("active_sessions") or 0) <= 0:
+                    self._last_activity.pop(em, None)
+                    continue
+                last_ts = self._last_activity.setdefault(em, now)
+                if (now - last_ts) >= threshold:
+                    to_stop.append(em)
+        stopped: list[str] = []
+        for em in to_stop:
+            ok, _ = self.stop_all_sessions(email=em)
+            if ok:
+                stopped.append(em)
+                with self._lock:
+                    self._last_activity.pop(em, None)
+        return stopped
+
     def run_script(self, script_code: str, gpu: str = "", timeout: float = 180.0, email: str = "") -> dict[str, Any]:
         code_text = (script_code or "").strip()
         if not code_text:
             return {"ok": False, "error": "脚本内容不能为空"}
         target_email = self._resolve_email(email)
+        with self._lock:
+            self._last_activity[target_email] = time.monotonic()
         if not self._has_account_auth(target_email):
             return {"ok": False, "error": f"账号 {target_email} 尚未授权 Colab，请先点击「授权当前账号」"}
 

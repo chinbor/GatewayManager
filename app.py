@@ -75,6 +75,7 @@ _SETTINGS: dict[str, Any] = {
     # 阈值预警与定时检查配置
     "low_credit_warn": 200,
     "cookie_expire_warn_days": 7,
+    "colab_idle_stop_minutes": 30,
     "auto_update_check_hours": 24,
     # 聚合网关（/v1）鉴权：require_v1_auth 为 False 时保持旧行为（不校验）
     "require_v1_auth": True,
@@ -530,6 +531,11 @@ def _refresh_accounts_once() -> None:
         low_credit_warn=int(_SETTINGS.get("low_credit_warn") or 0),
         cookie_expire_warn_days=float(_SETTINGS.get("cookie_expire_warn_days") or 0),
     )
+    idle_min = int(_SETTINGS.get("colab_idle_stop_minutes") or 0)
+    if idle_min > 0:
+        for em in _COLAB_CLIENT.check_idle_auto_stop(idle_min):
+            log_manager.append_event(f"[Colab] {em} 会话空闲超过 {idle_min} 分钟，已自动释放防烧 CU")
+            _notify_tray("⚡ Colab 空闲自动释放", f"{em} 已空闲超过 {idle_min} 分钟，已自动停止 GPU 会话。")
 
 
 def _refresh_local_versions_once() -> None:
@@ -1209,6 +1215,11 @@ def deep_inspect_accounts() -> tuple[bool, str]:
         low_credit_warn=int(_SETTINGS.get("low_credit_warn") or 0),
         cookie_expire_warn_days=float(_SETTINGS.get("cookie_expire_warn_days") or 0),
     )
+    idle_min = int(_SETTINGS.get("colab_idle_stop_minutes") or 0)
+    if idle_min > 0:
+        for em in _COLAB_CLIENT.check_idle_auto_stop(idle_min):
+            log_manager.append_event(f"[Colab] {em} 会话空闲超过 {idle_min} 分钟，已自动释放防烧 CU")
+            _notify_tray("⚡ Colab 空闲自动释放", f"{em} 已空闲超过 {idle_min} 分钟，已自动停止 GPU 会话。")
     log_manager.append_event(msg, "INFO" if ok else "WARN")
     return ok, msg
 
@@ -1257,6 +1268,7 @@ def get_fast_status() -> dict[str, Any]:
         "notify_enabled": bool(_SETTINGS.get("notify_enabled", True)),
         "low_credit_warn": int(_SETTINGS.get("low_credit_warn") or 0),
         "cookie_expire_warn_days": int(_SETTINGS.get("cookie_expire_warn_days") or 0),
+        "colab_idle_stop_minutes": int(_SETTINGS.get("colab_idle_stop_minutes") or 0),
         "auto_update_check_hours": int(_SETTINGS.get("auto_update_check_hours") or 0),
         "total_log_mb": _TOTAL_LOG_MB,
         "model_total": int(_MODEL_SUMMARY_CACHE.get("total") or 0),
@@ -1523,6 +1535,7 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                 "v1_max_concurrent",
                 "low_credit_warn",
                 "cookie_expire_warn_days",
+                "colab_idle_stop_minutes",
                 "auto_update_check_hours",
             ):
                 if k in payload:

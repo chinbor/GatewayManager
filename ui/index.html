@@ -494,6 +494,10 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
         <span>Cookie 临期提醒天数（0 为关闭）</span>
         <input type="number" id="cfgCookieExpireDays" min="0" max="90" step="1" style="width:96px;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;">
       </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;color:#334155;">
+        <span>Colab 空闲自动释放防烧 CU（分钟，0 为关闭）</span>
+        <input type="number" id="cfgColabIdleStop" min="0" max="360" step="5" style="width:96px;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;">
+      </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
         <button class="btn btn-sm" onclick="closeModal('alertSettingsModal')">取消</button>
         <button class="btn btn-sm btn-primary" onclick="saveAlertSettings()">💾 保存设置</button>

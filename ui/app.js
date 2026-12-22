@@ -637,6 +637,7 @@ let stateData = null;
     document.getElementById('cfgNotifyEnabled').checked = d.notify_enabled !== false;
     document.getElementById('cfgLowCreditWarn').value = d.low_credit_warn ?? 200;
     document.getElementById('cfgCookieExpireDays').value = d.cookie_expire_warn_days ?? 7;
+    document.getElementById('cfgColabIdleStop').value = d.colab_idle_stop_minutes ?? 30;
     document.getElementById('alertSettingsModal').classList.add('show');
   }
 
@@ -645,6 +646,7 @@ let stateData = null;
       notify_enabled: !!document.getElementById('cfgNotifyEnabled').checked,
       low_credit_warn: Math.max(0, parseInt(document.getElementById('cfgLowCreditWarn').value || '0', 10) || 0),
       cookie_expire_warn_days: Math.max(0, parseInt(document.getElementById('cfgCookieExpireDays').value || '0', 10) || 0),
+      colab_idle_stop_minutes: Math.max(0, parseInt(document.getElementById('cfgColabIdleStop').value || '0', 10) || 0),
     };
     const r = await postJson('/api/settings', payload);
     if (r.status) applyState(r.status, true);
