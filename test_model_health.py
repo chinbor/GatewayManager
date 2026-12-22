@@ -108,6 +108,19 @@ class ModelHealthTests(unittest.TestCase):
         self.assertFalse(result['ok'])
         self.assertEqual(model_health.read(), {})
 
+    def test_classify_error_410_and_observe_deprecated_lifecycle(self):
+        self.assertEqual(model_health.classify_error(410, 'Gone'), 'deprecated')
+        self.assertEqual(model_health.classify_error(400, '{"code":"model_deprecated"}'), 'deprecated')
+        lifecycle_file = str(Path(self.temp.name) / 'lifecycle.json')
+        with patch.object(model_health, 'LIFECYCLE_PATH', lifecycle_file):
+            res = model_health.observe_outcome(
+                'flow2api', 'veo-3.1-fast', False, 410, 'Model has been retired'
+            )
+            self.assertEqual(res.get('action'), 'auto_disabled')
+            self.assertFalse(model_health.is_circuit_open('flow2api', 'veo-3.1-fast'))
+            lc = model_health.read_lifecycle()
+            self.assertEqual(lc['flow2api/veo-3.1-fast']['state'], 'auto_disabled')
+
 
 if __name__ == '__main__':
     unittest.main()

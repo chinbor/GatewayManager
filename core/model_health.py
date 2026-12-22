@@ -22,6 +22,7 @@ _CIRCUIT_BREAKERS: dict[tuple[str, str], dict] = {}
 
 _DEPRECATED_PATTERNS = (
     'deprecated_model_key',
+    'model_deprecated',
     'unknown_model_key',
     'model_not_found',
     'no such model',
@@ -70,6 +71,8 @@ _TRANSIENT_PATTERNS = (
 def classify_error(status: int, error_text: str) -> str:
     """将上游错误分类为 deprecated / requires_pro / transient / other。"""
     low = (error_text or '').lower()
+    if status == 410:
+        return 'deprecated'
     if any(p in low for p in _DEPRECATED_PATTERNS):
         return 'deprecated'
     if status == 404 and any(k in low for k in ('model', 'not found', 'unknown', 'unsupported')):

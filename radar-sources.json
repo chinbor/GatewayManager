@@ -10,7 +10,11 @@
       "repo": "Mag1cFall/AIStudio2API",
       "branch": "main",
       "synced_sha": "e0f1c3a",
-      "watch_paths": ["internal/", "api/", "models"]
+      "watch_paths": [
+        "internal/",
+        "api/",
+        "models"
+      ]
     },
     {
       "id": "gemini2api",
@@ -18,7 +22,11 @@
       "repo": "Mag1cFall/Gemini-Web2API",
       "branch": "main",
       "synced_sha": "6d24335",
-      "watch_paths": ["internal/", "api/", "models"]
+      "watch_paths": [
+        "internal/",
+        "api/",
+        "models"
+      ]
     },
     {
       "id": "flowmusic2api",
@@ -26,23 +34,35 @@
       "repo": "genz27/FlowMusic2API",
       "branch": "main",
       "synced_sha": "5cbfe19",
-      "watch_paths": ["internal/", "api/"]
+      "watch_paths": [
+        "internal/",
+        "api/"
+      ]
     },
     {
       "id": "flow2api",
       "name": "Flow2API",
       "repo": "TheSmallHanCat/flow2api",
       "branch": "main",
-      "synced_sha": "a276555",
-      "watch_paths": ["src/services/", "src/core/", "src/api/"]
+      "synced_sha": "d3cf8d3",
+      "watch_paths": [
+        "src/services/",
+        "src/core/",
+        "src/api/"
+      ]
     },
     {
       "id": "muse2api",
       "name": "Muse2API",
       "repo": "czg86389-hub/muse2api",
       "branch": "main",
-      "synced_sha": "3db24a1",
-      "watch_paths": ["app/", "src/", "engine.py", "proxy.py"]
+      "synced_sha": "82576f3",
+      "watch_paths": [
+        "app/",
+        "src/",
+        "engine.py",
+        "proxy.py"
+      ]
     }
   ],
   "social_feeds": [
@@ -51,7 +71,9 @@
       "name": "X / Twitter 提及与评论（示例，填入 RSSHub / RSS 地址后启用）",
       "type": "rss",
       "url": "",
-      "keywords": ["GatewayManager"],
+      "keywords": [
+        "GatewayManager"
+      ],
       "enabled": false
     },
     {
