@@ -35,7 +35,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from core import account_probe, colab_voice_clone, config as gm_config, model_catalog, model_health, model_tester, v1_task_store
+from core import account_probe, colab_studio, colab_voice_clone, config as gm_config, model_catalog, model_health, model_tester, v1_task_store
 
 # 按上游网关粒度的并发保护（如 flow2api 浏览器打码队列偏串行，限制为 1 并发自动排队）
 _GATEWAY_SEMAPHORES: dict[str, threading.Semaphore] = {
@@ -535,6 +535,15 @@ def aggregate_models(
             }
         )
 
+    # 追加 Colab 开源算力虚拟模型（补齐 5 个商业网关缺口：语音克隆 / 字幕 / 超分补帧 / 拟音 / 人声分离 / 抠图）
+    for cm in colab_studio.list_virtual_models():
+        cid = cm["id"]
+        is_pinned = _in_model_set("colab", cid, cid, pinned)
+        if not is_pinned and _is_model_disabled("colab", cid, cid, disabled):
+            continue
+        published_ids.add(cid)
+        data.append(cm)
+
     return {"object": "list", "data": alias_items + data}
 
 
@@ -647,6 +656,11 @@ def resolve_model_candidates(
             raise V1Error(503, f"no available target model for alias: {ref}")
         collected.sort(key=lambda x: (x[0], x[1], x[2]))
         return [(sid, real_mid, model_catalog.classify_model_meta(sid, real_mid, desc)) for _, _, _, sid, real_mid, desc in collected]
+
+    if colab_studio.is_colab_model(ref):
+        norm_ref = ref.lower()
+        meta = next((m for m in colab_studio.list_virtual_models() if m["id"] == norm_ref), {"id": norm_ref, "gateway": "colab"})
+        return [("colab", norm_ref, meta)]
 
     if "/" in ref:
         sid, _, mid = ref.partition("/")
@@ -831,6 +845,10 @@ def normalize_media_params(
         "keep_url": keep_url,
         "n": n_val,
         "max_audios": n_val if kind == "audio" else 0,
+        "reference_audio": str(payload.get("reference_audio") or payload.get("audio") or "").strip(),
+        "fps": int(payload.get("fps") or 0) if str(payload.get("fps") or "").isdigit() else 0,
+        "gpu": str(payload.get("gpu") or "").strip(),
+        "email": str(payload.get("email") or "").strip(),
     }
 
 
@@ -1531,7 +1549,10 @@ def _run_task(
         final_sid, final_mid = service_id, model
         used_failover = idx > 0
         try:
-            res = _execute(
+            if service_id == "colab":
+                res = colab_studio.execute_colab_task(kind, model, params)
+            else:
+                res = _execute(
                 service_id,
                 model,
                 prompt,
@@ -1833,6 +1854,17 @@ def audio_transcriptions(
     if not audio_bytes:
         return {"status": 400, "body": _error_body("audio file is required")}
     ref = (model_ref or "gemini-transcribe-1").strip()
+    if ref.lower() in ("colab/whisper-srt", "auto/whisper-srt"):
+        w_res = colab_studio.run_whisper_srt(audio_bytes, content_type=content_type, language="")
+        if w_res.get("ok"):
+            body = dict(w_res.get("body") or {})
+            body["gateway"] = {"service": "colab", "model": "colab/whisper-srt"}
+            record_metric("/v1/audio/transcriptions", "colab", "colab/whisper-srt", True, 200, (time.monotonic() - t0) * 1000)
+            return {"status": 200, "body": body}
+        err_msg = str(w_res.get("error") or "Colab Whisper 字幕生成失败")
+        code = int(w_res.get("status") or 502)
+        record_metric("/v1/audio/transcriptions", "colab", "colab/whisper-srt", False, code, (time.monotonic() - t0) * 1000, error=err_msg)
+        return {"status": code, "body": _error_body(err_msg)}
     try:
         candidates = resolve_model_candidates(ref, services, get_api_key, runtime_cache=runtime_cache)
     except V1Error as e:

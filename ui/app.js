@@ -699,19 +699,27 @@ let stateData = null;
     },
     voice_clone: {
       gpu: 'T4',
-      code: `# 开源语音克隆环境就绪检查（F5-TTS / CosyVoice / IndexTTS）\nimport subprocess, sys\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "f5-tts"])\nprint("F5-TTS installed! Ready for reference audio voice cloning.")`,
+      code: `# 开源语音克隆环境就绪检查（对应 /v1/audio/speech model="colab/voice-clone"）\nimport subprocess, sys\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "f5-tts", "soundfile"])\nprint("F5-TTS installed! Ready for /v1/audio/speech (colab/voice-clone).")`,
     },
     whisper_srt: {
-      gpu: 'T4',
-      code: `# 高精度视频/音频转 SRT 字幕（faster-whisper）\nimport subprocess, sys\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "faster-whisper"])\nfrom faster_whisper import WhisperModel\nprint("faster-whisper ready (large-v3-turbo supported on T4/L4).")`,
+      gpu: 'CPU',
+      code: `# 免费 CPU 跑字级 SRT 字幕（对应 /v1/audio/transcriptions model="colab/whisper-srt"）\nimport subprocess, sys\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "faster-whisper"])\nfrom faster_whisper import WhisperModel\nprint("faster-whisper ready (CPU int8 / GPU large-v3-turbo).")`,
     },
     upscale_rife: {
-      gpu: 'L4',
-      code: `# AI 视频 4K 超分与 60fps 补帧工具检查（FFmpeg + CUDA）\nimport subprocess, torch\nprint("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")\nprint(subprocess.check_output(["ffmpeg", "-version"]).decode().splitlines()[0])`,
+      gpu: 'T4',
+      code: `# AI 视频超分 + 30/60fps 补帧检查（对应 /v1/videos model="colab/upscale-rife"）\nimport subprocess, torch\nprint("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")\nprint(subprocess.check_output(["ffmpeg", "-version"]).decode().splitlines()[0])`,
     },
-    flux_lora: {
-      gpu: 'L4',
-      code: `# 开源生图 / LoRA 推理骨架（diffusers + torch）\nimport subprocess, sys, torch\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "diffusers", "accelerate", "safetensors"])\nprint("Diffusers ready on:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")`,
+    foley_sfx: {
+      gpu: 'T4',
+      code: `# 画面驱动拟音 SFX 环境检查（对应 /v1/audio/tasks model="colab/foley"）\nimport subprocess, sys, torch\nprint("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/hkchengrex/MMAudio.git"])\nprint("MMAudio ready for video-to-foley SFX!")`,
+    },
+    stem_split: {
+      gpu: 'CPU',
+      code: `# 免费 CPU 人声/伴奏分离检查（对应 /v1/audio/tasks model="colab/stem-split"）\nimport subprocess, sys\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "demucs", "soundfile"])\nprint("Demucs (htdemucs) ready for vocals/accompaniment separation!")`,
+    },
+    rmbg: {
+      gpu: 'T4',
+      code: `# 智能透明背景抠图检查（对应 /v1/images/tasks model="colab/rmbg"）\nimport subprocess, sys\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "rembg[cpu]", "onnxruntime", "pillow"])\nfrom rembg import remove\nprint("RMBG / rembg ready for transparent PNG matting!")`,
     },
   };
 

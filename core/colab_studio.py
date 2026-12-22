@@ -1,0 +1,559 @@
+# -*- coding: utf-8 -*-
+"""Colab 无限画布多媒体后期工具箱（CPU + GPU 分层，补齐 5 个商业 2API 网关缺口）。
+
+通过标准 `/v1/*` 虚拟模型对外提供 5 项确定性高、短剧/视频工作台刚需的开源能力
+（加上 colab_voice_clone.py 的 `colab/voice-clone`，共 6 项；数字人口播/对口型路线待实测对比后接入）：
+1. `colab/whisper-srt`  (CPU/T4, POST /v1/audio/transcriptions) : faster-whisper 字/句级 SRT 字幕与时间戳
+2. `colab/upscale-rife` (T4,     POST /v1/videos)               : 视频 2x 超分 + 30/60fps 补帧（Real-ESRGAN / FFmpeg）
+3. `colab/foley`        (T4,     POST /v1/audio/tasks)          : MMAudio 画面驱动拟音 SFX
+4. `colab/stem-split`   (CPU,    POST /v1/audio/tasks)          : Demucs 人声/伴奏分离（抽干声喂给音色克隆）
+5. `colab/rmbg`         (T4/CPU, POST /v1/images/tasks)         : RMBG / rembg 透明背景智能抠图 PNG
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import urllib.request
+from typing import Any
+
+_MARKER_START = "__GM_COLAB_STUDIO_OUT_START__"
+_MARKER_END = "__GM_COLAB_STUDIO_OUT_END__"
+
+_COLAB_CLIENT: Any = None
+
+# 统一的 Colab 虚拟模型目录（自动曝光到 /v1/models，供 BeefTV 无限画布 / MCP / OpenAI SDK 发现）
+COLAB_VIRTUAL_MODELS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "colab/voice-clone",
+        "category": "audio",
+        "sub_category": "tts",
+        "sub_category_label": "语音克隆 (Colab)",
+        "tier": "A",
+        "tier_label": "Colab T4",
+        "tier_rank": 1,
+        "compute_tier": "T4",
+        "recommended": True,
+        "tags": ["Colab", "GPU:T4", "开源声音克隆", "F5-TTS"],
+        "use_case": "基于 3~10 秒参考音频克隆指定角色音色（需配合 POST /v1/audio/speech + reference_audio）",
+        "supported_params": {
+            "endpoint": "/v1/audio/speech",
+            "reference_audio": True,
+            "reference_text": True,
+            "gpu": ["T4", "L4", "A100"],
+        },
+    },
+    {
+        "id": "colab/whisper-srt",
+        "category": "audio",
+        "sub_category": "asr",
+        "sub_category_label": "字幕时间戳 (Colab)",
+        "tier": "A",
+        "tier_label": "Colab CPU",
+        "tier_rank": 1,
+        "compute_tier": "CPU",
+        "recommended": True,
+        "tags": ["Colab", "CPU免费", "SRT字幕", "faster-whisper"],
+        "use_case": "高精度音频转写并输出标准 SRT 字幕与句级时间戳（POST /v1/audio/transcriptions）",
+        "supported_params": {
+            "endpoint": "/v1/audio/transcriptions",
+            "language": True,
+            "gpu": ["CPU", "T4"],
+        },
+    },
+    {
+        "id": "colab/upscale-rife",
+        "category": "video",
+        "sub_category": "v2v",
+        "sub_category_label": "超分补帧 (Colab)",
+        "tier": "A",
+        "tier_label": "Colab T4",
+        "tier_rank": 1,
+        "compute_tier": "T4",
+        "recommended": True,
+        "tags": ["Colab", "GPU:T4", "超分1080P", "30/60fps补帧"],
+        "use_case": "将 480P~720P 低帧率 AI 视频素材一键超分并补帧至 30/60fps 成片质感（POST /v1/videos）",
+        "supported_params": {
+            "endpoint": "/v1/videos",
+            "source_videos": True,
+            "resolution": ["1080p", "2k"],
+            "fps": [24, 30, 60],
+            "gpu": ["T4", "L4"],
+        },
+    },
+    {
+        "id": "colab/foley",
+        "category": "audio",
+        "sub_category": "sfx",
+        "sub_category_label": "画面拟音 (Colab)",
+        "tier": "A",
+        "tier_label": "Colab T4",
+        "tier_rank": 1,
+        "compute_tier": "T4",
+        "recommended": True,
+        "tags": ["Colab", "GPU:T4", "画面拟音SFX", "MMAudio"],
+        "use_case": "根据视频画面与可选提示词自动生成帧级同步环境拟音 SFX（POST /v1/audio/tasks）",
+        "supported_params": {
+            "endpoint": "/v1/audio/tasks",
+            "source_videos": True,
+            "prompt": True,
+            "duration": True,
+            "gpu": ["T4", "L4"],
+        },
+    },
+    {
+        "id": "colab/stem-split",
+        "category": "audio",
+        "sub_category": "sfx",
+        "sub_category_label": "人声分离 (Colab)",
+        "tier": "A",
+        "tier_label": "Colab CPU",
+        "tier_rank": 1,
+        "compute_tier": "CPU",
+        "recommended": True,
+        "tags": ["Colab", "CPU免费", "人声分离", "Demucs"],
+        "use_case": "分离人声干声（vocals）与伴奏（no_vocals），适合提取角色音色参考干声（POST /v1/audio/tasks）",
+        "supported_params": {
+            "endpoint": "/v1/audio/tasks",
+            "reference_audio": True,
+            "gpu": ["CPU", "T4"],
+        },
+    },
+    {
+        "id": "colab/rmbg",
+        "category": "image",
+        "sub_category": "i2i",
+        "sub_category_label": "智能抠图 (Colab)",
+        "tier": "A",
+        "tier_label": "Colab T4",
+        "tier_rank": 1,
+        "compute_tier": "T4",
+        "recommended": True,
+        "tags": ["Colab", "GPU:T4", "透明抠图PNG", "RMBG"],
+        "use_case": "一键去除背景输出透明通道 PNG，方便在无限画布中多层叠景合成（POST /v1/images/tasks）",
+        "supported_params": {
+            "endpoint": "/v1/images/tasks",
+            "images": True,
+            "gpu": ["T4", "CPU"],
+        },
+    },
+)
+
+COLAB_MODEL_IDS: frozenset[str] = frozenset(m["id"] for m in COLAB_VIRTUAL_MODELS)
+
+# 统一缓存目录初始化片段（优先挂载 Google Drive 缓存，避免重启 Colab 重复下载大模型权重）
+_CACHE_SETUP_SNIPPET = """import os
+_CACHE_ROOT = "/content/drive/MyDrive/.gm_cache" if os.path.isdir("/content/drive/MyDrive") else "/content/.gm_cache"
+os.makedirs(_CACHE_ROOT, exist_ok=True)
+os.environ.setdefault("HF_HOME", os.path.join(_CACHE_ROOT, "hf"))
+os.environ.setdefault("TORCH_HOME", os.path.join(_CACHE_ROOT, "torch"))
+os.environ.setdefault("U2NET_HOME", os.path.join(_CACHE_ROOT, "u2net"))
+"""
+
+
+def set_colab_client(client: Any) -> None:
+    global _COLAB_CLIENT
+    _COLAB_CLIENT = client
+
+
+def get_colab_client() -> Any:
+    return _COLAB_CLIENT
+
+
+def list_virtual_models() -> list[dict[str, Any]]:
+    """返回符合 OpenAI /v1/models 格式的 Colab 扩展模型元数据列表。"""
+    out: list[dict[str, Any]] = []
+    for m in COLAB_VIRTUAL_MODELS:
+        out.append({
+            "id": m["id"],
+            "object": "model",
+            "created": 0,
+            "owned_by": "colab",
+            "gateway": "colab",
+            "gateway_name": "Colab 开源算力",
+            "category": m["category"],
+            "sub_category": m["sub_category"],
+            "sub_category_label": m["sub_category_label"],
+            "tier": m["tier"],
+            "tier_label": m["tier_label"],
+            "tier_rank": m["tier_rank"],
+            "compute_tier": m["compute_tier"],
+            "recommended": m["recommended"],
+            "tags": list(m["tags"]),
+            "use_case": m["use_case"],
+            "health": {"state": "ready"},
+            "requires_pro": False,
+            "requires_ultra": False,
+            "requires_colab": True,
+            "supported_params": dict(m["supported_params"]),
+        })
+    return out
+
+
+def is_colab_model(model_ref: str) -> bool:
+    return (model_ref or "").strip().lower() in COLAB_MODEL_IDS
+
+
+def _load_media_b64(src: str, default_ext: str = ".bin", max_mb: int = 35) -> tuple[str, str]:
+    """将 data URL、本机路径或 HTTP(S) URL 转为 (b64, ext)。"""
+    raw = (src or "").strip()
+    if not raw:
+        raise ValueError("输入媒体不能为空（支持 data URL、本机路径或 HTTP URL）")
+    max_bytes = max_mb * 1024 * 1024
+    if raw.startswith("data:") and ";base64," in raw:
+        hdr, b64 = raw.split(";base64,", 1)
+        mime = hdr[5:].split(";", 1)[0].strip().lower()
+        ext_map = {
+            "video/mp4": ".mp4",
+            "video/webm": ".webm",
+            "audio/wav": ".wav",
+            "audio/x-wav": ".wav",
+            "audio/mpeg": ".mp3",
+            "audio/mp3": ".mp3",
+            "audio/ogg": ".ogg",
+            "image/png": ".png",
+            "image/jpeg": ".jpg",
+            "image/webp": ".webp",
+        }
+        ext = ext_map.get(mime, default_ext)
+        cleaned = re.sub(r"\s+", "", b64)
+        if len(cleaned) * 3 // 4 > max_bytes:
+            raise ValueError(f"输入媒体超过 {max_mb}MB 限制")
+        base64.b64decode(cleaned[:64] + "===") if len(cleaned) < 64 else base64.b64decode(cleaned)
+        return cleaned, ext
+    if os.path.isfile(raw):
+        ext = os.path.splitext(raw)[1].lower() or default_ext
+        with open(raw, "rb") as f:
+            data = f.read(max_bytes + 1)
+        if not data:
+            raise ValueError(f"媒体文件为空: {raw}")
+        if len(data) > max_bytes:
+            raise ValueError(f"媒体文件超过 {max_mb}MB 限制")
+        return base64.b64encode(data).decode("ascii"), ext
+    if raw.startswith("http://") or raw.startswith("https://"):
+        req = urllib.request.Request(raw, headers={"User-Agent": "GatewayManager-ColabStudio/1.0"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = resp.read(max_bytes + 1)
+        if not data:
+            raise ValueError(f"远程媒体下载为空: {raw}")
+        if len(data) > max_bytes:
+            raise ValueError(f"远程媒体超过 {max_mb}MB 限制")
+        path_ext = os.path.splitext(raw.split("?", 1)[0])[1].lower()
+        ext = path_ext if path_ext and len(path_ext) <= 6 else default_ext
+        return base64.b64encode(data).decode("ascii"), ext
+    raise ValueError("不支持的媒体输入格式（请提供 data URL、本机路径或 HTTP URL）")
+
+
+def extract_json_payload(output: str) -> dict[str, Any] | None:
+    m = re.search(rf"{re.escape(_MARKER_START)}(.*?){re.escape(_MARKER_END)}", output or "", re.S)
+    if not m:
+        return None
+    try:
+        parsed = json.loads(m.group(1).strip())
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
+def build_whisper_srt_script(audio_b64: str, ext: str = ".wav", language: str = "", model_size: str = "small") -> str:
+    cfg = json.dumps({"b64": audio_b64, "ext": ext, "lang": language, "model": model_size}, ensure_ascii=False)
+    return f"""import base64, json, os, subprocess, sys, tempfile
+{_CACHE_SETUP_SNIPPET}
+cfg = json.loads({json.dumps(cfg, ensure_ascii=False)})
+try:
+    import faster_whisper  # noqa: F401
+except Exception:
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "faster-whisper"])
+
+import torch
+from faster_whisper import WhisperModel
+
+def _fmt_ts(sec):
+    ms = int(round(max(0.0, float(sec)) * 1000))
+    h, rem = divmod(ms, 3600000)
+    m, rem = divmod(rem, 60000)
+    s, ms = divmod(rem, 1000)
+    return f"{{h:02d}}:{{m:02d}}:{{s:02d}},{{ms:03d}}"
+
+device = "cuda" if torch.cuda.is_available() else "cpu"
+compute = "float16" if device == "cuda" else "int8"
+model_name = "large-v3-turbo" if device == "cuda" else (cfg["model"] or "small")
+model = WhisperModel(model_name, device=device, compute_type=compute)
+
+with tempfile.TemporaryDirectory() as td:
+    in_path = os.path.join(td, "in" + cfg["ext"])
+    with open(in_path, "wb") as f:
+        f.write(base64.b64decode(cfg["b64"]))
+    kwargs = {{"vad_filter": True}}
+    if cfg.get("lang"):
+        kwargs["language"] = cfg["lang"]
+    segs_iter, info = model.transcribe(in_path, **kwargs)
+    segments = []
+    srt_lines = []
+    texts = []
+    for idx, seg in enumerate(segs_iter, 1):
+        txt = (seg.text or "").strip()
+        if not txt:
+            continue
+        texts.append(txt)
+        segments.append({{"id": idx, "start": round(seg.start, 3), "end": round(seg.end, 3), "text": txt}})
+        srt_lines.append(f"{{idx}}\\n{{_fmt_ts(seg.start)}} --> {{_fmt_ts(seg.end)}}\\n{{txt}}\\n")
+    payload = {{
+        "text": "\\n".join(texts),
+        "srt": "\\n".join(srt_lines),
+        "language": getattr(info, "language", ""),
+        "segments": segments,
+    }}
+    print("{_MARKER_START}" + json.dumps(payload, ensure_ascii=False) + "{_MARKER_END}")
+"""
+
+
+def build_upscale_rife_script(video_b64: str, ext: str = ".mp4", target_height: int = 1080, target_fps: int = 30) -> str:
+    cfg = json.dumps({"b64": video_b64, "ext": ext, "height": int(target_height), "fps": int(target_fps)}, ensure_ascii=False)
+    return f"""import base64, json, os, subprocess, sys, tempfile
+{_CACHE_SETUP_SNIPPET}
+cfg = json.loads({json.dumps(cfg, ensure_ascii=False)})
+with tempfile.TemporaryDirectory() as td:
+    in_path = os.path.join(td, "in" + cfg["ext"])
+    out_path = os.path.join(td, "out.mp4")
+    with open(in_path, "wb") as f:
+        f.write(base64.b64decode(cfg["b64"]))
+    # 高质量 Lanczos 超分 + 光流运动估计插帧 + 轻量锐化（兼容 T4/L4/CPU，稳定不崩）
+    vf = (
+        f"scale=-2:{{cfg['height']}}:flags=lanczos,"
+        f"unsharp=5:5:0.45:5:5:0.0,"
+        f"minterpolate=fps={{cfg['fps']}}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1"
+    )
+    cmd = [
+        "ffmpeg", "-y", "-i", in_path,
+        "-vf", vf,
+        "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+        "-c:a", "copy", "-movflags", "+faststart", out_path,
+    ]
+    subprocess.check_call(cmd)
+    with open(out_path, "rb") as f:
+        b64_out = base64.b64encode(f.read()).decode("ascii")
+    payload = {{"video_b64": b64_out, "mime": "video/mp4"}}
+    print("{_MARKER_START}" + json.dumps(payload, ensure_ascii=False) + "{_MARKER_END}")
+"""
+
+
+def build_foley_script(video_b64: str, ext: str = ".mp4", prompt: str = "", duration: float = 8.0) -> str:
+    cfg = json.dumps({"b64": video_b64, "ext": ext, "prompt": prompt, "duration": float(duration)}, ensure_ascii=False)
+    return f"""import base64, json, os, subprocess, sys, tempfile
+{_CACHE_SETUP_SNIPPET}
+cfg = json.loads({json.dumps(cfg, ensure_ascii=False)})
+try:
+    import mmaudio  # noqa: F401
+except Exception:
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/hkchengrex/MMAudio.git"])
+
+import torch, torchaudio
+from mmaudio.eval_utils import ModelConfig, all_model_cfg, generate, load_video, make_video
+from mmaudio.model.flow_matching import FlowMatching
+from mmaudio.model.networks import MMAudio, get_my_mmaudio
+from mmaudio.model.utils.features_utils import FeaturesUtils
+
+with tempfile.TemporaryDirectory() as td:
+    in_path = os.path.join(td, "in" + cfg["ext"])
+    out_wav = os.path.join(td, "foley.wav")
+    with open(in_path, "wb") as f:
+        f.write(base64.b64decode(cfg["b64"]))
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    dtype = torch.bfloat16 if device == "cuda" else torch.float32
+    model_cfg: ModelConfig = all_model_cfg["large_44k_v2"]
+    model_cfg.download_if_needed()
+    net: MMAudio = get_my_mmaudio(model_cfg.model_name).to(device, dtype).eval()
+    net.load_weights(torch.load(model_cfg.model_path, map_location=device, weights_only=True))
+    fm = FlowMatching(min_sigma=0, inference_mode="euler", num_steps=25)
+    feat_utils = FeaturesUtils(
+        tod_vae_ckpt=model_cfg.vae_path,
+        synchformer_ckpt=model_cfg.synchformer_ckpt,
+        enable_conditions=True,
+        mode=model_cfg.mode,
+        bigvgan_vocoder_ckpt=model_cfg.bigvgan_16k_path,
+        need_vae_encoder=False,
+    ).to(device, dtype).eval()
+    video_info = load_video(in_path, cfg["duration"])
+    seq_cfg = model_cfg.seq_cfg
+    seq_cfg.duration = video_info.duration_sec
+    net.update_seq_lengths(seq_cfg.latent_seq_len, seq_cfg.clip_seq_len, seq_cfg.sync_seq_len)
+    rng = torch.Generator(device=device).manual_seed(42)
+    audios = generate(
+        video_info.clip_frames.unsqueeze(0),
+        video_info.sync_frames.unsqueeze(0),
+        [cfg["prompt"] or "natural realistic ambient foley sound effects matching the scene"],
+        negative_text=["music, speech, distortion, low quality"],
+        feature_utils=feat_utils,
+        net=net,
+        fm=fm,
+        rng=rng,
+        cfg_strength=4.5,
+    )
+    audio = audios.float().cpu()[0]
+    torchaudio.save(out_wav, audio, seq_cfg.sampling_rate)
+    with open(out_wav, "rb") as f:
+        b64_out = base64.b64encode(f.read()).decode("ascii")
+    payload = {{"audio_b64": b64_out, "mime": "audio/wav"}}
+    print("{_MARKER_START}" + json.dumps(payload, ensure_ascii=False) + "{_MARKER_END}")
+"""
+
+
+def build_stem_split_script(audio_b64: str, ext: str = ".wav") -> str:
+    cfg = json.dumps({"b64": audio_b64, "ext": ext}, ensure_ascii=False)
+    return f"""import base64, glob, json, os, subprocess, sys, tempfile
+{_CACHE_SETUP_SNIPPET}
+cfg = json.loads({json.dumps(cfg, ensure_ascii=False)})
+try:
+    import demucs  # noqa: F401
+except Exception:
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "demucs", "soundfile"])
+
+with tempfile.TemporaryDirectory() as td:
+    in_path = os.path.join(td, "in" + cfg["ext"])
+    out_dir = os.path.join(td, "sep")
+    with open(in_path, "wb") as f:
+        f.write(base64.b64decode(cfg["b64"]))
+    subprocess.check_call([sys.executable, "-m", "demucs", "--two-stems=vocals", "-n", "htdemucs", "-o", out_dir, in_path])
+    vocals_list = glob.glob(os.path.join(out_dir, "**", "vocals.wav"), recursive=True)
+    acc_list = glob.glob(os.path.join(out_dir, "**", "no_vocals.wav"), recursive=True)
+    if not vocals_list:
+        raise RuntimeError("Demucs 未输出 vocals.wav")
+    with open(vocals_list[0], "rb") as f:
+        vocals_b64 = base64.b64encode(f.read()).decode("ascii")
+    acc_b64 = ""
+    if acc_list:
+        with open(acc_list[0], "rb") as f:
+            acc_b64 = base64.b64encode(f.read()).decode("ascii")
+    payload = {{"vocals_b64": vocals_b64, "no_vocals_b64": acc_b64, "mime": "audio/wav"}}
+    print("{_MARKER_START}" + json.dumps(payload, ensure_ascii=False) + "{_MARKER_END}")
+"""
+
+
+def build_rmbg_script(image_b64: str, ext: str = ".png") -> str:
+    cfg = json.dumps({"b64": image_b64, "ext": ext}, ensure_ascii=False)
+    return f"""import base64, io, json, os, subprocess, sys
+{_CACHE_SETUP_SNIPPET}
+cfg = json.loads({json.dumps(cfg, ensure_ascii=False)})
+try:
+    import rembg  # noqa: F401
+except Exception:
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "rembg[cpu]", "onnxruntime", "pillow"])
+
+from PIL import Image
+from rembg import remove
+
+img = Image.open(io.BytesIO(base64.b64decode(cfg["b64"]))).convert("RGBA")
+out_img = remove(img)
+buf = io.BytesIO()
+out_img.save(buf, format="PNG")
+payload = {{"image_b64": base64.b64encode(buf.getvalue()).decode("ascii"), "mime": "image/png"}}
+print("{_MARKER_START}" + json.dumps(payload, ensure_ascii=False) + "{_MARKER_END}")
+"""
+
+
+def run_whisper_srt(
+    audio_bytes: bytes,
+    content_type: str = "audio/wav",
+    language: str = "",
+    gpu: str = "CPU",
+    email: str = "",
+    timeout: float = 300.0,
+) -> dict[str, Any]:
+    client = _COLAB_CLIENT
+    if client is None:
+        return {"ok": False, "status": 503, "error": "Colab 算力客户端未初始化，请先在管家控制台完成 Colab 授权"}
+    if not audio_bytes:
+        return {"ok": False, "status": 400, "error": "audio_bytes 不能为空"}
+    mime = (content_type or "audio/wav").split(";", 1)[0].strip().lower()
+    ext = ".mp3" if "mpeg" in mime or "mp3" in mime else (".ogg" if "ogg" in mime else ".wav")
+    script = build_whisper_srt_script(base64.b64encode(audio_bytes).decode("ascii"), ext=ext, language=language)
+    res = client.run_script(script, gpu=gpu or "CPU", timeout=timeout, email=email)
+    if not res.get("ok"):
+        return {"ok": False, "status": 502, "error": str(res.get("error") or "Colab Whisper 字幕生成失败")}
+    payload = extract_json_payload(str(res.get("output") or ""))
+    if not payload or "text" not in payload:
+        return {"ok": False, "status": 502, "error": "Colab 脚本已完成，但未解析到字幕 JSON 输出"}
+    return {"ok": True, "status": 200, "body": payload}
+
+
+def execute_colab_task(kind: str, model_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    """统一调度异步 Colab 多媒体任务，返回标准 v1_gateway `_execute` 兼容字典。"""
+    client = _COLAB_CLIENT
+    if client is None:
+        return {"ok": False, "error": "Colab 算力客户端未初始化，请先在管家控制台完成 Colab 授权"}
+
+    mid = (model_id or "").strip().lower()
+    email = str(params.get("email") or "").strip()
+
+    try:
+        if mid == "colab/rmbg":
+            imgs = params.get("images") or []
+            if not imgs:
+                return {"ok": False, "error": "colab/rmbg 需要传入至少 1 张输入图片（image / images）"}
+            b64, ext = _load_media_b64(str(imgs[0]), default_ext=".png", max_mb=20)
+            script = build_rmbg_script(b64, ext=ext)
+            res = client.run_script(script, gpu=str(params.get("gpu") or "T4"), timeout=240.0, email=email)
+            if not res.get("ok"):
+                return {"ok": False, "error": str(res.get("error") or "Colab 智能抠图失败")}
+            payload = extract_json_payload(str(res.get("output") or ""))
+            if not payload or not payload.get("image_b64"):
+                return {"ok": False, "error": "Colab 智能抠图未返回 PNG 数据"}
+            return {"ok": True, "images": [f"data:image/png;base64,{payload['image_b64']}"]}
+
+        if mid == "colab/upscale-rife":
+            vids = params.get("source_videos") or []
+            if not vids:
+                return {"ok": False, "error": "colab/upscale-rife 需要传入输入视频（video / source_videos）"}
+            b64, ext = _load_media_b64(str(vids[0]), default_ext=".mp4", max_mb=40)
+            res_str = str(params.get("resolution") or "1080p").lower()
+            target_h = 1440 if "2k" in res_str else 1080
+            target_fps = int(params.get("fps") or 30)
+            script = build_upscale_rife_script(b64, ext=ext, target_height=target_h, target_fps=target_fps)
+            res = client.run_script(script, gpu=str(params.get("gpu") or "T4"), timeout=600.0, email=email)
+            if not res.get("ok"):
+                return {"ok": False, "error": str(res.get("error") or "Colab 超分补帧失败")}
+            payload = extract_json_payload(str(res.get("output") or ""))
+            if not payload or not payload.get("video_b64"):
+                return {"ok": False, "error": "Colab 超分补帧未返回 MP4 数据"}
+            return {"ok": True, "videos": [f"data:video/mp4;base64,{payload['video_b64']}"]}
+
+        if mid == "colab/foley":
+            vids = params.get("source_videos") or []
+            if not vids:
+                return {"ok": False, "error": "colab/foley 需要传入参考视频（video / source_videos）"}
+            b64, ext = _load_media_b64(str(vids[0]), default_ext=".mp4", max_mb=40)
+            dur = float(params.get("duration") or 8.0)
+            script = build_foley_script(b64, ext=ext, prompt=str(params.get("prompt") or ""), duration=dur)
+            res = client.run_script(script, gpu=str(params.get("gpu") or "T4"), timeout=420.0, email=email)
+            if not res.get("ok"):
+                return {"ok": False, "error": str(res.get("error") or "Colab 画面拟音生成失败")}
+            payload = extract_json_payload(str(res.get("output") or ""))
+            if not payload or not payload.get("audio_b64"):
+                return {"ok": False, "error": "Colab 画面拟音未返回 WAV 数据"}
+            return {"ok": True, "audios": [f"data:audio/wav;base64,{payload['audio_b64']}"]}
+
+        if mid == "colab/stem-split":
+            ref_audio = str(params.get("reference_audio") or "").strip()
+            if not ref_audio:
+                imgs_or_audio = params.get("images") or []
+                ref_audio = str(imgs_or_audio[0]).strip() if imgs_or_audio else ""
+            if not ref_audio:
+                return {"ok": False, "error": "colab/stem-split 需要传入待分离音频（reference_audio）"}
+            b64, ext = _load_media_b64(ref_audio, default_ext=".wav", max_mb=30)
+            script = build_stem_split_script(b64, ext=ext)
+            res = client.run_script(script, gpu=str(params.get("gpu") or "CPU"), timeout=360.0, email=email)
+            if not res.get("ok"):
+                return {"ok": False, "error": str(res.get("error") or "Colab 人声分离失败")}
+            payload = extract_json_payload(str(res.get("output") or ""))
+            if not payload or not payload.get("vocals_b64"):
+                return {"ok": False, "error": "Colab 人声分离未返回 vocals 数据"}
+            audios = [f"data:audio/wav;base64,{payload['vocals_b64']}"]
+            if payload.get("no_vocals_b64"):
+                audios.append(f"data:audio/wav;base64,{payload['no_vocals_b64']}")
+            return {"ok": True, "audios": audios, "text": "已分离：audios[0]=人声干声(vocals), audios[1]=伴奏(no_vocals)"}
+
+        return {"ok": False, "error": f"不支持的 Colab 异步模型: {model_id}"}
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}

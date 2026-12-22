@@ -28,7 +28,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from core import account_probe, account_sync, admin_auth, colab_client, colab_voice_clone, config as gm_config, health_check_runner, log_manager, model_catalog, model_health, model_tester, preflight, v1_gateway
+from core import account_probe, account_sync, admin_auth, colab_client, colab_studio, colab_voice_clone, config as gm_config, health_check_runner, log_manager, model_catalog, model_health, model_tester, preflight, v1_gateway
 from core.config import APP_DIR, BUNDLE_DIR, gateway_path, load_services
 
 MANAGER_DIR = APP_DIR
@@ -123,6 +123,7 @@ _COLAB_CLIENT = colab_client.ColabClient(
     emails_getter=lambda: [a["email"] for a in (_ACCOUNT_SYNC.list_state().get("accounts") or [])],
 )
 colab_voice_clone.set_colab_client(_COLAB_CLIENT)
+colab_studio.set_colab_client(_COLAB_CLIENT)
 
 _WEBVIEW_WINDOW: Any = None
 _TRAY_ICON: Any = None
