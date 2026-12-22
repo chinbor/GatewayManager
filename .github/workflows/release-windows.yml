@@ -49,34 +49,46 @@ jobs:
           node --check ui/app.js
           python -m unittest discover -s . -p "test_*.py"
 
-      - name: Build Go gateways (AIStudio2API, Gemini2API, FlowMusic2API)
+      - name: Build Go gateways (Gemini2API & FlowMusic2API from source, AIStudio2API official release)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           corepack enable
 
-          # 1. AIStudio2API (npm web build + go build)
-          Push-Location "gateways/AIStudio2API/web"
-          npm ci --no-audit --no-fund
-          npm run build
-          Pop-Location
-          Push-Location "gateways/AIStudio2API"
-          go build -trimpath -ldflags "-s -w" -o "aistudio2api.exe" ./cmd/aistudio2api
-          Pop-Location
-
-          # 2. Gemini2API (pnpm web build + go build)
+          # 1. Gemini2API (pnpm web build -> internal/webui/dist + pure Go build)
           Push-Location "gateways/Gemini2API/web"
           pnpm install --frozen-lockfile
           pnpm run build
           Pop-Location
           Push-Location "gateways/Gemini2API"
-          go build -trimpath -ldflags "-s -w" -o "gemini-web2api.exe" ./cmd/gemini-web2api
+          $env:CGO_ENABLED = "0"
+          go build -trimpath -tags "production,nomsgpack" -ldflags "-s -w -H windowsgui" -o "gemini-web2api.exe" ./cmd/gemini-web2api
           Pop-Location
 
-          # 3. FlowMusic2API (pure Go build)
+          # 2. FlowMusic2API (pure Go build ./cmd/server)
           Push-Location "gateways/FlowMusic2API"
-          go build -trimpath -ldflags "-s -w" -o "flowmusic2api.exe" ./cmd/flowmusic2api
+          $env:CGO_ENABLED = "0"
+          go build -trimpath -ldflags "-s -w" -o "flowmusic2api.exe" ./cmd/server
           Pop-Location
+
+          # 3. AIStudio2API (fetch official prebuilt Windows binary to avoid heavy SpiderMonkey C++ toolchain in CI)
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/Mag1cFall/AIStudio2API/releases/latest" -Headers @{ "User-Agent" = "GatewayManager-Release" }
+          $asset = $rel.assets | Where-Object { $_.name -match "windows.*amd64.*\.zip$|windows.*x64.*\.zip$|aistudio2api.*\.exe$" } | Select-Object -First 1
+          if (-not $asset) {
+            throw "Could not find Windows asset in AIStudio2API latest release"
+          }
+          $dlPath = Join-Path $env:TEMP $asset.name
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $dlPath
+          if ($asset.name.EndsWith(".zip")) {
+            $extDir = Join-Path $env:TEMP "aistudio_extract"
+            if (Test-Path $extDir) { Remove-Item $extDir -Recurse -Force }
+            Expand-Archive -Path $dlPath -DestinationPath $extDir -Force
+            $exe = Get-ChildItem $extDir -Recurse -Filter "*.exe" | Select-Object -First 1
+            Copy-Item $exe.FullName "gateways/AIStudio2API/aistudio2api.exe" -Force
+          } else {
+            Copy-Item $dlPath "gateways/AIStudio2API/aistudio2api.exe" -Force
+          }
+          Get-Item "gateways/AIStudio2API/aistudio2api.exe","gateways/Gemini2API/gemini-web2api.exe","gateways/FlowMusic2API/flowmusic2api.exe" | Select-Object Name, Length
 
       - name: Build GatewayManager.exe with PyInstaller
         shell: pwsh
