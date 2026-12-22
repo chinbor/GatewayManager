@@ -158,12 +158,7 @@ jobs:
           Expand-Archive -Path $embedZip -DestinationPath $pyRuntime -Force
 
           $pthFile = Join-Path $pyRuntime "python312._pth"
-          @"
-python312.zip
-.
-Lib\site-packages
-import site
-"@ | Out-File -Encoding ascii -FilePath $pthFile
+          @('python312.zip', '.', 'Lib\site-packages', 'import site') | Set-Content -Encoding ascii -Path $pthFile
 
           $sitePkg = Join-Path $pyRuntime "Lib\site-packages"
           New-Item -ItemType Directory -Force -Path $sitePkg | Out-Null
