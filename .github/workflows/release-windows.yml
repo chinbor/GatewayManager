@@ -155,6 +155,7 @@ jobs:
           "$hash  $zipName" | Out-File -Encoding ascii "SHA256SUMS.txt"
           "ZIP_NAME=$zipName" >> $env:GITHUB_ENV
           Get-Item $zipName, "SHA256SUMS.txt" | Select-Object Name, Length
+          exit 0
 
       - name: Upload Windows Release Artifact
         uses: actions/upload-artifact@v4
