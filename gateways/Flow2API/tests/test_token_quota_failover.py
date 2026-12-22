@@ -7,7 +7,6 @@ from src.core.config import config
 from src.services.flow_client import FlowClient
 
 from src.services.generation_handler import (
-    MODEL_CONFIG,
     _VIDEO_MEDIA_ORIGINS,
     MAX_RISK_FAILOVER_ATTEMPTS,
     MAX_TOKEN_FAILOVER_ATTEMPTS,
@@ -21,7 +20,7 @@ from src.services.load_balancer import (
 from src.services.token_manager import TokenManager
 
 
-MODEL = "veo-3.1-fast-i2v-6s-landscape"
+MODEL = "veo-3.1-lite-i2v-6s-landscape"
 QUOTA_ERROR = "Flow frontend RPC rejected: rpc=eb1hJf, error=PUBLIC_ERROR_USER_QUOTA_REACHED"
 UNUSUAL_ERROR = "Flow frontend RPC rejected: rpc=eb1hJf, error=PUBLIC_ERROR_UNUSUAL_ACTIVITY"
 
@@ -113,7 +112,7 @@ class TokenQuotaFailoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attempted, [])
 
     async def test_extend_conflict_rejected_before_project_mutation(self):
-        model = next(k for k, v in MODEL_CONFIG.items() if v.get("video_type") == "extend")
+        model = "omni-1.2-flash-extend"
         handler, attempted = _build_handler([_token(1), _token(2)], set())
         manager = handler.token_manager
         manager.resolve_or_create_project = AsyncMock()
@@ -336,7 +335,7 @@ class TokenCreditRefreshTests(unittest.IsolatedAsyncioTestCase):
         self.manager = TokenManager.__new__(TokenManager)
         self.manager.db = MagicMock()
         self.manager.db.get_token = AsyncMock(return_value=self.token)
-        self.manager.db.update_token = AsyncMock()
+        self.manager.db.update_token_if_cookie_matches = AsyncMock(return_value=True)
         self.manager.ensure_valid_token = AsyncMock(return_value=self.token)
         self.manager.flow_client = MagicMock()
         self.manager.flow_client.get_credits = AsyncMock()
@@ -351,7 +350,7 @@ class TokenCreditRefreshTests(unittest.IsolatedAsyncioTestCase):
         lb.mark_quota_cooldown(self.token.id, "video", credits=credits)
 
         self.assertEqual(credits, self.token.credits)
-        self.manager.db.update_token.assert_not_awaited()
+        self.manager.db.update_token_if_cookie_matches.assert_not_awaited()
         self.assertTrue(
             lb._in_quota_cooldown(self.token.id, "video", self.token.credits)
         )
@@ -365,15 +364,17 @@ class TokenCreditRefreshTests(unittest.IsolatedAsyncioTestCase):
         credits = await self.handler._refresh_token_credits(self.token)
 
         self.assertEqual(credits, 0)
-        self.manager.db.update_token.assert_awaited_once_with(
-            self.token.id, credits=0, user_paygate_tier="PAYGATE_TIER_ONE"
+        self.manager.db.update_token_if_cookie_matches.assert_awaited_once_with(
+            self.token.id, "", credits=0, user_paygate_tier="PAYGATE_TIER_ONE",
+            preserve_confirmed_paygate_tier=True,
+            expected_email=self.token.email, expected_login_account=None,
         )
 
     async def test_default_refresh_keeps_existing_failure_contract(self):
         self.manager.flow_client.get_credits.side_effect = OSError("connection failed")
 
         self.assertEqual(await self.manager.refresh_credits(self.token.id), 0)
-        self.manager.db.update_token.assert_not_awaited()
+        self.manager.db.update_token_if_cookie_matches.assert_not_awaited()
 
 
 class TokenCooldownPollingTests(unittest.IsolatedAsyncioTestCase):

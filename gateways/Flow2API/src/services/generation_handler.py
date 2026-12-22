@@ -1173,6 +1173,8 @@ def _apply_current_flow_model_catalog():
         display_name: str,
         *,
         is_listed: bool,
+        thinking_level: Optional[str] = None,
+        native_2k: bool = False,
     ) -> None:
         for aspect_suffix, aspect_enum in IMAGE_ASPECT_CONFIGS:
             for size_suffix, upsample_enum in IMAGE_SIZE_CONFIGS:
@@ -1185,6 +1187,10 @@ def _apply_current_flow_model_catalog():
                 }
                 if upsample_enum:
                     entry["upsample"] = upsample_enum
+                if thinking_level is not None:
+                    entry["thinking_level"] = thinking_level
+                if native_2k:
+                    entry["native_2k"] = True
                 MODEL_CONFIG[f"{prefix}-{aspect_suffix}{size_suffix}"] = entry
 
     _register_image_family(
@@ -1207,21 +1213,27 @@ def _apply_current_flow_model_catalog():
     )
     _register_image_family(
         "gemini-3.1-flash-image-thinking-low",
-        "BELUGA_THINKING_LOW",
-        "Nano Banana 2.1 Thinking (Low)",
+        "BELUGA_THINKING_MED",
+        "Nano Banana 3 Thinking (Low)",
         is_listed=False,
+        thinking_level="low",
+        native_2k=True,
     )
     _register_image_family(
         "gemini-3.1-flash-image-thinking-medium",
         "BELUGA_THINKING_MED",
-        "Nano Banana 2.1 Thinking (Medium)",
+        "Nano Banana 3 Thinking (Medium)",
         is_listed=False,
+        thinking_level="medium",
+        native_2k=True,
     )
     _register_image_family(
         "gemini-3.1-flash-image-thinking-high",
-        "BELUGA_THINKING_HIGH",
-        "Nano Banana 2.1 Thinking (High)",
+        "BELUGA_THINKING_MED",
+        "Nano Banana 3 Thinking (High)",
         is_listed=False,
+        thinking_level="high",
+        native_2k=True,
     )
 
     register(
@@ -1230,6 +1242,8 @@ def _apply_current_flow_model_catalog():
             "type": "image",
             "model_name": "BELUGA_THINKING_MED",
             "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE",
+            "thinking_level": "medium",
+            "native_2k": True,
         },
         "Nano Banana 3",
         listed=True,
@@ -1590,6 +1604,52 @@ def _apply_current_flow_model_catalog():
 _apply_current_flow_model_catalog()
 
 
+def _is_active_flow_video_model_key(model_key: str) -> bool:
+    """Return True if an upstream Flow video model key is still active in Flow's catalog.
+
+    Verified against live Flow HTrJv MODEL_CONFIG (Dec 2026):
+    - Omni 1.2 Flash (`macaron_cookie_*`) replaced Omni 1.1 (`abra_*`), Veo 3.1 Fast, and Veo 3.1 Quality.
+    - Veo 3.1 Lite remains active for T2V/I2V/R2V/interpolation, without extend (`veo_3_1_extension_lite` is retired).
+    """
+    key = str(model_key or "").strip().lower()
+    if not key:
+        return False
+    if key.startswith("macaron_cookie"):
+        return True
+    if (
+        key.startswith("veo_3_1_")
+        and "lite" in key
+        and "extension" not in key
+        and "extend" not in key
+    ):
+        return True
+    return False
+
+
+def _mark_deprecated_flow_models() -> None:
+    """Mark retired Flow video models so /v1/models hides them and requests fail fast before token use."""
+    for cfg in MODEL_CONFIG.values():
+        if cfg.get("type") != "video":
+            continue
+        model_key = str(cfg.get("model_key") or "")
+        reference_model_key = str(cfg.get("reference_model_key") or "")
+        if _is_active_flow_video_model_key(model_key) and (
+            not reference_model_key
+            or _is_active_flow_video_model_key(reference_model_key)
+        ):
+            continue
+        cfg["listed"] = False
+        cfg["deprecated"] = True
+        cfg["replacement"] = (
+            "omni-1.2-flash-extend"
+            if cfg.get("video_type") == "extend"
+            else "omni-1.2-flash"
+        )
+
+
+_mark_deprecated_flow_models()
+
+
 _KNOWN_VIDEO_MODEL_KEYS_CACHE: tuple[int, frozenset[str]] = (0, frozenset())
 
 
@@ -1617,6 +1677,18 @@ def _resolve_tier_two_model_key(model_key: str) -> str:
     else:
         candidate = model_key + "_ultra"
     return candidate if candidate in _known_video_model_keys() else model_key
+
+
+def source_video_validation_error(model_config: dict, count: int) -> Optional[str]:
+    if not count:
+        return None
+    if model_config.get("video_type") != "omni":
+        return "仅 Omni 模型支持源视频。"
+    if model_config["model_key"].endswith("_360p"):
+        return "Omni 视频编辑不支持 360p 输出。"
+    if count > 1:
+        return f"Omni 视频编辑仅支持 1 个源视频，当前提供了 {count} 个。"
+    return None
 
 
 class GenerationHandler:
@@ -1737,13 +1809,37 @@ class GenerationHandler:
         }
 
     def _mark_generation_failed(
-        self, generation_result: Optional[Dict[str, Any]], error_message: str
+        self,
+        generation_result: Optional[Dict[str, Any]],
+        error_message: str,
+        *,
+        status_code: int = 500,
+        cause: Optional[Exception] = None,
     ):
-        """????????????????????"""
-        if isinstance(generation_result, dict):
-            generation_result["success"] = False
-            generation_result["error_message"] = error_message
-            generation_result["error_emitted"] = True
+        """保存响应状态；轮询异常转成用户提示前，按原始异常判断错误归属。"""
+        if generation_result is not None:
+            generation_result.update(
+                success=False,
+                error_message=error_message,
+                error_emitted=True,
+                status_code=status_code,
+                count_token_error=status_code != 400 and self._should_count_token_error(
+                    cause if cause is not None else error_message
+                ),
+            )
+
+    def _generation_error_response(
+        self,
+        generation_result: Optional[Dict[str, Any]],
+        message: str,
+        status_code: int,
+        *,
+        cause: Optional[Exception] = None,
+    ) -> str:
+        self._mark_generation_failed(
+            generation_result, message, status_code=status_code, cause=cause
+        )
+        return self._create_error_response(message, status_code=status_code)
 
     def _mark_generation_succeeded(self, generation_result: Optional[Dict[str, Any]]):
         """???????"""
@@ -1891,6 +1987,7 @@ class GenerationHandler:
         image_count: Optional[int] = None,
         project_id_override: Optional[str] = None,
         project_name_override: Optional[str] = None,
+        source_videos: Optional[List[bytes]] = None,
     ) -> AsyncGenerator:
         """统一生成入口
 
@@ -1899,6 +1996,7 @@ class GenerationHandler:
             prompt: 提示词
             images: 图片列表 (bytes格式)
             stream: 是否流式输出
+            source_videos: Omni 视频编辑的源视频 (bytes, 最多 1 个)
         """
         start_time = time.time()
         token = None
@@ -1930,6 +2028,19 @@ class GenerationHandler:
             return
 
         model_config = MODEL_CONFIG[model]
+        if model_config.get("deprecated"):
+            replacement = model_config.get("replacement") or "omni-1.2-flash"
+            error_msg = (
+                f"Model '{model}' has been deprecated by Google Flow "
+                f"(DEPRECATED_MODEL_KEY). Use '{replacement}' instead."
+            )
+            debug_logger.log_warning(f"[GENERATION] {error_msg}")
+            record_generation_result(
+                model_config["type"], "invalid", time.time() - start_time
+            )
+            yield self._create_error_response(error_msg, status_code=410)
+            return
+
         generation_type = model_config["type"]
         video_type_for_op = model_config.get("video_type", "")
         request_operation = (
@@ -2249,6 +2360,7 @@ class GenerationHandler:
                         request_log_state=request_log_state,
                         pending_token_state=pending_token_state,
                         video_media_id=video_media_id,
+                        source_videos=source_videos,
                     ):
                         yield chunk
                 perf_trace["generation_pipeline_ms"] = int(
@@ -2261,7 +2373,8 @@ class GenerationHandler:
                     debug_logger.log_warning(
                         f"[GENERATION] 生成未成功，不扣次数: {error_msg}"
                     )
-                    if token:
+                    failure_status = generation_result.get("status_code", 500)
+                    if token and generation_result.get("count_token_error", True):
                         await self.token_manager.record_error(token.id)
                     duration = time.time() - start_time
                     record_generation_result(generation_type, "failed", duration)
@@ -2276,7 +2389,7 @@ class GenerationHandler:
                         request_operation,
                         request_payload,
                         {"error": error_msg, "performance": perf_trace},
-                        500,
+                        failure_status,
                         duration,
                         log_id=request_log_state.get("id"),
                         status_text="failed",
@@ -2285,7 +2398,7 @@ class GenerationHandler:
                     if not generation_result.get("error_emitted"):
                         if stream:
                             yield self._create_stream_chunk(f"错误: {error_msg}\n")
-                        yield self._create_error_response(error_msg, status_code=500)
+                        yield self._create_error_response(error_msg, status_code=failure_status)
                     return
 
                 is_video = generation_type == "video"
@@ -2509,20 +2622,36 @@ class GenerationHandler:
         """账号/IP 被风控拒绝：提交被拒、未创建任务，换一个账号通常可以成功。"""
         return "public_error_unusual_activity" in str(error or "").lower()
 
-    def _should_count_token_error(self, error: Exception) -> bool:
+    def _should_count_token_error(self, error: Any) -> bool:
         """判断失败是否应计入 token 连续错误。
 
         reCAPTCHA 获取失败、验证码供应商错误、打码资源不足等问题通常不是账号本身异常；
         若将其纳入连续错误，会在回归测试或代理波动时把 token 自动打成 inactive。
         """
-        if isinstance(error, ImageResultError):
+        if isinstance(error, (ImageResultError, TimeoutError, ConnectionError)):
             return False
 
         error_text = str(error or "").strip().lower()
         if not error_text:
             return True
 
+        # Flow 客户端会把部分底层网络异常包装为带错误码的文本。
+        if re.search(r"curl: \((?:5|6|7|28|35|52|56|60|97)\)", error_text):
+            return False
         non_token_fault_markers = (
+            "tunnel connection failed",
+            "connect tunnel failed",
+            "could not resolve host",
+            "could not resolve proxy",
+            "proxyerror",
+            "connection reset by peer",
+            "connection refused",
+            "empty reply from server",
+            "ssl_error_syscall",
+            "connection timed out",
+            "operation timed out",
+            "视频生成超时",
+            "视频状态查询超时",
             "failed to obtain recaptcha token",
             "recaptcha evaluation failed",
             "recaptcha 验证失败",
@@ -2541,6 +2670,7 @@ class GenerationHandler:
             "2captcha",
             "capmonster",
             "ezcaptcha",
+            "deprecated_model_key",
         )
         if any(marker in error_text for marker in non_token_fault_markers):
             return False
@@ -2659,13 +2789,19 @@ class GenerationHandler:
             upsample_resolution = model_config.get("upsample")
             use_native_2k = (
                 upsample_resolution == "UPSAMPLE_IMAGE_RESOLUTION_2K"
+                and bool(model_config.get("native_2k"))
                 and get_paygate_tier_rank(normalized_tier)
                 >= get_paygate_tier_rank(PAYGATE_TIER_ONE)
                 and not segment_edits
             )
             extra_gen_kwargs: Dict[str, Any] = {}
-            if thinking_level is not None:
-                extra_gen_kwargs["thinking_level"] = thinking_level
+            effective_thinking_level = (
+                thinking_level
+                if thinking_level is not None
+                else model_config.get("thinking_level")
+            )
+            if effective_thinking_level is not None:
+                extra_gen_kwargs["thinking_level"] = effective_thinking_level
             if segment_edits is not None:
                 extra_gen_kwargs["segment_edits"] = segment_edits
             normalized_image_count = 1
@@ -2784,10 +2920,9 @@ class GenerationHandler:
                 if item_url:
                     image_entries.append((item.get("name"), str(item_url)))
             if not image_entries:
-                self._mark_generation_failed(
-                    generation_result, "\u751f\u6210\u7ed3\u679c\u4e3a\u7a7a"
+                yield self._generation_error_response(
+                    generation_result, "生成结果为空", 502
                 )
-                yield self._create_error_response("生成结果为空", status_code=502)
                 return
 
             media_id, image_url = image_entries[0]
@@ -3292,11 +3427,8 @@ class GenerationHandler:
             response_state = self._create_response_state()
 
         if not images:
-            self._mark_generation_failed(
-                generation_result, "图像拆图层需要至少提供 1 张输入图片"
-            )
-            yield self._create_error_response(
-                "图像拆图层需要至少提供 1 张输入图片", status_code=400
+            yield self._generation_error_response(
+                generation_result, "图像拆图层需要至少提供 1 张输入图片", 400
             )
             return
 
@@ -3338,11 +3470,8 @@ class GenerationHandler:
             response_state = self._create_response_state()
 
         if not images:
-            self._mark_generation_failed(
-                generation_result, "对象分割需要至少提供 1 张输入图片"
-            )
-            yield self._create_error_response(
-                "对象分割需要至少提供 1 张输入图片", status_code=400
+            yield self._generation_error_response(
+                generation_result, "对象分割需要至少提供 1 张输入图片", 400
             )
             return
 
@@ -3383,6 +3512,7 @@ class GenerationHandler:
         request_log_state: Optional[Dict[str, Any]] = None,
         pending_token_state: Optional[Dict[str, bool]] = None,
         video_media_id: Optional[str] = None,
+        source_videos: Optional[List[bytes]] = None,
     ) -> AsyncGenerator:
         """处理视频生成 (异步轮询)"""
 
@@ -3440,6 +3570,19 @@ class GenerationHandler:
             # 图片数量
             image_count = len(images) if images else 0
 
+            # 源视频 (Omni video edit) 校验
+            source_video_count = len(source_videos) if source_videos else 0
+            if video_trace is not None:
+                video_trace["input_video_count"] = source_video_count
+            source_video_error = source_video_validation_error(model_config, source_video_count)
+            if source_video_error:
+                if stream:
+                    yield self._create_stream_chunk(f"{source_video_error}\n")
+                yield self._generation_error_response(
+                    generation_result, source_video_error, 400
+                )
+                return
+
             # ========== 验证和处理图片 ==========
 
             # T2V: 文生视频 - 不支持图片
@@ -3461,8 +3604,7 @@ class GenerationHandler:
                     error_msg = f"Omni 模型最多支持 {max_images} 张参考图，当前提供了 {image_count} 张"
                     if stream:
                         yield self._create_stream_chunk(f"{error_msg}\n")
-                    self._mark_generation_failed(generation_result, error_msg)
-                    yield self._create_error_response(error_msg, status_code=400)
+                    yield self._generation_error_response(generation_result, error_msg, 400)
                     return
 
             # I2V: 首尾帧模型 - 需要1-2张图片
@@ -3471,8 +3613,7 @@ class GenerationHandler:
                     error_msg = f"首尾帧模型需要 {min_images}-{max_images} 张图片，当前提供了 {image_count} 张"
                     if stream:
                         yield self._create_stream_chunk(f"{error_msg}\n")
-                    self._mark_generation_failed(generation_result, error_msg)
-                    yield self._create_error_response(error_msg, status_code=400)
+                    yield self._generation_error_response(generation_result, error_msg, 400)
                     return
 
             # R2V: 多图生成 - 当前上游协议最多 3 张参考图
@@ -3481,14 +3622,30 @@ class GenerationHandler:
                     error_msg = f"多图视频模型最多支持 {max_images} 张参考图，当前提供了 {image_count} 张"
                     if stream:
                         yield self._create_stream_chunk(f"{error_msg}\n")
-                    self._mark_generation_failed(generation_result, error_msg)
-                    yield self._create_error_response(error_msg, status_code=400)
+                    yield self._generation_error_response(generation_result, error_msg, 400)
                     return
 
             # ========== 上传图片 ==========
             start_media_id = None
             end_media_id = None
             reference_images = []
+
+            # Omni video edit: 先上传源视频，参考图随后按 Omni 参考图流程上传
+            source_video: Optional[Dict[str, Any]] = None
+            if video_type == "omni" and source_videos:
+                if stream:
+                    yield self._create_stream_chunk("上传 Omni 源视频...\n")
+                source_video = await self.flow_client.upload_video(
+                    token.at,
+                    source_videos[0],
+                    project_id=project_id,
+                    token_id=token.id,
+                    google_cookies=getattr(token, "google_cookies", None),
+                )
+                debug_logger.log_info(
+                    f"[VIDEO OMNI-EDIT] 源视频已上传: {source_video['mediaId']} "
+                    f"({source_video['durationSeconds']:.2f}s)"
+                )
 
             # I2V: 首尾帧处理
             if video_type == "i2v" and images:
@@ -3644,6 +3801,25 @@ class GenerationHandler:
                     google_cookies=getattr(token, "google_cookies", None),
                 )
 
+            # Omni video edit: 源视频 + 可选参考图 (jIps6 / macaron_cookie_edit)
+            elif video_type == "omni" and source_video:
+                if stream:
+                    yield self._create_stream_chunk("提交 Omni 视频编辑任务...\n")
+                result = await self.flow_client.generate_video_edit(
+                    at=token.at,
+                    project_id=project_id,
+                    prompt=prompt,
+                    model_key=model_config.get("edit_model_key", "macaron_cookie_edit"),
+                    aspect_ratio=model_config["aspect_ratio"],
+                    video_media_id=source_video["mediaId"],
+                    video_duration_seconds=source_video["durationSeconds"],
+                    reference_media_ids=[ref["mediaId"] for ref in reference_images],
+                    user_paygate_tier=normalized_tier,
+                    token_id=token.id,
+                    token_video_concurrency=token.video_concurrency,
+                    google_cookies=getattr(token, "google_cookies", None),
+                )
+
             # Omni: 有图走 Reference Images 直连链路，无图走纯文本链路
             elif video_type == "omni" and reference_images:
                 if stream:
@@ -3667,8 +3843,7 @@ class GenerationHandler:
                     error_msg = "视频续写需要提供源视频的 mediaGenerationId，请在 image_url 中传入 extend://VIDEO_MEDIA_ID"
                     if stream:
                         yield self._create_stream_chunk(f"{error_msg}\n")
-                    self._mark_generation_failed(generation_result, error_msg)
-                    yield self._create_error_response(error_msg, status_code=400)
+                    yield self._generation_error_response(generation_result, error_msg, 400)
                     return
 
                 debug_logger.log_info(f"[EXTEND] 续写视频: {video_media_id}")
@@ -3790,11 +3965,9 @@ class GenerationHandler:
             # 获取task_id和operations
             operations = result.get("operations", [])
             if not operations:
-                self._mark_generation_failed(
-                    generation_result,
-                    "\u751f\u6210\u4efb\u52a1\u521b\u5efa\u5931\u8d25",
+                yield self._generation_error_response(
+                    generation_result, "生成任务创建失败", 502
                 )
-                yield self._create_error_response("生成任务创建失败", status_code=502)
                 return
 
             operation = operations[0]
@@ -3923,11 +4096,8 @@ class GenerationHandler:
             response_state = self._create_response_state()
 
         if not images:
-            self._mark_generation_failed(
-                generation_result, "图像拆图层需要至少提供 1 张输入图片"
-            )
-            yield self._create_error_response(
-                "图像拆图层需要至少提供 1 张输入图片", status_code=400
+            yield self._generation_error_response(
+                generation_result, "图像拆图层需要至少提供 1 张输入图片", 400
             )
             return
 
@@ -3969,11 +4139,8 @@ class GenerationHandler:
             response_state = self._create_response_state()
 
         if not images:
-            self._mark_generation_failed(
-                generation_result, "对象分割需要至少提供 1 张输入图片"
-            )
-            yield self._create_error_response(
-                "对象分割需要至少提供 1 张输入图片", status_code=400
+            yield self._generation_error_response(
+                generation_result, "对象分割需要至少提供 1 张输入图片", 400
             )
             return
 
@@ -4096,8 +4263,7 @@ class GenerationHandler:
                             f"[VIDEO POLL] 获取视频URL失败: media={media_name}, error={redirect_error}"
                         )
                         await self._fail_video_task(checked_operations, error_msg)
-                        self._mark_generation_failed(generation_result, error_msg)
-                        yield self._create_error_response(error_msg, status_code=502)
+                        yield self._generation_error_response(generation_result, error_msg, 502)
                         return
 
                     video_url = resolved_video["video_url"]
@@ -4114,6 +4280,7 @@ class GenerationHandler:
                             project_id,
                         )
 
+                    media_fetch_error = None
                     if not video_url:
                         media_name_for_fetch = operation.get("mediaName") or operation[
                             "operation"
@@ -4152,6 +4319,7 @@ class GenerationHandler:
                                         "[VIDEO] get_media returned empty encodedVideo"
                                     )
                             except Exception as fetch_err:
+                                media_fetch_error = fetch_err
                                 debug_logger.log_error(
                                     f"[VIDEO] Failed to fetch video via get_media: {fetch_err}"
                                 )
@@ -4159,8 +4327,9 @@ class GenerationHandler:
                     if not video_url:
                         error_msg = "视频生成成功但未获取到媒体地址"
                         await self._fail_video_task(checked_operations, error_msg)
-                        self._mark_generation_failed(generation_result, error_msg)
-                        yield self._create_error_response(error_msg, status_code=502)
+                        yield self._generation_error_response(
+                            generation_result, error_msg, 502, cause=media_fetch_error
+                        )
                         return
 
                     video_info["url"] = video_url
@@ -4325,18 +4494,18 @@ class GenerationHandler:
                     
                     # 返回友好的错误消息，提示用户重试
                     friendly_error = f"视频生成失败: {error_message}，请重试"
-                    self._mark_generation_failed(generation_result, friendly_error)
                     if stream:
                         yield self._create_stream_chunk(f"错误: {friendly_error}\n")
-                    yield self._create_error_response(friendly_error, status_code=502)
+                    yield self._generation_error_response(
+                        generation_result, friendly_error, 502
+                    )
                     return
 
                 elif status.startswith("MEDIA_GENERATION_STATUS_ERROR"):
                     # ??????
                     error_msg = f"视频生成失败: {status}"
                     await self._fail_video_task(checked_operations, error_msg)
-                    self._mark_generation_failed(generation_result, error_msg)
-                    yield self._create_error_response(error_msg, status_code=502)
+                    yield self._generation_error_response(generation_result, error_msg, 502)
                     return
                     
             except Exception as e:
@@ -4346,10 +4515,11 @@ class GenerationHandler:
                 if consecutive_poll_errors >= max_consecutive_poll_errors:
                     error_msg = f"视频状态查询失败: {self._normalize_error_message(e)}"
                     await self._fail_video_task(operations, error_msg)
-                    self._mark_generation_failed(generation_result, error_msg)
                     if stream:
                         yield self._create_stream_chunk(f"错误: {error_msg}\n")
-                    yield self._create_error_response(error_msg, status_code=502)
+                    yield self._generation_error_response(
+                        generation_result, error_msg, 502, cause=e
+                    )
                     return
                 continue
 
@@ -4359,8 +4529,9 @@ class GenerationHandler:
         else:
             error_msg = f"视频生成超时 (超过 {int(poll_budget_seconds)} 秒仍未完成)"
         await self._fail_video_task(operations, error_msg)
-        self._mark_generation_failed(generation_result, error_msg)
-        yield self._create_error_response(error_msg, status_code=504)
+        yield self._generation_error_response(
+            generation_result, error_msg, 504, cause=last_poll_error
+        )
 
     # ========== 响应格式化 ==========
 

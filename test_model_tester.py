@@ -185,6 +185,77 @@ class ModelCatalogAndTesterTests(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(res.get("video_media_id"), "53599ef4-de77-4b2e-921b-1909bad774ab")
 
+    def test_flow_image_forwards_multi_variant_n_and_omni_source_video(self):
+        import json
+        from core import model_catalog, v1_gateway
+
+        # 1. 模型目录能力与下架提示校验
+        omni_meta = model_catalog.classify_model_meta("flow2api", "omni-1.2-flash")
+        self.assertTrue(omni_meta["supported_params"]["supports_source_video"])
+        lite_meta = model_catalog.classify_model_meta("flow2api", "veo-3.1-lite")
+        self.assertNotIn("veo-3.1-fast", lite_meta["parameter_note"])
+
+        # 2. v1_gateway 参数归一化支持 source_video
+        norm = v1_gateway.normalize_media_params(
+            {"prompt": "replace sky", "source_video": "data:video/mp4;base64,AAAA"},
+            omni_meta,
+            "video",
+        )
+        self.assertEqual(norm["source_videos"], ["data:video/mp4;base64,AAAA"])
+
+        # 3. model_tester 对 Flow2API 生图 n>1 与 Omni source_videos 透传格式校验
+        services = [{"id": "flow2api", "port": 8009}]
+        captured_bodies = []
+
+        class FakeConn:
+            def __init__(self, host, port, timeout=None):
+                self._lines = [
+                    b'data: {"choices":[{"delta":{"content":"![img](https://example.com/1.png)\\n![img](https://example.com/2.png)"}}]}\n',
+                    b"data: [DONE]\n",
+                    b"",
+                ]
+
+            def request(self, method, path, body=None, headers=None):
+                captured_bodies.append(json.loads(body.decode("utf-8")))
+
+            def getresponse(self):
+                lines = self._lines
+
+                class Resp:
+                    status = 200
+                    reason = "OK"
+
+                    def readline(self):
+                        return lines.pop(0) if lines else b""
+
+                return Resp()
+
+            def close(self):
+                pass
+
+        with patch("core.model_tester.http.client.HTTPConnection", FakeConn):
+            img_res = model_tester._run_model_test(
+                {"service_id": "flow2api", "model": "nano-banana-3", "prompt": "cat", "n": 3},
+                services,
+                lambda _: "k",
+            )
+            vid_res = model_tester._run_model_test(
+                {
+                    "service_id": "flow2api",
+                    "model": "omni-1.2-flash",
+                    "prompt": "make it night",
+                    "source_videos": ["data:video/mp4;base64,AAAA"],
+                },
+                services,
+                lambda _: "k",
+            )
+        self.assertTrue(img_res["ok"])
+        self.assertEqual(captured_bodies[0].get("n"), 3)
+        self.assertTrue(vid_res["ok"])
+        self.assertIn("contents", captured_bodies[1])
+        parts = captured_bodies[1]["contents"][0]["parts"]
+        self.assertTrue(any(p.get("inlineData", {}).get("mimeType") == "video/mp4" for p in parts))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -87,13 +87,17 @@ def _classify_model_meta(service_id: str, model_id: str, desc: str = "") -> dict
                 "default_prompt": "continue the camera movement smoothly forward",
             }
         if ("_r2v" in mid or "-r2v" in mid) or "omni" in mid:
+            is_omni = "omni" in mid
+            modes = ["文生视频 (不传图)", "多图主体参考视频 (传 1~3 张参考图)"]
+            if is_omni:
+                modes.append("Omni 视频编辑 (传源视频 source_video)")
             return {
                 "id": model_id,
                 "desc": desc or "多图参考 / 文生视频模型",
                 "category": "video",
                 "category_label": "视频模型",
-                "badge": "文生视频 + 多图参考 (R2V)",
-                "modes_supported": ["文生视频 (不传图)", "多图主体参考视频 (传 1~3 张参考图)"],
+                "badge": "文生视频 + 多图参考 + 视频编辑" if is_omni else "文生视频 + 多图参考 (R2V)",
+                "modes_supported": modes,
                 "supports_images": True,
                 "min_images": 0,
                 "max_images": 3,
@@ -297,7 +301,7 @@ def classify_model_meta(service_id: str, model_id: str, desc: str = "") -> dict[
         )
     meta["parameter_note"] = "参数支持依据当前适配器声明，生成结果仍需验收。"
     if service_id == "flow2api" and ("veo-3.1-lite" in mid or ("veo-3.1" in mid and ("-4s-" in mid or "-6s-" in mid))):
-        meta["parameter_note"] = "Pro 账号对该变体通常会返回 MODEL_ACCESS_DENIED，建议改用 veo-3.1-fast-8s 或 omni-1.2-flash 系列。"
+        meta["parameter_note"] = "Pro 账号对该变体通常会返回 MODEL_ACCESS_DENIED，建议改用 omni-1.2-flash 系列。"
     if service_id in ("aistudio2api", "gemini2api") and meta["category"] == "image":
         meta["parameter_note"] = "画幅比例通过提示词传递，不保证精确尺寸。"
     if service_id == "muse2api" and meta["category"] == "video":
@@ -519,6 +523,7 @@ def _enrich_capability_profile(service_id: str, model_id: str, meta: dict[str, A
         "min_images": int(meta.get("min_images", 0)),
         "max_images": int(meta.get("max_images", 0)),
         "requires_video_id": bool(meta.get("requires_video_id", False)),
+        "supports_source_video": bool(service_id == "flow2api" and cat == "video" and "omni" in mid and "extend" not in mid),
         "supports_n": cat in ("image", "audio", "music"),
         "supports_negative_prompt": cat in ("image", "video"),
         "supports_resolution": cat in ("image", "video"),

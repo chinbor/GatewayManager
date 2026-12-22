@@ -36,7 +36,11 @@ from ..core.models import (
     GeminiContent,
     GeminiGenerateContentRequest,
 )
-from ..services.generation_handler import MODEL_CONFIG, GenerationHandler
+from ..services.generation_handler import (
+    MODEL_CONFIG,
+    GenerationHandler,
+    source_video_validation_error,
+)
 from ..services.browser_captcha_extension import ExtensionCaptchaService
 
 router = APIRouter()
@@ -77,6 +81,7 @@ GEMINI_STATUS_MAP = {
     403: "PERMISSION_DENIED",
     404: "NOT_FOUND",
     409: "ABORTED",
+    410: "FAILED_PRECONDITION",
     429: "RESOURCE_EXHAUSTED",
     500: "INTERNAL",
     502: "UNAVAILABLE",
@@ -122,7 +127,12 @@ async def close_http_sessions() -> None:
 def _ensure_model_catalog_cache() -> Dict[str, Any]:
     signature = (
         len(MODEL_CONFIG),
-        sum(1 for cfg in MODEL_CONFIG.values() if cfg.get("listed", True)),
+        sum(
+            1
+            for cfg in MODEL_CONFIG.values()
+            if cfg.get("listed", True) and not cfg.get("deprecated", False)
+        ),
+        sum(1 for cfg in MODEL_CONFIG.values() if cfg.get("deprecated", False)),
     )
     if _MODEL_CATALOG_CACHE.get("signature") == signature:
         return _MODEL_CATALOG_CACHE
@@ -130,7 +140,7 @@ def _ensure_model_catalog_cache() -> Dict[str, Any]:
     openai_catalog: List[Dict[str, str]] = []
     gemini_catalog: Dict[str, str] = {}
     for model_id, model_config in MODEL_CONFIG.items():
-        if not model_config.get("listed", True):
+        if not model_config.get("listed", True) or model_config.get("deprecated", False):
             continue
         description = _build_model_description(model_config)
         openai_catalog.append({"id": model_id, "description": description})
@@ -208,6 +218,7 @@ class NormalizedGenerationRequest:
     separate_image_choices: bool = False
     project_id: Optional[str] = None
     project_name: Optional[str] = None
+    source_videos: Optional[List[bytes]] = None
 
 
 def set_generation_handler(handler: GenerationHandler):
@@ -507,6 +518,8 @@ async def _extract_prompt_and_images_from_gemini_contents(
                 prompt_parts.append(text)
         elif part.inlineData is not None:
             mime_type = part.inlineData.mimeType.lower()
+            if mime_type.startswith("video/"):
+                continue  # collected by _extract_source_videos_from_gemini_contents
             if not mime_type.startswith("image/"):
                 raise HTTPException(
                     status_code=400,
@@ -527,6 +540,41 @@ async def _extract_prompt_and_images_from_gemini_contents(
 
     prompt = "\n".join(part for part in prompt_parts if part).strip()
     return prompt, images
+
+
+def _extract_source_videos_from_gemini_contents(
+    contents: List[GeminiContent],
+) -> List[bytes]:
+    """Inline video parts of the last user turn: the source clip of an Omni video edit."""
+    if not contents:
+        return []
+    target_content = next(
+        (
+            content
+            for content in reversed(contents)
+            if (content.role or "user") == "user"
+        ),
+        contents[-1],
+    )
+    videos = []
+    for part in target_content.parts:
+        data = part.inlineData
+        if not data or not data.mimeType.lower().startswith("video/"):
+            continue
+        try:
+            video = base64.b64decode(data.data, validate=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="源视频的 Base64 编码无效。") from exc
+        if not video:
+            raise HTTPException(status_code=400, detail="源视频不能为空。")
+        videos.append(video)
+    return videos
+
+
+def _validate_source_videos(model: str, source_videos: List[bytes]) -> None:
+    error = source_video_validation_error(MODEL_CONFIG.get(model) or {}, len(source_videos))
+    if error:
+        raise HTTPException(status_code=400, detail=error)
 
 
 def _extract_gemini_video_media_id(
@@ -682,7 +730,9 @@ async def _normalize_gemini_request(
         request.contents
     )
     video_media_id = _extract_gemini_video_media_id(request, request.contents)
+    source_videos = _extract_source_videos_from_gemini_contents(request.contents)
     resolved_model = _resolve_request_model(model, request, images=images)
+    _validate_source_videos(resolved_model, source_videos)
     system_instruction = _extract_text_from_gemini_content(request.systemInstruction)
     model_config = MODEL_CONFIG.get(resolved_model)
     media_model = bool(
@@ -714,6 +764,7 @@ async def _normalize_gemini_request(
         separate_image_choices=extras["separate_image_choices"],
         project_id=extras.get("project_id"),
         project_name=extras.get("project_name"),
+        source_videos=source_videos or None,
     )
 
 
@@ -737,10 +788,13 @@ async def _collect_non_stream_result(
     image_count: Optional[int] = None,
     project_id_override: Optional[str] = None,
     project_name_override: Optional[str] = None,
+    source_videos: Optional[List[bytes]] = None,
 ) -> str:
     handler = _ensure_generation_handler()
     result = None
     extra_kwargs: Dict[str, Any] = {}
+    if source_videos:
+        extra_kwargs["source_videos"] = source_videos
     if thinking_level is not None:
         extra_kwargs["thinking_level"] = thinking_level
     if segment_edits is not None:
@@ -802,6 +856,31 @@ def _build_gemini_error_payload(status_code: int, message: str) -> Dict[str, Any
             "status": GEMINI_STATUS_MAP.get(status_code, "UNKNOWN"),
         }
     }
+
+
+def _get_deprecated_model_error(model: str) -> Optional[str]:
+    cfg = MODEL_CONFIG.get(model)
+    if cfg and cfg.get("deprecated"):
+        replacement = cfg.get("replacement") or "omni-1.2-flash"
+        return (
+            f"Model '{model}' has been deprecated by Google Flow "
+            f"(DEPRECATED_MODEL_KEY). Use '{replacement}' instead."
+        )
+    return None
+
+
+def _deprecated_model_response(model: str, *, gemini: bool) -> Optional[JSONResponse]:
+    message = _get_deprecated_model_error(model)
+    if not message:
+        return None
+    content = _build_gemini_error_payload(410, message) if gemini else {
+        "error": {
+            "message": message,
+            "type": "invalid_request_error",
+            "code": "model_deprecated",
+        }
+    }
+    return JSONResponse(status_code=410, content=content)
 
 
 def _build_gemini_error_response_from_handler(payload: Dict[str, Any]) -> JSONResponse:
@@ -1008,6 +1087,8 @@ async def _iterate_generation_stream(
 ):
     handler = _ensure_generation_handler()
     extra_kwargs: Dict[str, Any] = {}
+    if normalized.source_videos:
+        extra_kwargs["source_videos"] = normalized.source_videos
     if normalized.thinking_level is not None:
         extra_kwargs["thinking_level"] = normalized.thinking_level
     if normalized.segment_edits is not None:
@@ -1108,6 +1189,12 @@ async def get_gemini_model(model: str, api_key: str = Depends(verify_api_key_fle
     catalog = _get_gemini_model_catalog()
     description = catalog.get(model)
     if not description:
+        deprecated_msg = _get_deprecated_model_error(model)
+        if deprecated_msg:
+            return JSONResponse(
+                status_code=410,
+                content=_build_gemini_error_payload(410, deprecated_msg),
+            )
         legacy_cfg = MODEL_CONFIG.get(model)
         if legacy_cfg:
             description = _build_model_description(legacy_cfg)
@@ -1128,7 +1215,14 @@ async def create_chat_completion(
 ):
     """OpenAI-compatible unified generation endpoint."""
     try:
+        deprecated = _deprecated_model_response(request.model, gemini=False)
+        if deprecated:
+            return deprecated
         normalized = await _normalize_openai_request(request)
+        if normalized.model != request.model:
+            deprecated = _deprecated_model_response(normalized.model, gemini=False)
+            if deprecated:
+                return deprecated
         if not normalized.prompt and not _allow_empty_prompt(normalized):
             raise HTTPException(status_code=400, detail="Prompt cannot be empty")
 
@@ -1152,6 +1246,7 @@ async def create_chat_completion(
                 normalized.images,
                 base_url_override=request_base_url,
                 video_media_id=normalized.video_media_id,
+                source_videos=normalized.source_videos,
                 thinking_level=normalized.thinking_level,
                 segment_edits=normalized.segment_edits,
                 aspect_ratio_override=normalized.aspect_ratio_override,
@@ -1179,7 +1274,14 @@ async def generate_content(
 ):
     """Gemini official generateContent endpoint."""
     try:
+        deprecated = _deprecated_model_response(model, gemini=True)
+        if deprecated:
+            return deprecated
         normalized = await _normalize_gemini_request(model, request)
+        if normalized.model != model:
+            deprecated = _deprecated_model_response(normalized.model, gemini=True)
+            if deprecated:
+                return deprecated
         if not normalized.prompt and not _allow_empty_prompt(normalized):
             raise HTTPException(status_code=400, detail="Prompt cannot be empty")
 
@@ -1193,6 +1295,7 @@ async def generate_content(
                     normalized.images,
                     base_url_override=request_base_url,
                     video_media_id=normalized.video_media_id,
+                    source_videos=normalized.source_videos,
                     thinking_level=normalized.thinking_level,
                     segment_edits=normalized.segment_edits,
                     aspect_ratio_override=normalized.aspect_ratio_override,
@@ -1233,7 +1336,14 @@ async def stream_generate_content(
 ):
     """Gemini official streamGenerateContent endpoint."""
     try:
+        deprecated = _deprecated_model_response(model, gemini=True)
+        if deprecated:
+            return deprecated
         normalized = await _normalize_gemini_request(model, request)
+        if normalized.model != model:
+            deprecated = _deprecated_model_response(normalized.model, gemini=True)
+            if deprecated:
+                return deprecated
         if not normalized.prompt and not _allow_empty_prompt(normalized):
             raise HTTPException(status_code=400, detail="Prompt cannot be empty")
 

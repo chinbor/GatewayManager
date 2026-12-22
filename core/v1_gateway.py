@@ -820,6 +820,18 @@ def _normalize_images(payload: dict[str, Any]) -> list[str]:
     return out
 
 
+def _normalize_source_videos(payload: dict[str, Any]) -> list[str]:
+    raw = payload.get("source_videos")
+    if raw is None:
+        raw = payload.get("source_video")
+    out: list[str] = []
+    if isinstance(raw, str) and raw.strip():
+        out.append(raw.strip())
+    elif isinstance(raw, list):
+        out.extend(str(x).strip() for x in raw if x and str(x).strip())
+    return out
+
+
 def _normalize_aspect_ratio(raw: str) -> str:
     """将 OpenAI 像素尺寸（如 1920x1080 / 1024x1792）归一化为标准宽高比（16:9 / 9:16）。"""
     s = (raw or "").strip().lower()
@@ -860,6 +872,7 @@ def normalize_media_params(
     """统一归一化并前置校验媒体生成参数（兼容 OpenAI 与 BeefTV 参数约定）。"""
     prompt = str(payload.get("prompt") or "").strip()
     images = _normalize_images(payload)
+    source_videos = _normalize_source_videos(payload)
     raw_ar = str(payload.get("aspect_ratio") or payload.get("size") or "").strip()
     aspect_ratio = _normalize_aspect_ratio(raw_ar)
     duration = str(payload.get("duration") or "").strip()
@@ -894,6 +907,7 @@ def normalize_media_params(
     return {
         "prompt": prompt,
         "images": images,
+        "source_videos": source_videos,
         "aspect_ratio": aspect_ratio,
         "duration": duration,
         "resolution": resolution,
@@ -1081,6 +1095,8 @@ def _execute(
     quality: str = "",
     negative_prompt: str = "",
     voice: str = "",
+    n: int = 1,
+    source_videos: list[str] | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "service_id": service_id,
@@ -1089,6 +1105,10 @@ def _execute(
         "images": images,
         "protocol": "auto",
     }
+    if n and int(n) > 1:
+        payload["n"] = int(n)
+    if source_videos:
+        payload["source_videos"] = list(source_videos)
     if aspect_ratio:
         payload["aspect_ratio"] = aspect_ratio
     if duration:
@@ -1459,6 +1479,7 @@ def images_generations(
             resolution=params["resolution"],
             quality=params["quality"],
             negative_prompt=params["negative_prompt"],
+            n=params["n"],
         )
         if result.get("ok"):
             out_images = list(result.get("images") or [])
@@ -1576,6 +1597,7 @@ def _run_task(
     quality = params.get("quality", "")
     negative_prompt = params.get("negative_prompt", "")
     voice = params.get("voice", "")
+    source_videos = params.get("source_videos") or []
     target_n = int(params.get("n") or 1)
 
     attempts: list[dict[str, Any]] = []
@@ -1612,6 +1634,8 @@ def _run_task(
                 quality=quality,
                 negative_prompt=negative_prompt,
                 voice=voice,
+                n=target_n if kind == "image" else 1,
+                source_videos=source_videos if kind == "video" else None,
             )
             # 生图且请求 n > 1 时，若上游单次仅返回 1 张则顺序补齐至 target_n 张
             if res.get("ok") and kind == "image" and target_n > 1:

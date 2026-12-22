@@ -107,6 +107,37 @@ class AccountProbeTests(unittest.TestCase):
         self.assertEqual(tmap["b@gmail.com"], "Free")
         self.assertEqual(tmap["c@gmail.com"], "Plus")
 
+    def test_sync_flow2api_paygate_tiers_preserves_confirmed_high_tiers(self):
+        flow_db = self.ws / "gateways" / "Flow2API" / "data" / "flow.db"
+        flow_db.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(flow_db)
+        try:
+            conn.execute("CREATE TABLE tokens (id INTEGER PRIMARY KEY, email TEXT, user_paygate_tier TEXT)")
+            conn.execute("INSERT INTO tokens VALUES (1, 'ultra@gmail.com', 'PAYGATE_TIER_TWO')")
+            conn.execute("INSERT INTO tokens VALUES (2, 't15@gmail.com', 'PAYGATE_TIER_TIER1P5')")
+            conn.execute("INSERT INTO tokens VALUES (3, 'free@gmail.com', 'PAYGATE_TIER_ONE')")
+            conn.commit()
+        finally:
+            conn.close()
+
+        changed = account_probe.sync_flow2api_paygate_tiers(
+            str(self.ws),
+            {
+                "ultra@gmail.com": "Pro",   # 不得降级已确认 Ultra
+                "t15@gmail.com": "Pro",     # 不得降级已确认 TIER1P5
+                "free@gmail.com": "Free",   # 允许把误标的 ONE 修正为 NOT_PAID
+            },
+        )
+        self.assertEqual(changed, 1)
+        conn = sqlite3.connect(flow_db)
+        try:
+            rows = dict(conn.execute("SELECT email, user_paygate_tier FROM tokens").fetchall())
+        finally:
+            conn.close()
+        self.assertEqual(rows["ultra@gmail.com"], "PAYGATE_TIER_TWO")
+        self.assertEqual(rows["t15@gmail.com"], "PAYGATE_TIER_TIER1P5")
+        self.assertEqual(rows["free@gmail.com"], "PAYGATE_TIER_NOT_PAID")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -140,6 +140,18 @@ def _get_google_tier_map(workspace_dir: str = "") -> dict[str, str]:
     return tier_map
 
 
+_FLOW_CONFIRMED_HIGH_PAYGATE_TIERS = {
+    "PAYGATE_TIER_TWO",
+    "PAYGATE_TIER_TIER1P5",
+}
+_FLOW_PAYGATE_RANK = {
+    "PAYGATE_TIER_NOT_PAID": 0,
+    "PAYGATE_TIER_ONE": 1,
+    "PAYGATE_TIER_TIER1P5": 2,
+    "PAYGATE_TIER_TWO": 3,
+}
+
+
 def _tier_to_flow_paygate(tier_label: str) -> str:
     lbl = _normalize_tier_label(tier_label)
     if lbl == "Ultra":
@@ -150,7 +162,7 @@ def _tier_to_flow_paygate(tier_label: str) -> str:
 
 
 def sync_flow2api_paygate_tiers(workspace_dir: str, google_tiers: dict[str, str] | None = None) -> int:
-    """将探测到的真实 Google 订阅等级同步写回 Flow2API tokens.user_paygate_tier，避免 Free 号误标为 Plus。"""
+    """将探测到的真实 Google 订阅等级同步写回 Flow2API tokens.user_paygate_tier，避免 Free 号误标为 Plus，同时保留已确认的 Ultra/TIER1P5 高等级。"""
     if not workspace_dir:
         return 0
     tmap = google_tiers if google_tiers is not None else _get_google_tier_map(workspace_dir)
@@ -169,8 +181,14 @@ def sync_flow2api_paygate_tiers(workspace_dir: str, google_tiers: dict[str, str]
                 em = str(em_raw or "").strip().lower()
                 if em not in tmap:
                     continue
+                cur_clean = str(cur_pg or "").strip().upper()
                 target_pg = _tier_to_flow_paygate(tmap[em])
-                if (cur_pg or "").strip() != target_pg:
+                # 对齐 Flow2API PR #221：已确认的 Ultra / TIER1P5 不被较低探测等级覆盖降级
+                if cur_clean in _FLOW_CONFIRMED_HIGH_PAYGATE_TIERS and (
+                    _FLOW_PAYGATE_RANK.get(target_pg, 0) < _FLOW_PAYGATE_RANK.get(cur_clean, 0)
+                ):
+                    continue
+                if cur_clean != target_pg:
                     updates.append((target_pg, int(tid)))
             if updates:
                 conn.executemany("UPDATE tokens SET user_paygate_tier = ? WHERE id = ?", updates)

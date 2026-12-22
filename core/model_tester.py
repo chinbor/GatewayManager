@@ -111,6 +111,12 @@ def _run_model_test(
     voice = (payload.get("voice") or "").strip()
     temperature_val = payload.get("temperature")
     video_media_id = (payload.get("video_media_id") or "").strip()
+    source_videos: list[str] = [str(v).strip() for v in (payload.get("source_videos") or []) if str(v).strip()]
+    raw_n = payload.get("n")
+    try:
+        n_val = max(1, min(4, int(raw_n))) if raw_n is not None else 1
+    except Exception:
+        n_val = 1
     protocol = (payload.get("protocol") or "auto").strip()
 
     svc = next((s for s in services if s["id"] == service_id), None)
@@ -180,7 +186,7 @@ def _run_model_test(
             headers = {"Content-Type": "application/json"}
             if key:
                 headers["Authorization"] = f"Bearer {key}"
-            body = {"model": model, "prompt": prompt, "n": 1}
+            body = {"model": model, "prompt": prompt, "n": n_val}
             if aspect_ratio:
                 body["aspect_ratio"] = aspect_ratio
             if images:
@@ -272,11 +278,33 @@ def _run_model_test(
 
         msg_content: Any = final_prompt if len(content_items) == 1 else content_items
         use_stream = service_id in ("flow2api", "flowmusic2api")
-        body = {
-            "model": model,
-            "messages": [{"role": "user", "content": msg_content}],
-            "stream": use_stream,
-        }
+        if service_id == "flow2api" and source_videos:
+            # 对齐 Flow2API PR #214：Omni 视频编辑通过 Gemini 兼容 contents 的 inlineData 传入源视频
+            gemini_parts: list[dict[str, Any]] = [{"text": final_prompt}]
+            for sv in source_videos:
+                if sv.startswith("data:") and ";base64," in sv:
+                    head, b64 = sv.split(";base64,", 1)
+                    mime = head[5:].split(";", 1)[0].strip() or "video/mp4"
+                    gemini_parts.append({"inlineData": {"mimeType": mime, "data": b64}})
+            for data_url in images:
+                if data_url.startswith("data:") and ";base64," in data_url:
+                    head, b64 = data_url.split(";base64,", 1)
+                    mime = head[5:].split(";", 1)[0].strip() or "image/jpeg"
+                    gemini_parts.append({"inlineData": {"mimeType": mime, "data": b64}})
+            body = {
+                "model": model,
+                "contents": [{"role": "user", "parts": gemini_parts}],
+                "stream": use_stream,
+            }
+        else:
+            body = {
+                "model": model,
+                "messages": [{"role": "user", "content": msg_content}],
+                "stream": use_stream,
+            }
+        if service_id == "flow2api" and meta.get("category") == "image" and n_val > 1:
+            # 对齐 Flow2API PR #217：原生支持单次生成多张图片变体（1~4）
+            body["n"] = n_val
         if temperature_val is not None and str(temperature_val) != "":
             with contextlib.suppress(ValueError):
                 body["temperature"] = float(temperature_val)
