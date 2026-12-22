@@ -40,10 +40,14 @@ jobs:
           fi
 
       - name: Notify T3 Code Webhook (offline-queued auto-delivery)
-        if: ${{ secrets.T3_RADAR_WEBHOOK_URL != '' }}
         env:
           WEBHOOK_URL: ${{ secrets.T3_RADAR_WEBHOOK_URL }}
         run: |
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "T3_RADAR_WEBHOOK_URL not configured, skipping."
+            exit 0
+          fi
           curl -fsSL -X POST "$WEBHOOK_URL" \
             -H "Content-Type: application/json" \
             -d "{\"event\":\"daily_radar\",\"repo\":\"${{ github.repository }}\",\"run_id\":\"${{ github.run_id }}\",\"triggered_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+          echo "Webhook delivered successfully."
