@@ -1,0 +1,221 @@
+# Flow2API
+
+<div align="center">
+
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.8%2B-blue.svg)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/fastapi-0.119.0-green.svg)](https://fastapi.tiangolo.com/)
+[![Docker](https://img.shields.io/badge/docker-supported-blue.svg)](https://www.docker.com/)
+
+**一个功能完整的 OpenAI 兼容 API 服务，为 Flow 提供统一的接口**
+
+</div>
+
+## ❤️赞助商
+
+<table>
+<tr>
+<td width="180" align="center" valign="middle">
+  <a href="https://useapi.net/docs/articles/google-flow-api-zh?utm_source=flow2api&utm_medium=referral&utm_campaign=flow2api-sponsor">
+    <img src="https://useapi.net/assets/images/sponsor/useapi-banner.png" alt="useapi.net" width="150">
+  </a>
+</td>
+<td valign="middle">
+  感谢 <strong>useapi.net</strong> 赞助了本项目！<strong>一个订阅，全部 API</strong>：useapi.net 为你自己的 Google 账号提供托管 API：<strong>Google Flow</strong>（Veo 3.1、带原生音频的 <strong>Omni 1.2 Flash</strong>，3 到 15 秒，可带音色延长；Nano Banana Pro）、<strong>Google Vids</strong>（Omni 1.2 Flash 15 秒视频，一张照片生成 30 秒会说话的数字人视频，文字转语音，<strong>无需验证码</strong>，额度与 Flow 分开，同一账号同时使用 Flow 和 Vids，Omni 产能约翻倍）、<strong>Google Flow Music</strong>（Lyria 3.5 整首歌曲）和 <strong>Gemini Notebook</strong>（NotebookLM），还有 <strong>Meta Muse</strong>（muse.ai，免费账号可用）。无需自己部署。同一订阅还包含 Dreamina、可灵 Kling、PixVerse、海螺 MiniMax、Mureka、Runway 等 API，每月固定 $15。<a href="https://useapi.net/docs/articles/gemini-omni-1-2-flash-api-zh?utm_source=flow2api&utm_medium=referral&utm_campaign=flow2api-sponsor">Omni 1.2 中文教程</a> · <a href="https://useapi.net/docs/articles/google-flow-api-zh?utm_source=flow2api&utm_medium=referral&utm_campaign=flow2api-sponsor">Flow 中文教程</a> · <a href="https://useapi.net/docs/articles/google-vids-api-zh?utm_source=flow2api&utm_medium=referral&utm_campaign=flow2api-sponsor">Vids 中文教程</a> · <a href="https://buy.stripe.com/8x2aEX4Bd8Vh9PMg4qeUU03?client_reference_id=flow2api">订阅</a><br><br>
+  Thanks to <strong>useapi.net</strong> for sponsoring this project! <strong>One subscription, every API</strong>: useapi.net runs hosted APIs on your own Google account: <strong>Google Flow</strong> (Veo 3.1, audio-native <strong>Omni 1.2 Flash</strong> at 3 to 15 seconds with extend and voices, Nano Banana Pro), <strong>Google Vids</strong> (Omni 1.2 Flash 15-second videos, 30-second talking avatar videos from a photo, text to speech, <strong>no captcha</strong>, an allowance separate from Flow, so using both on one account roughly doubles your Omni capacity), <strong>Google Flow Music</strong> (full songs with Lyria 3.5), <strong>Gemini Notebook</strong> (NotebookLM) and <strong>Meta Muse</strong> (muse.ai, free plan included). Nothing to self-host. The same flat $15/month also covers Dreamina, Kling, PixVerse, MiniMax, Mureka, Runway and more. <a href="https://useapi.net/docs/articles/gemini-omni-1-2-flash-api?utm_source=flow2api&utm_medium=referral&utm_campaign=flow2api-sponsor">Omni 1.2 guide</a> · <a href="https://useapi.net/docs/api-google-flow-v1?utm_source=flow2api&utm_medium=referral&utm_campaign=flow2api-sponsor">Flow docs</a> · <a href="https://useapi.net/docs/api-google-vids-v1?utm_source=flow2api&utm_medium=referral&utm_campaign=flow2api-sponsor">Vids docs</a> · <a href="https://buy.stripe.com/8x2aEX4Bd8Vh9PMg4qeUU03?client_reference_id=flow2api">Subscribe</a>
+</td>
+</tr>
+</table>
+
+## ✨ 核心特性
+
+- 🎨 **全规格图像生成** - 支持全部 **14 种宽高比** 与 **1K / 原生 2K（失败或 Free 自动回退 `SPrCad`） / 4K / 8K（`LcEY2c` 异步放大）**，支持多轮连续对话生图/改图
+- 🧠 **Thinking 与交互式局部编辑** - 支持 `BELUGA_THINKING_{LOW,MED,HIGH}`、`thinkingConfig.thinkingLevel` 与 6 类 `SegmentEdit`（`prompt` / `remove` / `isolate` / `preserve` / `color` / `move`）
+- 🧩 **Flow 高级图像工具** - 支持对象分割（`CsdYNb`）、图像拆图层（`b7qELb`）及分层 SVG 生成/读取（`NY6MHc` / `IeYTke`）
+- 🎬 **视频生成与原生续写** - 支持 Veo 3.1（T2V / I2V / 首尾帧 / R2V 多参考图 / Extend）与 Omni 1.2 Flash（3–15 秒文生/图生 + 3–10 秒原生音画续写并自动绑定源账号与 `project_id`）
+- 🔌 **双协议对外兼容** - 主推官方 **Gemini `generateContent` / `streamGenerateContent`** 标准格式（含 `responseMimeType: "image/svg+xml"`），同时兼容 **OpenAI `/v1/chat/completions`** 与 `/v1/flow/images/*` REST 接口
+- 🔄 **协议级账号与 Cookie 维护** - 定时刷新并校验完整 Google/Flow Cookie（支持 `hostOnly` 与双端域作用域、`browser/personal` 兜底），支持 `Free / Plus / Ult / Ultra (TIER1P5)` 分级调度、VideoFX Credits 实时查询与负载均衡
+- 📱 **双语管理台 & 运维监控** - 内置简体中文 / English Web 管理后台（默认 `admin/admin`）、模型测试页 `/test`、代理支持、`/health` 健康检查与 `/metrics` Prometheus 指标
+
+## 🚀 快速开始
+
+### 验证码准备
+
+- **第三方打码**（推荐搭配标准镜像）：[YesCaptcha](https://yescaptcha.com/i/13Xd8K)（支持 `RecaptchaV3TaskProxyless` / `M1` / `M1S7` / `M1S9`，默认推荐 `M1S9`）、[CapSolver](https://dashboard.capsolver.com/passport/register?inviteCode=z95yVf1HvixI)、[Captcha.run](https://captcha.run/sso?inviter=36179602-dbd1-4227-8ec8-98f8c0170c59)、[2Captcha](https://2captcha.com/auth/register/?from=24953866)
+- **浏览器打码**：设置 `browser` / `personal` 模式即可本地过验证；Cookie 同步扩展：[Flow2API-Token-Updater](https://github.com/TheSmallHanCat/Flow2API-Token-Updater)
+
+### 方式一：Docker 部署（推荐）
+
+```bash
+git clone https://github.com/TheSmallHanCat/flow2api.git
+cd flow2api
+
+# 标准模式（搭配第三方打码）
+docker-compose up -d
+
+# WARP 代理模式
+docker-compose -f docker-compose.proxy.yml up -d
+
+# 容器内有头打码模式（browser / personal，自带 Xvfb + Fluxbox，支持 INSTALL_PLAYWRIGHT_BROWSERS=true|false）
+docker compose -f docker-compose.headed.yml up -d --build
+```
+
+> 默认挂载 `./tmp:/app/tmp`；缓存超时设为 `0` 表示“不自动过期删除”。有头模式下可通过 `PERSONAL_BROWSER_HEADLESS=true` 临时切回无头。
+
+### 方式二：本地 Python 部署
+
+```bash
+git clone https://github.com/TheSmallHanCat/flow2api.git
+cd flow2api
+python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\activate
+pip install -r requirements.txt
+python main.py
+```
+
+- 管理后台：**http://localhost:8000**（默认账号密码 `admin` / `admin`，登录后请立即修改）
+- 模型测试页：**http://localhost:8000/test** | 健康检查：`GET /health` | Prometheus：`GET /metrics` | Token 状态：`GET /api/tokens`
+- 界面支持右上角 **简体中文 / English** 无刷新切换，管理 API 支持 `Accept-Language: zh-CN | en`（词典位于 `static/locales/` 与 `extension/locales.json`）。
+
+## 📋 支持的模型
+
+### 图片生成与图像工具
+
+当前对外暴露以下图片与图像工具模型（支持 **14 种宽高比** × **`{默认 1K, -2k, -4k, -8k}`**）；旧 `gemini-3.0-pro-image-*` 保留隐藏兼容，已下线的 Imagen 已移除。
+
+| 模型族 / 别名 | 上游映射 | 能力与分级要求 |
+|---|---|---|
+| `gemini-3.1-flash-image-{ratio}[-2k\|-4k\|-8k]`<br>别名：`gemini-3.1-flash-image` / `nano-banana-2.1` / `nano-banana-3` | `BELUGA` | Nano Banana 2.1（1K/2K: Free；4K: Pro；8K: Ultra `TIER1P5`） |
+| `gemini-3.1-flash-lite-image-{ratio}[-2k\|-4k\|-8k]`<br>别名：`gemini-3.1-flash-lite-image` / `nano-banana-2-lite` | `HARBOR_SEAL` | Nano Banana 2 Lite（分级同上） |
+| `gemini-3.1-flash-image-thinking-{low,medium,high}-{ratio}[-2k\|-4k\|-8k]` | `BELUGA_THINKING_{LOW,MED,HIGH}` | Thinking 思考档位变体（分级同上） |
+| `gemini-3.0-pro-image-{ratio}[-2k\|-4k\|-8k]`（隐藏）/ 别名 `nano-banana-pro` | `GEM_PIX_2` | Nano Banana Pro 旧名兼容 |
+| `gemini-flow-svg`（或传 `responseMimeType: "image/svg+xml"`） | `NY6MHc` | 分层 SVG 生成（需 Plus `PAYGATE_TIER_ONE`+） |
+| `gemini-flow-layers` / `gemini-flow-segments` | `b7qELb` / `CsdYNb` | 图像拆图层（Plus+）/ 对象分割（Free+） |
+
+- **14 种宽高比**：`1:1` (`square`)、`9:16` (`portrait`)、`16:9` (`landscape`)、`3:4` (`three-four`)、`4:3` (`four-three`)、`2:3` (`two-three`)、`3:2` (`three-two`)、`4:5` (`four-five`)、`5:4` (`five-four`)、`21:9` (`ultrawide`)、`1:4` (`one-four`)、`4:1` (`four-one`)、`1:8` (`one-eight`)、`8:1` (`eight-one`)。
+- **2K / 4K / 8K 策略**：`-2k` 在 Plus+ 且无 `segmentEdits` 时优先走 `ogiZ0b` 原生 2K，失败或 Free 账号自动回退 `SPrCad` 2K；`-4k` 走 `SPrCad`；`-8k` 走 `LcEY2c` 异步放大 + `as29s` 轮询（需 Ultra `PAYGATE_TIER_TIER1P5`）。
+
+### 视频生成
+
+| 模型名称 | 上游模型族 | 能力说明 |
+|---|---|---|
+| `veo-3.1-{lite,fast,quality}` / `veo-3.1-{lite,fast,quality}-{4,6,8}s-{landscape,portrait}` | Veo 3.1 | 文生视频（默认 8 秒横屏） |
+| `veo-3.1-{lite,fast,quality}-i2v-{4,6}s-{landscape,portrait}` | Veo 3.1 | 首帧 / 首尾帧视频 |
+| `veo-3.1-{lite,fast}-r2v-8s-{landscape,portrait}` | Veo 3.1 | 多参考图视频（最多 3 张） |
+| `veo-3.1-{lite,fast,quality}-extend-8s-{landscape,portrait}` | Veo 3.1 | 视频续写 |
+| `omni-1.2-flash` / `omni-1.2-flash-{3..15}s-{landscape,portrait}[-360p]` | Omni 1.2 Flash (`macaron_cookie`) | 文生 / 参考图视频（0–3 张图自动切换；3–10s 免费可用，11–15s 需 Plus+，详见 [Flow 官方支持范围](https://support.google.com/flow/answer/16352836?hl=en)）；默认 720p，`-360p` 或 `imageSize: "360p"` 输出 360p |
+| `omni-1.2-flash-extend-{3..10}s-{landscape,portrait}[-360p]` | Omni 1.2 Flash (`macaron_cookie_extend`) | 原生音画续写（返回累计成片，自动绑定源账号与 `project_id`）；默认 720p，可选 360p |
+
+> 旧版下划线视频模型名（如 `veo_3_1_t2v_*`、`veo_3_1_i2v_*`、`veo_3_1_r2v_*`、`*_1080p`、`*_4k`）及已下线过渡模型仍保留隐式兼容（不在 `/v1/models` 公开列表展示）。
+
+## 📡 API 使用示例
+
+### 1. Gemini 官方格式（推荐）
+
+支持 `/v1beta/models/{model}:generateContent`、`/models/{model}:generateContent` 及对应 `:streamGenerateContent?alt=sse`，鉴权支持 `Authorization: Bearer`、`x-goog-api-key` 或 `?key=`。完整兼容 `systemInstruction`、`contents[].parts[].{text,inlineData,fileData}`、`generationConfig.imageConfig.{aspectRatio,imageSize,segmentEdits}`、`generationConfig.thinkingConfig.thinkingLevel` 与 `generationConfig.responseMimeType`。
+
+```bash
+# 文生图（Thinking + 21:9 + 2K 原生/自动回退）
+curl -X POST "http://localhost:8000/v1beta/models/gemini-3.1-flash-image:generateContent" \
+  -H "x-goog-api-key: han1234" -H "Content-Type: application/json" \
+  -d '{
+    "contents": [{"role": "user", "parts": [{"text": "木桌上的红苹果，棚拍极简风格"}]}],
+    "generationConfig": {
+      "responseModalities": ["IMAGE"],
+      "thinkingConfig": {"thinkingLevel": "HIGH"},
+      "imageConfig": {"aspectRatio": "21:9", "imageSize": "2K"}
+    }
+  }'
+
+# 生成分层 SVG（返回 inlineData mimeType=image/svg+xml）
+curl -X POST "http://localhost:8000/models/gemini-3.1-flash-image:generateContent" \
+  -H "x-goog-api-key: han1234" -H "Content-Type: application/json" \
+  -d '{
+    "contents": [{"role": "user", "parts": [{"text": "极简几何狐狸矢量徽标"}]}],
+    "generationConfig": {"responseMimeType": "image/svg+xml", "imageConfig": {"aspectRatio": "1:1"}}
+  }'
+
+# 对象分割 + SegmentEdit 局部编辑（先分割拿 box，再执行 prompt/remove/isolate/preserve/color/move）
+curl -X POST "http://localhost:8000/models/gemini-3.1-flash-image:generateContent" \
+  -H "x-goog-api-key: han1234" -H "Content-Type: application/json" \
+  -d '{
+    "contents": [{"role": "user", "parts": [
+      {"text": "把汽车改为金属蓝"},
+      {"inlineData": {"mimeType": "image/png", "data": "<base64>"}}
+    ]}],
+    "generationConfig": {"imageConfig": {
+      "aspectRatio": "16:9",
+      "segmentEdits": [{"segments": [{"box": [220, 140, 780, 860], "label": "car"}], "action": "color", "color": "#1e66f5"}]
+    }}
+  }'
+```
+
+### 2. Flow 图像工具专用 REST 接口
+
+| 接口 | 说明 | 核心请求参数 |
+|---|---|---|
+| `POST /v1/flow/images/segments` | 对象分割（`CsdYNb`） | `mediaId` 或 `image`，可选 `aspectRatio` |
+| `POST /v1/flow/images/decompose-layers` | 图像拆图层（`b7qELb`，Plus+） | `mediaId` 或 `image`，可选 `prompt` / `aspectRatio` |
+| `POST /v1/flow/images/svg` | 生成分层 SVG（`NY6MHc`，Plus+） | `prompt`，可选 `aspectRatio` / `mediaId` / `image` / `referenceMediaIds` |
+| `GET /v1/flow/images/svg/{media_id}` | 读取分层 SVG 与图层列表（`IeYTke`，Plus+） | 路径参数 `media_id` |
+| `POST /v1/flow/images/upsample` | 独立放大（2K/4K 走 `SPrCad`，8K 走 `LcEY2c`） | `mediaId` 或 `image`，`resolution`: `"2k"\|"4k"\|"8k"` |
+
+### 3. OpenAI 兼容格式（`/v1/chat/completions`）
+
+```bash
+# 图生图 / 文生图（支持 stream: true 与多轮连续对话）
+curl -X POST "http://localhost:8000/v1/chat/completions" \
+  -H "Authorization: Bearer han1234" -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini-3.1-flash-image-landscape",
+    "messages": [{"role": "user", "content": [
+      {"type": "text", "text": "转为水彩画风格"},
+      {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,<base64>"}}
+    ]}],
+    "stream": true
+  }'
+
+# 视频生成 / 多图 R2V / 视频续写（传 1-2 张图为 I2V 首尾帧，extend://<media_id> 为续写）
+curl -X POST "http://localhost:8000/v1/chat/completions" \
+  -H "Authorization: Bearer han1234" -H "Content-Type: application/json" \
+  -d '{
+    "model": "omni-1.2-flash-8s-landscape",
+    "messages": [{"role": "user", "content": [
+      {"type": "text", "text": "一只小猫在草地上追逐蝴蝶"}
+    ]}],
+    "stream": true
+  }'
+```
+
+---
+
+## 📄 许可证
+
+本项目采用 MIT 许可证。详见 [LICENSE](LICENSE) 文件。
+
+---
+
+## 🙏 致谢
+
+- [PearNoDec](https://github.com/PearNoDec) 提供的YesCaptcha打码方案
+- [raomaiping](https://github.com/raomaiping) 提供的无头打码方案
+感谢所有贡献者和使用者的支持！
+
+---
+
+## 📞 联系方式
+
+- 提交 Issue：[GitHub Issues](https://github.com/TheSmallHanCat/flow2api/issues)
+
+---
+
+**⭐ 如果这个项目对你有帮助，请给个 Star！**
+
+## Star History
+
+[![Star History Chart](https://star-history.dera.page/svg?repos=TheSmallHanCat/flow2api&type=date&legend=top-left)](https://star-history.dera.page/#TheSmallHanCat/flow2api&type=date&legend=top-left)
+
+## 👥 贡献者
+
+<a href="https://github.com/TheSmallHanCat/flow2api/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=TheSmallHanCat/flow2api" alt="Contributors" />
+</a>

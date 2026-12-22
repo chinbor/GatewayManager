@@ -27,6 +27,8 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from core.config import gateway_path
+
 try:
     import bcrypt  # type: ignore
 except ImportError:  # pragma: no cover
@@ -165,18 +167,18 @@ def get_admin_auth_state(workspace_dir: str, settings: dict[str, Any]) -> dict[s
     has_unified_password = bool(cfg.get("password"))
 
     # 1. AIStudio2API
-    ai_env = _read_env_map(os.path.join(workspace_dir, "Gateway", "AIStudio2API", ".env"))
+    ai_env = _read_env_map(gateway_path(workspace_dir, "AIStudio2API", ".env"))
     ai_auth_on = ai_env.get("ADMIN_AUTH_ENABLED", "false").lower() == "true"
 
     # 2. Gemini2API
-    gm_env = _read_env_map(os.path.join(workspace_dir, "Gateway", "Gemini2API", ".env"))
+    gm_env = _read_env_map(gateway_path(workspace_dir, "Gemini2API", ".env"))
     gm_auth_on = gm_env.get("ADMIN_AUTH_ENABLED", "false").lower() == "true"
 
     # 3. FlowMusic2API
-    fm_env = _read_env_map(os.path.join(workspace_dir, "Gateway", "FlowMusic2API", ".env"))
+    fm_env = _read_env_map(gateway_path(workspace_dir, "FlowMusic2API", ".env"))
     fm_user = fm_env.get("FLOWMUSIC_ADMIN_USER") or "admin"
     fm_has_pwd = bool(fm_env.get("FLOWMUSIC_ADMIN_PASSWORD"))
-    fm_db = os.path.join(workspace_dir, "Gateway", "FlowMusic2API", "data", "flowmusic2api.db")
+    fm_db = gateway_path(workspace_dir, "FlowMusic2API", "data", "flowmusic2api.db")
     if os.path.isfile(fm_db):
         try:
             conn = sqlite3.connect(fm_db, timeout=3)
@@ -193,7 +195,7 @@ def get_admin_auth_state(workspace_dir: str, settings: dict[str, Any]) -> dict[s
     # 4. Flow2API
     f2_user = "admin"
     f2_has_pwd = False
-    f2_db = os.path.join(workspace_dir, "Gateway", "Flow2API", "data", "flow.db")
+    f2_db = gateway_path(workspace_dir, "Flow2API", "data", "flow.db")
     if os.path.isfile(f2_db):
         try:
             conn = sqlite3.connect(f2_db, timeout=3)
@@ -208,7 +210,7 @@ def get_admin_auth_state(workspace_dir: str, settings: dict[str, Any]) -> dict[s
             pass
 
     # 5. Muse2API
-    mu_env = _read_env_map(os.path.join(workspace_dir, "Gateway", "muse2api", ".env"))
+    mu_env = _read_env_map(gateway_path(workspace_dir, "muse2api", ".env"))
     mu_key = mu_env.get("MUSE2API_KEY", "")
 
     return {
@@ -295,7 +297,7 @@ def apply_admin_auth_settings(
     # 1 & 2. AIStudio2API & Gemini2API (.env)
     auth_enabled_str = "false" if local_no_auth else "true"
     for sid, folder in (("aistudio2api", "AIStudio2API"), ("gemini2api", "Gemini2API")):
-        env_path = os.path.join(workspace_dir, "Gateway", folder, ".env")
+        env_path = gateway_path(workspace_dir, folder, ".env")
         upd: dict[str, str] = {
             "ADMIN_AUTH_ENABLED": auth_enabled_str,
             "ADMIN_USERNAME": username,
@@ -306,13 +308,13 @@ def apply_admin_auth_settings(
             needs_restart.append(sid)
 
     # 3. FlowMusic2API (SQLite bcrypt + .env)
-    fm_env_path = os.path.join(workspace_dir, "Gateway", "FlowMusic2API", ".env")
+    fm_env_path = gateway_path(workspace_dir, "FlowMusic2API", ".env")
     fm_env_upd: dict[str, str] = {"FLOWMUSIC_ADMIN_USER": username}
     if new_password:
         fm_env_upd["FLOWMUSIC_ADMIN_PASSWORD"] = new_password
     _upsert_env_file(fm_env_path, fm_env_upd)
 
-    fm_db = os.path.join(workspace_dir, "Gateway", "FlowMusic2API", "data", "flowmusic2api.db")
+    fm_db = gateway_path(workspace_dir, "FlowMusic2API", "data", "flowmusic2api.db")
     if os.path.isfile(fm_db):
         try:
             conn = sqlite3.connect(fm_db, timeout=5)
@@ -337,7 +339,7 @@ def apply_admin_auth_settings(
             return False, f"更新 FlowMusic2API 数据库失败: {e}", []
 
     # 4. Flow2API (SQLite + setting.toml)
-    f2_db = os.path.join(workspace_dir, "Gateway", "Flow2API", "data", "flow.db")
+    f2_db = gateway_path(workspace_dir, "Flow2API", "data", "flow.db")
     f2_changed = False
     if os.path.isfile(f2_db):
         try:
@@ -359,7 +361,7 @@ def apply_admin_auth_settings(
         except Exception as e:
             return False, f"更新 Flow2API 数据库失败: {e}", []
 
-    f2_toml = os.path.join(workspace_dir, "Gateway", "Flow2API", "config", "setting.toml")
+    f2_toml = gateway_path(workspace_dir, "Flow2API", "config", "setting.toml")
     if _update_flow2api_toml(f2_toml, username, new_password if new_password else None):
         f2_changed = True
     if f2_changed:
@@ -367,7 +369,7 @@ def apply_admin_auth_settings(
 
     # 5. Muse2API (仅当用户显式填写独立密钥时更新)
     if muse_key:
-        mu_env_path = os.path.join(workspace_dir, "Gateway", "muse2api", ".env")
+        mu_env_path = gateway_path(workspace_dir, "muse2api", ".env")
         if _upsert_env_file(mu_env_path, {"MUSE2API_KEY": muse_key}):
             needs_restart.append("muse2api")
             notes.append("Muse2API 密钥已更新")
@@ -465,7 +467,7 @@ class AdminProxyManager:
         if u and p:
             return u, p
         if sid == "flow2api":
-            f2_db = os.path.join(self.workspace_dir, "Gateway", "Flow2API", "data", "flow.db")
+            f2_db = gateway_path(self.workspace_dir, "Flow2API", "data", "flow.db")
             if os.path.isfile(f2_db):
                 try:
                     conn = sqlite3.connect(f2_db, timeout=3)
@@ -478,7 +480,7 @@ class AdminProxyManager:
                 except Exception:
                     pass
         if sid == "flowmusic2api":
-            fm_env = _read_env_map(os.path.join(self.workspace_dir, "Gateway", "FlowMusic2API", ".env"))
+            fm_env = _read_env_map(gateway_path(self.workspace_dir, "FlowMusic2API", ".env"))
             eu = fm_env.get("FLOWMUSIC_ADMIN_USER") or "admin"
             ep = fm_env.get("FLOWMUSIC_ADMIN_PASSWORD") or ""
             if ep:
@@ -487,7 +489,7 @@ class AdminProxyManager:
 
     def _mint_flowmusic_token(self) -> str:
         """回退方案：使用 FlowMusic2API .env 中的 JWT Secret 本地签发无状态管理员 Token。"""
-        fm_env = _read_env_map(os.path.join(self.workspace_dir, "Gateway", "FlowMusic2API", ".env"))
+        fm_env = _read_env_map(gateway_path(self.workspace_dir, "FlowMusic2API", ".env"))
         secret = fm_env.get("FLOWMUSIC_ADMIN_JWT_SECRET") or "flowmusic2api-dev-secret"
         username = fm_env.get("FLOWMUSIC_ADMIN_USER") or "admin"
         exp = int(time.time()) + 86400 * 30

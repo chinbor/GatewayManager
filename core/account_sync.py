@@ -29,6 +29,8 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any
 
+from core.config import gateway_path
+
 AUTO_HEAL_COOLDOWN_SEC = 3600  # 单账号自动急救冷却 60 分钟
 FLOW_URL = "https://flow.google.com/projects"
 FLOWMUSIC_URL = "https://www.flowmusic.app/"
@@ -372,7 +374,7 @@ class AccountSyncManager:
     def _seed_existing_emails(self) -> None:
         """首次启动时自动发现已有网关数据库中的邮箱（不读取任何密码/Cookie）。"""
         seen: dict[str, dict[str, bool]] = {}
-        f2_db = os.path.join(self.workspace_dir, "Gateway", "Flow2API", "data", "flow.db")
+        f2_db = gateway_path(self.workspace_dir, "Flow2API", "data", "flow.db")
         if os.path.isfile(f2_db):
             try:
                 conn = sqlite3.connect(f2_db, timeout=3)
@@ -385,7 +387,7 @@ class AccountSyncManager:
                     conn.close()
             except Exception:
                 pass
-        fm_db = os.path.join(self.workspace_dir, "Gateway", "FlowMusic2API", "data", "flowmusic2api.db")
+        fm_db = gateway_path(self.workspace_dir, "FlowMusic2API", "data", "flowmusic2api.db")
         if os.path.isfile(fm_db):
             try:
                 conn = sqlite3.connect(fm_db, timeout=3)
@@ -670,7 +672,7 @@ class AccountSyncManager:
             return False, f"启动 Chrome 失败: {e}"
 
     def _get_flow2api_plugin_token(self) -> str:
-        f2_db = os.path.join(self.workspace_dir, "Gateway", "Flow2API", "data", "flow.db")
+        f2_db = gateway_path(self.workspace_dir, "Flow2API", "data", "flow.db")
         if not os.path.isfile(f2_db):
             return ""
         try:
@@ -720,7 +722,7 @@ class AccountSyncManager:
 
     def _is_flowmusic_account_healthy(self, email: str) -> bool:
         """检查 FlowMusic2API 数据库中该账号是否在线、AT 未过期且最近刷新正常。"""
-        fm_db = os.path.join(self.workspace_dir, "Gateway", "FlowMusic2API", "data", "flowmusic2api.db")
+        fm_db = gateway_path(self.workspace_dir, "FlowMusic2API", "data", "flowmusic2api.db")
         if not os.path.isfile(fm_db):
             return False
         try:
@@ -883,7 +885,7 @@ class AccountSyncManager:
 
     def _go_gateway_auth_cookie(self, folder: str, port: int) -> str:
         """若 AIStudio2API / Gemini2API 开启了后台密码，则静默登录拿 Session Cookie。"""
-        env_path = os.path.join(self.workspace_dir, "Gateway", folder, ".env")
+        env_path = gateway_path(self.workspace_dir, folder, ".env")
         env_map: dict[str, str] = {}
         if os.path.isfile(env_path):
             try:

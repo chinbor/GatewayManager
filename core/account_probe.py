@@ -11,6 +11,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from core.config import gateway_path
+
 
 def _http_get_json(port: int, path: str, headers: dict[str, str] | None = None, timeout: float = 3.0) -> dict[str, Any]:
     conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=timeout)
@@ -103,7 +105,7 @@ def _get_google_tier_map(workspace_dir: str = "") -> dict[str, str]:
 
     # 2. 权威源 B: FlowMusic2API 数据库 subscription_tier（可补充 AIStudio 把 Plus 计为 Free 的情况）
     if workspace_dir:
-        fm_db = os.path.join(workspace_dir, r"Gateway\FlowMusic2API\data\flowmusic2api.db")
+        fm_db = gateway_path(workspace_dir, "FlowMusic2API", "data", "flowmusic2api.db")
         if os.path.isfile(fm_db):
             try:
                 conn = sqlite3.connect(fm_db, timeout=2.0)
@@ -154,7 +156,7 @@ def sync_flow2api_paygate_tiers(workspace_dir: str, google_tiers: dict[str, str]
     tmap = google_tiers if google_tiers is not None else _get_google_tier_map(workspace_dir)
     if not tmap:
         return 0
-    db_path = os.path.join(workspace_dir, r"Gateway\Flow2API\data\flow.db")
+    db_path = gateway_path(workspace_dir, "Flow2API", "data", "flow.db")
     if not os.path.isfile(db_path):
         return 0
     changed = 0
@@ -234,7 +236,7 @@ def get_gateway_tier_capabilities(workspace_dir: str = "", force_refresh: bool =
 
     # Flow2API
     if workspace_dir:
-        fdb = os.path.join(workspace_dir, r"Gateway\Flow2API\data\flow.db")
+        fdb = gateway_path(workspace_dir, "Flow2API", "data", "flow.db")
         if os.path.isfile(fdb):
             try:
                 conn = sqlite3.connect(fdb, timeout=2.0)
@@ -252,7 +254,7 @@ def get_gateway_tier_capabilities(workspace_dir: str = "", force_refresh: bool =
                 pass
 
         # FlowMusic2API
-        fmdb = os.path.join(workspace_dir, r"Gateway\FlowMusic2API\data\flowmusic2api.db")
+        fmdb = gateway_path(workspace_dir, "FlowMusic2API", "data", "flowmusic2api.db")
         if os.path.isfile(fmdb):
             try:
                 conn = sqlite3.connect(fmdb, timeout=2.0)
@@ -275,7 +277,7 @@ def get_gateway_tier_capabilities(workspace_dir: str = "", force_refresh: bool =
 
 
 def _probe_flow2api(workspace_dir: str, now: float, google_tiers: dict[str, str] | None = None) -> dict[str, str]:
-    db_path = os.path.join(workspace_dir, r"Gateway\Flow2API\data\flow.db")
+    db_path = gateway_path(workspace_dir, "Flow2API", "data", "flow.db")
     conn = sqlite3.connect(db_path)
     try:
         conn.row_factory = sqlite3.Row
@@ -371,7 +373,7 @@ def _probe_flow2api(workspace_dir: str, now: float, google_tiers: dict[str, str]
 
 
 def _probe_flowmusic2api(workspace_dir: str, now: float, google_tiers: dict[str, str] | None = None) -> dict[str, Any]:
-    db_path = os.path.join(workspace_dir, r"Gateway\FlowMusic2API\data\flowmusic2api.db")
+    db_path = gateway_path(workspace_dir, "FlowMusic2API", "data", "flowmusic2api.db")
     conn = sqlite3.connect(db_path)
     try:
         conn.row_factory = sqlite3.Row
@@ -482,7 +484,7 @@ def _probe_muse2api(workspace_dir: str, get_api_key: Callable[[str], str]) -> di
     expired = [a for a in accs if a.get("status") == "expired" or not a.get("has_storage_state", True)]
     names = ", ".join((a.get("label") or a.get("id") or "") for a in act)
     days = None
-    for p in glob.glob(os.path.join(workspace_dir, r"Gateway\muse2api\data\profiles\*\storage_state.json")):
+    for p in glob.glob(gateway_path(workspace_dir, "muse2api", "data", "profiles", "*", "storage_state.json")):
         d = min_cookie_days_left(p)
         if d is not None:
             days = d if days is None else min(days, d)
@@ -533,7 +535,7 @@ def _format_tier_summary(tiers: list[str]) -> str:
 
 
 def _probe_aistudio2api(workspace_dir: str, now: float, google_tiers: dict[str, str] | None = None) -> dict[str, Any]:
-    auth_dir = os.path.join(workspace_dir, r"Gateway\AIStudio2API\auth")
+    auth_dir = gateway_path(workspace_dir, "AIStudio2API", "auth")
     emails: list[str] = []
     min_days = None
     active_cooldowns: list[str] = []
@@ -688,7 +690,7 @@ def _probe_gemini2api(workspace_dir: str) -> dict[str, str]:
         pass
 
     if not emails:
-        log_path = os.path.join(workspace_dir, r"Gateway\Gemini2API\service.stderr.log")
+        log_path = gateway_path(workspace_dir, "Gemini2API", "service.stderr.log")
         if os.path.isfile(log_path):
             try:
                 with open(log_path, encoding="utf-8", errors="ignore") as f:
@@ -702,7 +704,7 @@ def _probe_gemini2api(workspace_dir: str) -> dict[str, str]:
         avail = len(emails)
 
     min_days = None
-    for p in glob.glob(os.path.join(workspace_dir, r"Gateway\Gemini2API\auth\*\storage-state.json")):
+    for p in glob.glob(gateway_path(workspace_dir, "Gemini2API", "auth", "*", "storage-state.json")):
         d = min_cookie_days_left(p)
         if d is not None:
             min_days = d if min_days is None else min(min_days, d)
@@ -722,7 +724,7 @@ def _probe_gemini2api(workspace_dir: str) -> dict[str, str]:
     per_account: dict[str, dict[str, str]] = {}
     not_ready_set = set(not_ready_emails)
     gm_days_map: dict[str, float] = {}
-    for p in glob.glob(os.path.join(workspace_dir, r"Gateway\Gemini2API\auth\*\storage-state.json")):
+    for p in glob.glob(gateway_path(workspace_dir, "Gemini2API", "auth", "*", "storage-state.json")):
         folder_name = os.path.basename(os.path.dirname(p)).strip().lower()
         d_acc = min_cookie_days_left(p)
         if d_acc is not None:

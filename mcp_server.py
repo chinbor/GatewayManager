@@ -4,7 +4,7 @@ GatewayManager 本机轻量 MCP Server（零第三方依赖，纯标准库 JSON-
 
 用法：在任意支持 MCP 的本机 Agent（Claude Code / Cursor / Codex / T3 Code 等）中注册：
   command: python
-  args: ["D:/Desktop links/Workspace/无限画布视频工作流/GatewayManager/mcp_server.py"]
+  args: ["/path/to/GatewayManager/mcp_server.py"]
 
 暴露工具：
 - list_models: 查询本机聚合网关可用模型（含能力分类、梯队与 auto/* 路由）

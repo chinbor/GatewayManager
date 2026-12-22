@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#F3F5F8">
+<title>FlowMusic2API 游客创作空间</title>
+<style>
+:root{
+  --canvas:#F3F5F8;
+  --surface:#FFFFFF;
+  --surface-2:#F8FAFC;
+  --surface-hover:#F1F5F9;
+  --line:#E2E8F0;
+  --line-strong:#CBD5E1;
+  --ink:#0F172A;
+  --ink-2:#475569;
+  --ink-3:#64748B;
+  --brand:#0F766E;
+  --brand-hover:#115E59;
+  --brand-soft:#F0FDFA;
+  --brand-bd:#99F6E4;
+  --brand-ring:rgba(15,118,110,.16);
+  --ok:#15803D;
+  --ok-bg:#F0FDF4;
+  --ok-bd:#BBF7D0;
+  --warn:#B45309;
+  --warn-bg:#FFFBEB;
+  --warn-bd:#FDE68A;
+  --err:#BE123C;
+  --err-bg:#FFF1F2;
+  --err-bd:#FECDD3;
+  --r-lg:12px;
+  --r-md:8px;
+  --r-sm:6px;
+  --sans:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;min-height:100%;background:var(--canvas);color:var(--ink);font-family:var(--sans);font-size:13.5px;line-height:1.5;-webkit-font-smoothing:antialiased}
+button,input,textarea,select{font-family:inherit;font-size:inherit;color:var(--ink)}
+a{color:var(--brand);text-decoration:none}
+a:hover{text-decoration:underline}
+:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+svg.ic{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+.topbar{
+  position:sticky;top:0;z-index:30;height:56px;
+  background:rgba(255,255,255,.94);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--line);
+}
+.topbar-in{max-width:1180px;height:100%;margin:0 auto;padding:0 20px;display:flex;align-items:center;justify-content:space-between;gap:14px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:650;font-size:14.5px;letter-spacing:-.01em}
+.brand-mark{width:28px;height:28px;border-radius:7px;background:var(--brand);color:#fff;display:inline-flex;align-items:center;justify-content:center}
+.brand-sub{font-size:11.5px;color:var(--ink-3);font-weight:400}
+.top-rhs{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pill{
+  display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border-radius:99px;
+  border:1px solid var(--brand-bd);background:var(--brand-soft);color:var(--brand);
+  font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;
+}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 13px;
+  border-radius:var(--r-md);border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);
+  cursor:pointer;font-size:12.5px;font-weight:500;transition:background-color .14s,border-color .14s;
+}
+.btn:hover{background:var(--surface-hover)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn-primary{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600}
+.btn-primary:hover{background:var(--brand-hover);border-color:var(--brand-hover)}
+.wrap{max-width:1180px;margin:0 auto;padding:20px 20px 36px;display:grid;grid-template-columns:1.02fr 1.18fr;gap:16px;align-items:start}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);overflow:hidden;box-shadow:0 1px 2px rgba(15,23,42,.03);margin-bottom:14px}
+.card-head{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px}
+.card-head h2{margin:0;font-size:14px;font-weight:600}
+.card-body{padding:16px}
+.tag{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:6px;font-size:11.5px;font-weight:500;border:1px solid var(--line);background:var(--surface-2);color:var(--ink-2)}
+.tag.ok{background:var(--ok-bg);border-color:var(--ok-bd);color:var(--ok)}
+.tag.busy{background:var(--brand-soft);border-color:var(--brand-bd);color:var(--brand)}
+.tag.warn{background:var(--warn-bg);border-color:var(--warn-bd);color:var(--warn)}
+.tag.err{background:var(--err-bg);border-color:var(--err-bd);color:var(--err)}
+.fld{margin-bottom:14px}
+.fld label{display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:600;color:var(--ink-2);margin-bottom:6px}
+.fld textarea{
+  width:100%;padding:10px 12px;border:1px solid var(--line-strong);border-radius:var(--r-md);
+  background:var(--surface);outline:none;font-size:13px;line-height:1.55;resize:vertical;
+  transition:border-color .15s,box-shadow .15s;
+}
+.fld textarea:focus{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-ring)}
+.model-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.model-btn{
+  border:1px solid var(--line);background:var(--surface-2);border-radius:var(--r-md);
+  padding:10px 11px;text-align:left;cursor:pointer;transition:border-color .14s,background-color .14s;
+}
+.model-btn:hover{background:var(--surface-hover);border-color:var(--line-strong)}
+.model-btn.active{background:var(--brand-soft);border-color:var(--brand);box-shadow:inset 0 0 0 1px var(--brand)}
+.model-id{font-family:var(--mono);font-size:12.5px;font-weight:600;color:var(--ink)}
+.model-btn.active .model-id{color:var(--brand)}
+.model-desc{font-size:11.5px;color:var(--ink-3);margin-top:3px;line-height:1.35}
+.preset-list{display:flex;flex-wrap:wrap;gap:6px}
+.preset-chip{
+  border:1px solid var(--line);background:var(--surface-2);color:var(--ink-2);
+  padding:4px 9px;border-radius:99px;font-size:12px;cursor:pointer;transition:all .12s;
+}
+.preset-chip:hover{background:var(--brand-soft);border-color:var(--brand-bd);color:var(--brand)}
+.viz-box{position:relative;height:132px;background:var(--surface-2);border-bottom:1px solid var(--line)}
+.viz-box canvas{width:100%;height:100%;display:block}
+.viz-overlay{
+  position:absolute;inset:0;background:rgba(248,250,252,.92);backdrop-filter:blur(4px);
+  display:none;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:16px;text-align:center;
+}
+.viz-overlay.show{display:flex}
+.prog{width:220px;height:5px;border-radius:99px;background:var(--line);overflow:hidden}
+.prog>div{height:100%;background:var(--brand);transition:width .25s}
+.track-row{display:flex;align-items:center;gap:14px;margin-bottom:14px}
+.cover{width:68px;height:68px;border-radius:10px;border:1px solid var(--line);object-fit:cover;background:var(--surface-2);flex-shrink:0}
+.track-title{margin:0;font-size:15px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.track-sub{margin:3px 0 0;font-size:12px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.range{width:100%;accent-color:var(--brand);cursor:pointer}
+.time-row{display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;color:var(--ink-3);margin-top:2px}
+.player-ctrl{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px}
+.play-btn{
+  width:40px;height:40px;border-radius:99px;border:0;background:var(--brand);color:#fff;
+  cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:14px;
+}
+.play-btn:hover{background:var(--brand-hover)}
+.play-btn:disabled{opacity:.4;cursor:not-allowed}
+.hist-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.hist-item{
+  display:flex;align-items:center;gap:10px;padding:10px;border-radius:var(--r-md);
+  border:1px solid var(--line);background:var(--surface);cursor:pointer;text-align:left;
+}
+.hist-item:hover{background:var(--surface-2)}
+.hist-item.active{border-color:var(--brand);background:var(--brand-soft)}
+.hist-item img{width:40px;height:40px;border-radius:7px;object-fit:cover;flex-shrink:0}
+.log-term{
+  background:#1C1C1E;color:#E5E5EA;border-radius:var(--r-md);padding:11px 13px;
+  font-family:var(--mono);font-size:11.5px;line-height:1.6;max-height:180px;overflow:auto;white-space:pre-wrap;
+}
+.hidden{display:none!important}
+@media (max-width:900px){
+  .wrap,.hist-grid,.model-grid{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<audio id="player" preload="metadata" class="hidden"></audio>
+<header class="topbar">
+  <div class="topbar-in">
+    <div class="brand">
+      <div class="brand-mark"><svg class="ic" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>
+      <div>
+        <div>FlowMusic2API <span class="brand-sub">游客创作空间</span></div>
+      </div>
+    </div>
+    <div class="top-rhs">
+      <div id="usageBar" class="pill hidden">
+        <span>个人剩余 <b id="remainingDisplay">-</b></span>
+        <span id="globalUsageText" class="hidden">· 全局剩余 <b id="globalRemainingDisplay">-</b></span>
+      </div>
+      <a class="btn" href="/test">完整工作台</a>
+      <a class="btn" href="/login">管理员登录</a>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <section>
+    <div class="card">
+      <div class="card-head">
+        <h2>生成台参数配置</h2>
+        <span id="statusText" class="tag">准备就绪</span>
+      </div>
+      <div class="card-body">
+        <div class="fld">
+          <label>AI 作曲模型</label>
+          <div id="modelGrid" class="model-grid"></div>
+        </div>
+        <div class="fld">
+          <label>快捷风格灵感</label>
+          <div id="presetTags" class="preset-list"></div>
+        </div>
+        <div class="fld">
+          <label><span>音乐描述与歌词思路</span><button id="clearPrompt" type="button" style="border:0;background:none;color:var(--brand);cursor:pointer;font-size:12px">清空</button></label>
+          <textarea id="promptInput" rows="5">一首中文可爱猫猫电子流行歌曲，女声，轻快，副歌抓耳，歌词围绕夜晚的猫咪派对</textarea>
+        </div>
+        <button id="generateBtn" class="btn btn-primary" style="width:100%;height:38px">生成音乐</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-body" style="font-size:12.5px;color:var(--ink-2)">
+        <b style="color:var(--ink)">使用说明</b>：无需填写 API Key，提交后直接调用服务端账号池生成真实音乐（支持 Lyria 4 与 Lyria 3.5），自动返回音频、封面与歌词。
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="card">
+      <div class="card-head">
+        <h2>实时试听与频谱</h2>
+        <span id="trackMeta" style="font-family:var(--mono);font-size:11.5px;color:var(--ink-3)">ready</span>
+      </div>
+      <div class="viz-box">
+        <canvas id="viz" width="840" height="160"></canvas>
+        <div id="loading" class="viz-overlay">
+          <div id="stepText" style="font-size:12.5px;font-weight:600;color:var(--ink)">正在连接上游生成音乐...</div>
+          <div class="prog"><div id="stepBar" style="width:20%"></div></div>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="track-row">
+          <img id="cover" class="cover" src="https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=400&auto=format&fit=crop&q=80" alt="cover">
+          <div style="min-width:0;flex:1">
+            <h3 id="trackTitle" class="track-title">等待你的第一首作品</h3>
+            <p id="trackPrompt" class="track-sub">输入风格描述点击生成，FlowMusic 将输出完整音频与歌词。</p>
+          </div>
+        </div>
+        <input id="progress" type="range" min="0" max="1" step="0.001" value="0" class="range">
+        <div class="time-row"><span id="curTime">0:00</span><span id="durTime">0:00</span></div>
+        <div class="player-ctrl">
+          <div style="display:flex;align-items:center;gap:10px">
+            <button id="playBtn" class="play-btn" disabled>▶</button>
+            <div>
+              <div id="playState" style="font-size:12.5px;font-weight:600">播放器就绪</div>
+              <div id="playHint" style="font-size:11.5px;color:var(--ink-3)">生成完成后点击播放</div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <a id="dlLink" class="btn hidden" target="_blank" download style="height:28px;font-size:12px">下载音频</a>
+            <input id="volume" type="range" min="0" max="1" step="0.05" value="0.85" class="range" style="width:88px">
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>歌词与编排</h2>
+      </div>
+      <div class="card-body">
+        <textarea id="lyricsText" rows="6" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);font-family:var(--mono);font-size:12px;line-height:1.55;resize:vertical" placeholder="生成完成后这里会展示歌词与结构..."></textarea>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>本次创作历史</h2>
+      </div>
+      <div class="card-body">
+        <div id="history" class="hist-grid"><div style="grid-column:1/-1;text-align:center;color:var(--ink-3);padding:18px;font-size:12.5px">暂无生成历史</div></div>
+      </div>
+    </div>
+
+    <div id="rawPanel" class="card hidden">
+      <div class="card-head"><h2>响应详情</h2></div>
+      <div class="card-body"><div id="raw" class="log-term"></div></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const norm = (u) => { u = String(u || '').trim(); return u.startsWith('/tmp/') ? location.origin + u : u; };
+const presets = ['90年代城市流行', '深夜爵士微醺', '赛博朋克合成波', '午后治愈Lo-fi', '史诗交响乐章', '轻快日系和风', '可爱猫咪电音', '极简温暖钢琴'];
+let model = 'lyria-4', tracks = [], cur = null, busy = false, guestDisabled = false;
+
+function setStatus(text, cls = '') {
+  $('statusText').textContent = text;
+  $('statusText').className = 'tag' + (cls ? ' ' + cls : '');
+}
+
+function renderModels(ms) {
+  const hidden = new Set(['flowmusic-producer-standard', 'flowmusic-standard', 'flowmusic']);
+  const list = (Array.isArray(ms) && ms.length ? ms : [
+    { id: 'lyria-4', description: 'Lyria 4 最新旗舰模型（最高 5 分钟）' },
+    { id: 'lyria-4-fast', description: 'Lyria 4 快速编排模式' },
+    { id: 'lyria', description: 'Lyria 3.5 经典旗舰模型' },
+    { id: 'lyria-pro', description: 'Lyria 3 Pro 深度作曲' }
+  ]).filter((x) => x && !x.is_alias && !hidden.has(String(x.id || '').toLowerCase()));
+  if (!list.some((x) => x.id === model) && list[0]) model = list[0].id;
+  $('modelGrid').innerHTML = list.map((x) =>
+    `<button type="button" class="model-btn ${x.id === model ? 'active' : ''}" data-model="${esc(x.id)}"><div class="model-id">${esc(x.id)}</div><div class="model-desc">${esc(x.description || 'AI 音乐生成')}</div></button>`
+  ).join('');
+  document.querySelectorAll('.model-btn').forEach((b) => {
+    b.onclick = () => {
+      model = b.dataset.model;
+      document.querySelectorAll('.model-btn').forEach((x) => x.classList.toggle('active', x.dataset.model === model));
+    };
+  });
+}
+
+function parseMd(md) {
+  const out = [];
+  let curClip = null;
+  const lines = String(md || '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.startsWith('### ')) { curClip = { title: l.slice(4).trim(), lyrics: '' }; out.push(curClip); continue; }
+    if (!curClip) continue;
+    const m = l.match(/^- (Audio|WAV|Image|Video|Duration|Sound Prompt):\s*(.*)$/i);
+    if (m) {
+      const k = m[1].toLowerCase(), v = m[2].trim();
+      if (k === 'audio') curClip.audio = norm(v);
+      if (k === 'wav') curClip.wav = norm(v);
+      if (k === 'image') curClip.image = norm(v);
+      if (k === 'duration') curClip.duration = v;
+    }
+    if (l.trim() === '- Lyrics:') {
+      while (i + 1 < lines.length && !lines[i + 1].trim()) i++;
+      if (lines[i + 1] && lines[i + 1].startsWith('```')) {
+        i += 2;
+        const r = [];
+        while (i < lines.length && !lines[i].startsWith('```')) r.push(lines[i++]);
+        curClip.lyrics = r.join('\n').trim();
+      }
+    }
+  }
+  return out;
+}
+
+function selectTrack(id) {
+  cur = tracks.find((x) => x.id === id) || tracks[0];
+  if (!cur) return;
+  const a = $('player');
+  a.pause();
+  if (cur.audio) {
+    a.src = cur.audio;
+    a.load();
+    $('playBtn').disabled = false;
+    $('dlLink').href = cur.audio;
+    $('dlLink').classList.remove('hidden');
+  } else {
+    $('playBtn').disabled = true;
+    $('dlLink').classList.add('hidden');
+  }
+  if (cur.image) $('cover').src = cur.image;
+  $('trackTitle').textContent = cur.title;
+  $('trackPrompt').textContent = cur.prompt;
+  $('trackMeta').textContent = cur.model + ' · ' + (cur.duration || '--');
+  $('lyricsText').value = cur.lyrics || '';
+  $('progress').value = 0;
+  $('curTime').textContent = '0:00';
+  $('durTime').textContent = cur.duration || '0:00';
+  renderHistory();
+}
+
+function renderHistory() {
+  if (!tracks.length) {
+    $('history').innerHTML = '<div style="grid-column:1/-1;text-align:center;color:var(--ink-3);padding:18px;font-size:12.5px">暂无生成历史</div>';
+    return;
+  }
+  $('history').innerHTML = tracks.map((t) =>
+    `<button type="button" class="hist-item ${cur && cur.id === t.id ? 'active' : ''}" onclick="selectTrack('${t.id}')"><img src="${esc(t.image)}" alt=""><div style="min-width:0;flex:1"><div style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(t.title)}</div><div style="font-size:11px;color:var(--ink-3);font-family:var(--mono)">${esc(t.model)} · ${esc(t.duration || '--')}</div></div></button>`
+  ).join('');
+}
+
+async function loadConfig() {
+  try {
+    const r = await fetch('/api/guest/config');
+    const d = await r.json();
+    guestDisabled = !d.guest_trial_enabled;
+    if (guestDisabled) {
+      setStatus('游客模式未开启', 'warn');
+      $('generateBtn').disabled = true;
+      $('rawPanel').classList.remove('hidden');
+      $('raw').textContent = '管理员尚未开启游客试用页，请登录管理后台开启或使用 /test 工作台。';
+      return;
+    }
+    $('generateBtn').disabled = busy;
+    renderModels(d.models);
+    if (d.max_daily_guest_uses > 0 || d.guest_global_daily_limit > 0) {
+      $('usageBar').classList.remove('hidden');
+      $('remainingDisplay').textContent = d.remaining_daily_uses ?? '-';
+    }
+    if (d.guest_global_daily_limit > 0) {
+      $('globalUsageText').classList.remove('hidden');
+      $('globalRemainingDisplay').textContent = d.remaining_global_daily_uses ?? '-';
+    }
+  } catch (e) {
+    setStatus('配置加载失败', 'err');
+  }
+}
+
+async function generate() {
+  const prompt = $('promptInput').value.trim();
+  if (!prompt) return alert('请先输入音乐描述');
+  busy = true;
+  $('generateBtn').disabled = true;
+  $('loading').classList.add('show');
+  $('stepBar').style.width = '12%';
+  $('stepText').textContent = '正在提交生成请求...';
+  setStatus('生成中', 'busy');
+  let content = '';
+  try {
+    const r = await fetch('/api/guest/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], stream: true })
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status + ': ' + await r.text());
+    const rd = r.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { done, value } = await rd.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        const raw = line.slice(6).trim();
+        if (!raw || raw === '[DONE]') continue;
+        const d = JSON.parse(raw);
+        if (d.error) throw new Error(d.error.message || '生成失败');
+        const delta = d.choices?.[0]?.delta || {};
+        if (delta.reasoning_content) {
+          const msg = String(delta.reasoning_content).trim();
+          $('stepText').textContent = msg.slice(0, 72);
+          const pct = msg.match(/\[(\d+)%\]/);
+          if (pct) $('stepBar').style.width = pct[1] + '%';
+        }
+        if (delta.content) content += delta.content;
+      }
+    }
+    const clips = parseMd(content);
+    const created = (clips.length ? clips : [{}]).map((c, i) => ({
+      id: 't' + Date.now() + i,
+      title: c.title || ('AI 音乐作品 #' + (i + 1)),
+      prompt,
+      model,
+      duration: c.duration || '--',
+      lyrics: c.lyrics || '',
+      audio: c.audio || c.wav || '',
+      image: c.image || 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=400&auto=format&fit=crop&q=80'
+    }));
+    tracks = [...created, ...tracks].slice(0, 12);
+    selectTrack(created[0].id);
+    setStatus('生成完成', 'ok');
+  } catch (e) {
+    setStatus('生成失败', 'err');
+    $('rawPanel').classList.remove('hidden');
+    $('raw').textContent = e.message;
+  } finally {
+    busy = false;
+    $('generateBtn').disabled = guestDisabled;
+    $('loading').classList.remove('show');
+    loadConfig();
+  }
+}
+
+function fmt(s) { s = isFinite(s) ? s : 0; return Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'); }
+function bindPlayer() {
+  const a = $('player');
+  $('playBtn').onclick = () => { if (a.paused) a.play().catch(() => {}); else a.pause(); };
+  a.onplay = () => { $('playBtn').textContent = 'Ⅱ'; $('playState').textContent = '正在播放'; $('playHint').textContent = cur ? cur.title : ''; };
+  a.onpause = () => { $('playBtn').textContent = '▶'; $('playState').textContent = '已暂停'; };
+  a.onloadedmetadata = () => { $('durTime').textContent = fmt(a.duration); };
+  a.ontimeupdate = () => { if (a.duration) $('progress').value = a.currentTime / a.duration; $('curTime').textContent = fmt(a.currentTime); };
+  $('progress').oninput = (e) => { if (a.duration) a.currentTime = e.target.value * a.duration; };
+  $('volume').oninput = (e) => { a.volume = e.target.value; };
+}
+
+function drawViz() {
+  const c = $('viz'), ctx = c.getContext('2d'), a = $('player');
+  let t = 0;
+  (function loop() {
+    const w = c.width, h = c.height;
+    ctx.fillStyle = '#F8FAFC';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = 'rgba(15,23,42,.05)';
+    ctx.lineWidth = 1;
+    for (let x = 0; x < w; x += 56) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+    const active = busy || !a.paused;
+    ctx.beginPath();
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = active ? '#0F766E' : '#CBD5E1';
+    if (active) {
+      t += 0.045;
+      for (let x = 0; x <= w; x += 6) {
+        const y = h / 2 + Math.sin(x * 0.022 + t * 2.8) * 24 * Math.sin(t + x * 0.004) + Math.sin(x * 0.07 - t) * 7;
+        x ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+      }
+    } else {
+      ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2);
+    }
+    ctx.stroke();
+    requestAnimationFrame(loop);
+  })();
+}
+
+renderModels();
+$('presetTags').innerHTML = presets.map((p) => `<button type="button" class="preset-chip">+ ${esc(p)}</button>`).join('');
+[...$('presetTags').children].forEach((b) => {
+  b.onclick = () => { $('promptInput').value = '一首' + b.textContent.slice(2) + '风格的歌曲，编曲层次丰富，副歌旋律抓耳'; };
+});
+$('clearPrompt').onclick = () => { $('promptInput').value = ''; $('promptInput').focus(); };
+$('generateBtn').onclick = generate;
+bindPlayer();
+drawViz();
+loadConfig();
+</script>
+</body>
+</html>

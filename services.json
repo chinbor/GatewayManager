@@ -4,23 +4,15 @@
     "name": "AIStudio2API",
     "desc": "Google AI Studio 网关",
     "port": 2048,
-    "folder": "Gateway\\AIStudio2API",
+    "folder": "gateways\\AIStudio2API",
     "admin_url": "http://127.0.0.1:2048/",
-    "start_target": "Gateway\\AIStudio2API\\启动网关.ps1",
-    "stop_target": "Gateway\\AIStudio2API\\停止网关.ps1",
+    "start_target": "gateways\\AIStudio2API\\启动网关.ps1",
+    "stop_target": "gateways\\AIStudio2API\\停止网关.ps1",
     "shortcut_name": "AIStudio2API.lnk",
     "log_files": [
-      "Gateway\\AIStudio2API\\service.stderr.log",
-      "Gateway\\AIStudio2API\\service.stdout.log"
+      "gateways\\AIStudio2API\\service.stderr.log",
+      "gateways\\AIStudio2API\\service.stdout.log"
     ],
-    "version_source": {
-      "type": "git",
-      "repo": "Mag1cFall/AIStudio2API",
-      "branch": "main",
-      "dir_rel": "Gateway\\AIStudio2API",
-      "build_kind": "go_aistudio",
-      "exe_rel": "Gateway\\AIStudio2API\\aistudio2api.exe"
-    },
     "default_test_model": "gemini-3.5-flash-lite"
   },
   {
@@ -28,23 +20,15 @@
     "name": "Gemini2API",
     "desc": "Gemini Web 网页网关",
     "port": 8007,
-    "folder": "Gateway\\Gemini2API",
+    "folder": "gateways\\Gemini2API",
     "admin_url": "http://127.0.0.1:8007/",
-    "start_target": "Gateway\\Gemini2API\\启动网关.ps1",
-    "stop_target": "Gateway\\Gemini2API\\停止网关.ps1",
+    "start_target": "gateways\\Gemini2API\\启动网关.ps1",
+    "stop_target": "gateways\\Gemini2API\\停止网关.ps1",
     "shortcut_name": "Gemini2API.lnk",
     "log_files": [
-      "Gateway\\Gemini2API\\service.stderr.log",
-      "Gateway\\Gemini2API\\service.stdout.log"
+      "gateways\\Gemini2API\\service.stderr.log",
+      "gateways\\Gemini2API\\service.stdout.log"
     ],
-    "version_source": {
-      "type": "git",
-      "repo": "Mag1cFall/Gemini-Web2API",
-      "branch": "main",
-      "dir_rel": "Gateway\\Gemini2API",
-      "build_kind": "go_gemini",
-      "exe_rel": "Gateway\\Gemini2API\\gemini-web2api.exe"
-    },
     "default_test_model": "gemini-3.5-flash-lite"
   },
   {
@@ -52,23 +36,15 @@
     "name": "FlowMusic2API",
     "desc": "Flow Music (Lyria) 音乐网关",
     "port": 8008,
-    "folder": "Gateway\\FlowMusic2API",
+    "folder": "gateways\\FlowMusic2API",
     "admin_url": "http://127.0.0.1:8008/manage",
-    "start_target": "Gateway\\FlowMusic2API\\启动网关.ps1",
-    "stop_target": "Gateway\\FlowMusic2API\\停止网关.ps1",
+    "start_target": "gateways\\FlowMusic2API\\启动网关.ps1",
+    "stop_target": "gateways\\FlowMusic2API\\停止网关.ps1",
     "shortcut_name": "FlowMusic2API.lnk",
     "log_files": [
-      "Gateway\\FlowMusic2API\\service.stderr.log",
-      "Gateway\\FlowMusic2API\\service.stdout.log"
+      "gateways\\FlowMusic2API\\service.stderr.log",
+      "gateways\\FlowMusic2API\\service.stdout.log"
     ],
-    "version_source": {
-      "type": "git",
-      "repo": "genz27/FlowMusic2API",
-      "branch": "main",
-      "dir_rel": "Gateway\\FlowMusic2API",
-      "build_kind": "go_flowmusic",
-      "exe_rel": "Gateway\\FlowMusic2API\\flowmusic2api.exe"
-    },
     "default_test_model": "lyria"
   },
   {
@@ -76,22 +52,16 @@
     "name": "Flow2API",
     "desc": "Google Flow 生图/视频网关",
     "port": 8009,
-    "folder": "Gateway\\Flow2API",
+    "folder": "gateways\\Flow2API",
     "admin_url": "http://127.0.0.1:8009/manage",
-    "start_target": "Gateway\\Flow2API\\启动网关.ps1",
-    "stop_target": "Gateway\\Flow2API\\停止网关.ps1",
+    "start_target": "gateways\\Flow2API\\启动网关.ps1",
+    "stop_target": "gateways\\Flow2API\\停止网关.ps1",
     "shortcut_name": "Flow2API.lnk",
     "log_files": [
-      "Gateway\\Flow2API\\service.stderr.log",
-      "Gateway\\Flow2API\\service.stdout.log",
-      "Gateway\\Flow2API\\logs.txt"
+      "gateways\\Flow2API\\service.stderr.log",
+      "gateways\\Flow2API\\service.stdout.log",
+      "gateways\\Flow2API\\logs.txt"
     ],
-    "version_source": {
-      "type": "git",
-      "repo": "TheSmallHanCat/flow2api",
-      "branch": "main",
-      "dir_rel": "Gateway\\Flow2API"
-    },
     "default_test_model": "gemini-3.1-flash-image"
   },
   {
@@ -99,19 +69,12 @@
     "name": "Muse2API",
     "desc": "Muse AI 生图/视频/对话网关",
     "port": 18610,
-    "folder": "Gateway\\muse2api",
+    "folder": "gateways\\muse2api",
     "admin_url": "http://127.0.0.1:18610/",
-    "start_target": "Gateway\\muse2api\\启动网关.ps1",
-    "stop_target": "Gateway\\muse2api\\停止网关.ps1",
+    "start_target": "gateways\\muse2api\\启动网关.ps1",
+    "stop_target": "gateways\\muse2api\\停止网关.ps1",
     "shortcut_name": "Muse2API.lnk",
-    "log_glob": "Gateway\\muse2api\\data\\logs\\*.log",
-    "version_source": {
-      "type": "git",
-      "repo": "czg86389-hub/muse2api",
-      "branch": "main",
-      "dir_rel": "Gateway\\muse2api",
-      "version_json_rel": "Gateway\\muse2api\\version.json"
-    },
+    "log_glob": "gateways\\muse2api\\data\\logs\\*.log",
     "default_test_model": "muse-image"
   }
 ]

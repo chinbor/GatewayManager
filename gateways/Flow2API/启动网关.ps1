@@ -1,0 +1,62 @@
+﻿$ErrorActionPreference = 'Stop'
+
+$port = 8009
+$client = [Net.Sockets.TcpClient]::new()
+try {
+    if ($client.ConnectAsync('127.0.0.1', $port).Wait(800) -and $client.Connected) {
+        Write-Host "Flow2API 网关已运行：http://127.0.0.1:$port"
+        exit 0
+    }
+} catch { } finally {
+    $client.Dispose()
+}
+
+$python = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
+if (-not (Test-Path $python)) {
+    $python = Join-Path $PSScriptRoot '..\..\.venv\Scripts\python.exe'
+}
+if (-not (Test-Path $python)) {
+    throw "未找到虚拟环境 Python：$python"
+}
+
+$mainPy = Join-Path $PSScriptRoot 'main.py'
+$stdout = Join-Path $PSScriptRoot 'service.stdout.log'
+$stderr = Join-Path $PSScriptRoot 'service.stderr.log'
+$pidFile = Join-Path $PSScriptRoot 'service.pid'
+
+$caBundle = 'D:\Git\ucrt64\etc\ssl\certs\ca-bundle.crt'
+if (Test-Path $caBundle) {
+    $env:CURL_CA_BUNDLE = $caBundle
+    $env:SSL_CERT_FILE = $caBundle
+    $env:REQUESTS_CA_BUNDLE = $caBundle
+}
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
+
+$proc = Start-Process -FilePath $python `
+    -ArgumentList "-u `"$mainPy`"" `
+    -WorkingDirectory $PSScriptRoot `
+    -WindowStyle Hidden `
+    -RedirectStandardOutput $stdout `
+    -RedirectStandardError $stderr `
+    -PassThru
+
+Set-Content -Path $pidFile -Value $proc.Id -Encoding ASCII
+
+for ($i = 0; $i -lt 25; $i++) {
+    Start-Sleep -Milliseconds 600
+    if ($proc.HasExited) {
+        throw "Flow2API 启动失败，请查看日志：$stderr"
+    }
+    try {
+        $resp = Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 2
+        if ($resp) {
+            Write-Host "Flow2API 网关已启动：http://127.0.0.1:$port"
+            Write-Host "管理后台：http://127.0.0.1:$port/manage"
+            Write-Host "测试页面：http://127.0.0.1:$port/test"
+            exit 0
+        }
+    } catch { }
+}
+
+throw "Flow2API 启动超时，请查看日志：$stdout / $stderr"

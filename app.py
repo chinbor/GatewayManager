@@ -29,10 +29,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from core import account_probe, account_sync, admin_auth, colab_client, health_check_runner, log_manager, model_catalog, model_health, model_tester, updater, v1_gateway
-from core.config import load_services
+from core.config import gateway_path, load_services
 
 MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
-WORKSPACE_DIR = os.path.dirname(MANAGER_DIR)
+WORKSPACE_DIR = MANAGER_DIR
 UI_DIR = os.path.join(MANAGER_DIR, "ui")
 LOGO_ICO_PATH = os.path.join(MANAGER_DIR, "logo.ico")
 LOGO_PNG_PATH = os.path.join(MANAGER_DIR, "logo.png")
@@ -297,25 +297,27 @@ def _read_toml_simple(path: str) -> dict[str, str]:
 
 def _get_service_api_key(svc_id: str) -> str:
     if svc_id == "flow2api":
-        t = _read_toml_simple(os.path.join(WORKSPACE_DIR, r"Gateway\Flow2API\config\setting.toml"))
+        t = _read_toml_simple(gateway_path(WORKSPACE_DIR, "Flow2API", "config", "setting.toml"))
         return t.get("global.api_key") or t.get("api_key", "")
     if svc_id == "flowmusic2api":
-        db_p = os.path.join(WORKSPACE_DIR, r"Gateway\FlowMusic2API\data\flowmusic2api.db")
+        db_p = gateway_path(WORKSPACE_DIR, "FlowMusic2API", "data", "flowmusic2api.db")
         if os.path.exists(db_p):
             try:
                 conn = sqlite3.connect(db_p)
-                row = conn.execute("SELECT api_key FROM admin_config LIMIT 1").fetchone()
-                conn.close()
+                try:
+                    row = conn.execute("SELECT api_key FROM admin_config LIMIT 1").fetchone()
+                finally:
+                    conn.close()
                 if row and row[0]:
                     return str(row[0]).strip()
             except Exception:
                 pass
-        t = _read_toml_simple(os.path.join(WORKSPACE_DIR, r"Gateway\FlowMusic2API\config.toml"))
+        t = _read_toml_simple(gateway_path(WORKSPACE_DIR, "FlowMusic2API", "config.toml"))
         return t.get("auth.api_key") or t.get("api_key", "flowmusic2api")
     if svc_id == "muse2api":
-        return _read_kv_env(r"Gateway\muse2api").get("MUSE2API_KEY", "")
+        return _read_kv_env(r"gateways\muse2api").get("MUSE2API_KEY", "")
     if svc_id in ("aistudio2api", "gemini2api"):
-        folder = r"Gateway\AIStudio2API" if svc_id == "aistudio2api" else r"Gateway\Gemini2API"
+        folder = r"gateways\AIStudio2API" if svc_id == "aistudio2api" else r"gateways\Gemini2API"
         kv = _read_kv_env(folder)
         for k in ("API_KEY", "AISTUDIO_API_KEY", "GEMINI_API_KEY", "AUTH_API_KEY", "KEY"):
             if kv.get(k):
@@ -969,22 +971,12 @@ def control_service(service_id: str, action: str, by_watchdog: bool = False) -> 
 
 
 def check_remote_updates(service_id: str | None = None) -> dict[str, Any]:
-    _refresh_local_versions_once()
-    targets = [s for s in SERVICES if (not service_id or s["id"] == service_id)]
-    updated_map = updater.check_remote_updates_parallel(targets, _VERSION_CACHE, WORKSPACE_DIR, PROXY_URL)
-    for sid, val in updated_map.items():
-        _VERSION_CACHE[sid] = val
-    _bump_seq()
+    """内置单仓模式已停用面板一键更新，统一由每日巡检雷达与仓库迭代推进。"""
     return _VERSION_CACHE
 
 
 def pull_git_update(service_id: str) -> tuple[bool, str]:
-    svc = next((s for s in SERVICES if s["id"] == service_id), None)
-    if not svc:
-        return False, "未知服务"
-    vs = svc.get("version_source") or {}
-    if vs.get("type") != "git":
-        return False, "不支持自动更新"
+    return False, "已切换为内置单仓模式，请通过每日巡检雷达与仓库迭代统一更新"
 
     repo_dir = os.path.join(WORKSPACE_DIR, vs["dir_rel"])
     env = os.environ.copy()

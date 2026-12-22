@@ -69,9 +69,13 @@ class ColabClient:
         self._cli_path = self._find_cli()
 
     def _find_cli(self) -> str:
-        venv_colab = os.path.join(self.workspace_dir, "Gateway", "Flow2API", ".venv", "Scripts", "colab.exe")
-        if os.path.isfile(venv_colab):
-            return venv_colab
+        for cand in (
+            os.path.join(self.manager_dir, ".venv", "Scripts", "colab.exe"),
+            os.path.join(self.workspace_dir, "gateways", "Flow2API", ".venv", "Scripts", "colab.exe"),
+            os.path.join(self.workspace_dir, "Gateway", "Flow2API", ".venv", "Scripts", "colab.exe"),
+        ):
+            if os.path.isfile(cand):
+                return cand
         return shutil.which("colab") or ""
 
     def _build_env(self) -> dict[str, str]:
