@@ -12,6 +12,10 @@ __pycache__/
 /browser-profiles/
 /colab-accounts/
 /logs/
+/runtime/
+/dist/
+/build/
+/release_bundle/
 /account-profiles.json
 /model-health.json
 /model-lifecycle.json

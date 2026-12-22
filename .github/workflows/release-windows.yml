@@ -149,6 +149,44 @@ jobs:
             if ($LASTEXITCODE -ge 8) { exit 1 }
           }
 
+          # Embed official Windows Embeddable Python 3.12 runtime + Flow2API & muse2api dependencies (zero host Python required)
+          $embedVer = "3.12.10"
+          $embedZip = Join-Path $env:TEMP "python-$embedVer-embed-amd64.zip"
+          $pyRuntime = Join-Path $stage "runtime/python"
+          New-Item -ItemType Directory -Force -Path $pyRuntime | Out-Null
+          Invoke-WebRequest -Uri "https://www.python.org/ftp/python/$embedVer/python-$embedVer-embed-amd64.zip" -OutFile $embedZip
+          Expand-Archive -Path $embedZip -DestinationPath $pyRuntime -Force
+
+          $pthFile = Join-Path $pyRuntime "python312._pth"
+          @"
+python312.zip
+.
+Lib\site-packages
+import site
+"@ | Out-File -Encoding ascii -FilePath $pthFile
+
+          $sitePkg = Join-Path $pyRuntime "Lib\site-packages"
+          New-Item -ItemType Directory -Force -Path $sitePkg | Out-Null
+          python -m pip install --target $sitePkg --no-warn-script-location --no-compile `
+            -r "gateways/Flow2API/requirements.txt" `
+            -r "gateways/muse2api/requirements.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Smoke-test embedded Python runtime against both Python gateways
+          $embedPy = (Resolve-Path (Join-Path $pyRuntime "python.exe")).Path
+          & $embedPy -c "import fastapi, uvicorn, aiosqlite, curl_cffi, httpx, requests, websocket, nodriver, tomli, bcrypt, prometheus_client; print('Embedded runtime OK')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Push-Location "$stage/gateways/Flow2API"
+          & $embedPy -c "import src.core.config; print('Flow2API import OK')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
+          Push-Location "$stage/gateways/muse2api"
+          & $embedPy -c "import config, store; print('muse2api import OK')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
           $zipName = "GatewayManager-$ver-windows-amd64.zip"
           Compress-Archive -Path "$stage/*" -DestinationPath $zipName -Force
           $hash = (Get-FileHash $zipName -Algorithm SHA256).Hash.ToLower()

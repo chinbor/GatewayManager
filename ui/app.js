@@ -1630,11 +1630,52 @@ curl ${base}/images/tasks/<任务id> \\
     }
   }
 
+  async function openPreflightModal() {
+    document.getElementById('preflightModal').classList.add('show');
+    await refreshPreflight();
+  }
+
+  async function refreshPreflight(silent = false) {
+    const body = document.getElementById('preflightBody');
+    if (!silent && body) body.innerHTML = '<div style="color:#64748b;">正在检测运行环境...</div>';
+    try {
+      const r = await fetch('/api/preflight');
+      const d = await r.json();
+      const btn = document.getElementById('btnPreflight');
+      const errCnt = (d.summary && d.summary.error) || 0;
+      const warnCnt = (d.summary && d.summary.warn) || 0;
+      if (btn) {
+        btn.textContent = errCnt > 0 ? `🧪 自检 (${errCnt}异常)` : (warnCnt > 0 ? `🧪 自检 (${warnCnt}提示)` : '🧪 自检');
+      }
+      if (!body) return;
+      const iconMap = { pass: '✅', warn: '⚠️', error: '❌' };
+      const bgMap = { pass: '#f0fdf4', warn: '#fffbeb', error: '#fef2f2' };
+      const bdMap = { pass: '#bbf7d0', warn: '#fde68a', error: '#fecaca' };
+      const rows = (d.checks || []).map(c => `
+        <div style="padding:10px 12px;border-radius:8px;background:${bgMap[c.status] || '#f8fafc'};border:1px solid ${bdMap[c.status] || '#e2e8f0'};">
+          <div style="font-weight:600;color:#0f172a;">${iconMap[c.status] || '•'} ${esc(c.name)}</div>
+          <div style="color:#334155;margin-top:3px;">${esc(c.detail)}</div>
+          ${c.hint ? `<div style="color:#64748b;margin-top:4px;font-size:11.5px;">💡 ${esc(c.hint)}</div>` : ''}
+        </div>
+      `).join('');
+      body.innerHTML = `
+        <div style="display:flex;justify-content:space-between;color:#475569;font-size:12px;">
+          <span>通过 ${(d.summary && d.summary.pass) || 0} · 提示 ${warnCnt} · 异常 ${errCnt}</span>
+          <span>检测时间：${esc(d.checked_at || '')}</span>
+        </div>
+        ${rows}
+      `;
+    } catch (e) {
+      if (!silent && body) body.innerHTML = `<div style="color:#dc2626;">自检请求失败：${esc(String(e))}</div>`;
+    }
+  }
+
   function closeModal(id) {
     document.getElementById(id).classList.remove('show');
   }
 
   pollStatus();
   refreshEmbeddedLog();
+  refreshPreflight(true);
   setInterval(pollStatus, 1800);
   setInterval(refreshEmbeddedLog, 4000);

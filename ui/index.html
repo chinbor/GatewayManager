@@ -42,6 +42,7 @@
       <button class="btn" id="btnV1Gateway" onclick="openV1Gateway()" title="查看聚合网关的接入地址、API Key、可用端点与模型清单">🔌 聚合网关</button>
       <button class="btn" id="btnAdminAuth" onclick="openAdminAuthModal()" title="统一管理 5 个网关的后台账号密码与永久免登录">🔐 后台密码</button>
       <button class="btn" id="btnAlertSettings" onclick="openAlertSettingsModal()" title="配置低额度预警与 Cookie 临期提醒">⚙ 预警</button>
+      <button class="btn" id="btnPreflight" onclick="openPreflightModal()" title="检查内置 Python 运行时、5 个网关文件、Chrome、代理与端口状态">🧪 自检</button>
       <button class="btn" id="btnTrimLogs" onclick="trimLogs()" title="单文件超 20MB 自动轮转，点击立即清理大日志">🧹 日志 (0M)</button>
     </div>
   </div>
@@ -502,6 +503,22 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
         <button class="btn btn-sm" onclick="closeModal('alertSettingsModal')">取消</button>
         <button class="btn btn-sm btn-primary" onclick="saveAlertSettings()">💾 保存设置</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- 弹窗：首次启动与环境自检 -->
+<div class="overlay" id="preflightModal" onclick="if(event.target===this)closeModal('preflightModal')">
+  <div class="modal" style="max-width:560px;">
+    <div class="modal-head">
+      <span>🧪 运行环境自检</span>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-sm" onclick="refreshPreflight()">🔄 重新检测</button>
+        <button class="btn btn-sm" onclick="closeModal('preflightModal')">关闭</button>
+      </div>
+    </div>
+    <div class="modal-body" id="preflightBody" style="display:flex;flex-direction:column;gap:10px;font-size:12.5px;">
+      <div style="color:#64748b;">正在检测运行环境...</div>
     </div>
   </div>
 </div>

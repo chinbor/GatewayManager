@@ -28,7 +28,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from core import account_probe, account_sync, admin_auth, colab_client, colab_voice_clone, health_check_runner, log_manager, model_catalog, model_health, model_tester, updater, v1_gateway
+from core import account_probe, account_sync, admin_auth, colab_client, colab_voice_clone, health_check_runner, log_manager, model_catalog, model_health, model_tester, preflight, updater, v1_gateway
 from core.config import APP_DIR, BUNDLE_DIR, gateway_path, load_services
 
 MANAGER_DIR = APP_DIR
@@ -1377,6 +1377,19 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/status":
             self._send_json(get_fast_status())
+            return
+
+        if path == "/api/preflight":
+            with _STATE_LOCK:
+                rt_snap = dict(_RUNTIME_CACHE)
+                acc_snap = dict(_ACCOUNT_CACHE)
+            self._send_json(preflight.run_preflight_checks(
+                app_dir=MANAGER_DIR,
+                services=SERVICES,
+                proxy_url=PROXY_URL,
+                runtime_cache=rt_snap,
+                account_cache=acc_snap,
+            ))
             return
 
         if path == "/api/v1-gateway":

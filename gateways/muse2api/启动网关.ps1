@@ -11,10 +11,22 @@ try {
     $client.Dispose()
 }
 
-$python = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
-if (-not (Test-Path $python)) {
-    throw "未找到虚拟环境 Python：$python"
+$pythonCandidates = @(
+    (Join-Path $PSScriptRoot '.venv\Scripts\python.exe'),
+    (Join-Path $PSScriptRoot '..\..\runtime\python\python.exe'),
+    (Join-Path $PSScriptRoot '..\..\.venv\Scripts\python.exe')
+)
+$python = $pythonCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $python) {
+    $cmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($cmd) { $python = $cmd.Source }
 }
+if (-not $python) {
+    throw "未找到可用 Python 运行时（已检查 .venv、runtime\python\python.exe 与系统 PATH）"
+}
+
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
 
 $env:MUSE2API_HOST = '127.0.0.1'
 $env:MUSE2API_PORT = '18610'
