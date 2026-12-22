@@ -109,7 +109,7 @@ let stateData = null;
           <td><span class="port-badge">CLI</span></td>
           <td>${runTag}</td>
           <td><span class="tag tag-ellipsis ${cTagCls}" title="${cTitle}">${escapeHtml(colab.summary || '未授权')}</span></td>
-          <td><div class="ver-box"><span>${escapeHtml(colab.version || 'cli')}</span></div></td>
+          <td><div class="ver-box"><span class="tag tag-off">按需 GPU · 开源算力</span></div></td>
           <td><span style="font-size:11px;color:#94a3b8;">按需启停</span></td>
           <td>
             <div class="row-actions">
@@ -162,16 +162,14 @@ let stateData = null;
       const accTitle = escapeHtml([acc.summary || '', acc.detail || ''].filter(Boolean).join('\n'));
       const accHtml = `<span class="tag tag-ellipsis ${accCls}" title="${accTitle}">${escapeHtml(acc.summary || '-')}</span>`;
 
-      const v = s.version || {};
-      let verBtn = '';
-      if (v.has_update) {
-        verBtn = `<button class="btn btn-sm btn-primary" onclick="updateService('${s.id}')">⬆ 更新</button>`;
-      } else if (v.update_message) {
-        verBtn = `<span class="ver-state">${v.update_message}</span>`;
-      }
-      if (v.can_align) {
-        verBtn += ` <button class="btn btn-sm btn-warn" title="本地与远端历史不相关（上游重置过仓库），内容一致时可用此按钮重置到远端" onclick="alignService('${s.id}')">🔀 对齐远端</button>`;
-      }
+      const GW_CAP_BADGE = {
+        aistudio2api: { text: '免积分 · 文/图/视频/音乐/TTS', cls: 'tag-on' },
+        gemini2api: { text: '免积分 · 文/深研/图/视频/音乐', cls: 'tag-on' },
+        flowmusic2api: { text: '耗积分 · Lyria 音乐', cls: 'tag-warn' },
+        flow2api: { text: '耗积分 · 高阶生图/视频/续写', cls: 'tag-warn' },
+        muse2api: { text: '免积分 · 文/图/视频主力', cls: 'tag-on' },
+      };
+      const capMeta = GW_CAP_BADGE[s.id] || { text: '内置网关', cls: 'tag-off' };
 
       const pidTxt = s.pid ? `<span class="pid-txt">#${s.pid}</span>` : '';
 
@@ -186,8 +184,7 @@ let stateData = null;
           <td>${accHtml}</td>
           <td>
             <div class="ver-box">
-              <span>${v.local_version || '-'}</span>
-              ${verBtn}
+              <span class="tag ${capMeta.cls}">${capMeta.text}</span>
             </div>
           </td>
           <td>
@@ -640,7 +637,6 @@ let stateData = null;
     document.getElementById('cfgNotifyEnabled').checked = d.notify_enabled !== false;
     document.getElementById('cfgLowCreditWarn').value = d.low_credit_warn ?? 200;
     document.getElementById('cfgCookieExpireDays').value = d.cookie_expire_warn_days ?? 7;
-    document.getElementById('cfgAutoUpdateHours').value = d.auto_update_check_hours ?? 24;
     document.getElementById('alertSettingsModal').classList.add('show');
   }
 
@@ -649,12 +645,44 @@ let stateData = null;
       notify_enabled: !!document.getElementById('cfgNotifyEnabled').checked,
       low_credit_warn: Math.max(0, parseInt(document.getElementById('cfgLowCreditWarn').value || '0', 10) || 0),
       cookie_expire_warn_days: Math.max(0, parseInt(document.getElementById('cfgCookieExpireDays').value || '0', 10) || 0),
-      auto_update_check_hours: Math.max(0, parseInt(document.getElementById('cfgAutoUpdateHours').value || '0', 10) || 0),
     };
     const r = await postJson('/api/settings', payload);
     if (r.status) applyState(r.status, true);
     toast(r.message || '预警设置已保存');
     closeModal('alertSettingsModal');
+  }
+
+  const COLAB_PRESETS = {
+    gpu_check: {
+      gpu: 'T4',
+      code: `import subprocess, torch\nprint("CUDA available:", torch.cuda.is_available())\nif torch.cuda.is_available():\n    print("GPU:", torch.cuda.get_device_name(0))\nprint(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv"]).decode())`,
+    },
+    voice_clone: {
+      gpu: 'T4',
+      code: `# 开源语音克隆环境就绪检查（F5-TTS / CosyVoice / IndexTTS）\nimport subprocess, sys\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "f5-tts"])\nprint("F5-TTS installed! Ready for reference audio voice cloning.")`,
+    },
+    whisper_srt: {
+      gpu: 'T4',
+      code: `# 高精度视频/音频转 SRT 字幕（faster-whisper）\nimport subprocess, sys\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "faster-whisper"])\nfrom faster_whisper import WhisperModel\nprint("faster-whisper ready (large-v3-turbo supported on T4/L4).")`,
+    },
+    upscale_rife: {
+      gpu: 'L4',
+      code: `# AI 视频 4K 超分与 60fps 补帧工具检查（FFmpeg + CUDA）\nimport subprocess, torch\nprint("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")\nprint(subprocess.check_output(["ffmpeg", "-version"]).decode().splitlines()[0])`,
+    },
+    flux_lora: {
+      gpu: 'L4',
+      code: `# 开源生图 / LoRA 推理骨架（diffusers + torch）\nimport subprocess, sys, torch\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "diffusers", "accelerate", "safetensors"])\nprint("Diffusers ready on:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")`,
+    },
+  };
+
+  function applyColabPreset(key) {
+    const p = COLAB_PRESETS[key];
+    if (!p) return;
+    const ta = document.getElementById('colabScriptInput');
+    const sel = document.getElementById('colabGpuSelect');
+    if (ta) ta.value = p.code;
+    if (sel) sel.value = p.gpu;
+    toast('已填入场景模板并切换推荐 GPU：' + p.gpu);
   }
 
   async function copyV1Field(id) {
