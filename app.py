@@ -44,7 +44,7 @@ POWERSHELL_EXE = os.path.join(
     os.environ.get("SystemRoot", r"C:\Windows"),
     r"System32\WindowsPowerShell\v1.0\powershell.exe",
 )
-PROXY_URL = "http://127.0.0.1:7897"
+PROXY_URL = os.environ.get("GM_PROXY_URL", "http://127.0.0.1:7897").strip()
 APP_TITLE = "2Api 网关与服务管家"
 SERVER_PORT = 18999
 MANAGER_SHORTCUT_NAME = "GatewayManager.lnk"
@@ -1981,7 +1981,7 @@ def main() -> None:
     global _WEBVIEW_WINDOW
 
     try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("xiaoben.2api.gateway.manager")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("gatewaymanager.2api.desktop")
     except Exception:
         pass
 

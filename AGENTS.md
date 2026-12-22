@@ -83,7 +83,7 @@ GatewayManager/
 
 ```powershell
 # 1. 全量单元测试（应 100% 通过且无 ResourceWarning）
-cd "D:\Desktop links\Workspace\无限画布视频工作流\GatewayManager"
+cd GatewayManager
 python -m unittest discover -s . -p "test_*.py"
 
 # 2. 前端与 BeefTV 插件语法检查

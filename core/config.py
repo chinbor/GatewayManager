@@ -5,7 +5,7 @@ from typing import Any
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKSPACE_DIR = os.path.dirname(APP_DIR)
 SERVICES_JSON_PATH = os.path.join(APP_DIR, "services.json")
-PROXY_URL = "http://127.0.0.1:7897"
+PROXY_URL = os.environ.get("GM_PROXY_URL", "http://127.0.0.1:7897").strip()
 
 
 def load_services() -> list[dict[str, Any]]:

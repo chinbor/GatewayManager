@@ -1,0 +1,19 @@
+{
+  "watchdog_enabled": true,
+  "notify_enabled": true,
+  "log_max_mb": 20.0,
+  "low_credit_warn": 200,
+  "cookie_expire_warn_days": 7,
+  "auto_update_check_hours": 24,
+  "require_v1_auth": true,
+  "v1_api_key": "",
+  "v1_max_concurrent": 4,
+  "admin_auth": {
+    "username": "admin",
+    "password": "",
+    "local_no_auth": true,
+    "auto_login_enabled": false
+  },
+  "v1_disabled_models": [],
+  "v1_pinned_models": []
+}
