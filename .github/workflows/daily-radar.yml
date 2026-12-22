@@ -15,6 +15,10 @@ permissions:
   contents: read
   issues: write
 
+concurrency:
+  group: daily-radar
+  cancel-in-progress: false
+
 jobs:
   collect-and-publish:
     name: Collect Upstream, Issues & Social Signals
@@ -29,19 +33,33 @@ jobs:
           python-version: "3.12"
 
       - name: Run Daily Radar and update board Issue
+        id: radar
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_HOURS: ${{ github.event.inputs.hours }}
         run: |
           if [ -n "$INPUT_HOURS" ]; then
-            python scripts/daily_radar.py --config radar-sources.json --hours "$INPUT_HOURS" --upsert-issue
+            python scripts/daily_radar.py --config radar-sources.json --hours "$INPUT_HOURS" --out-md radar-report.md --out-json radar-snapshot.json --upsert-issue
           else
-            python scripts/daily_radar.py --config radar-sources.json --upsert-issue
+            python scripts/daily_radar.py --config radar-sources.json --out-md radar-report.md --out-json radar-snapshot.json --upsert-issue
           fi
 
+      - name: Upload full radar snapshot artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: radar-snapshot
+          path: |
+            radar-report.md
+            radar-snapshot.json
+          retention-days: 14
+          if-no-files-found: ignore
+
       - name: Notify T3 Code Webhook (offline-queued auto-delivery)
+        if: always()
         env:
           WEBHOOK_URL: ${{ secrets.T3_RADAR_WEBHOOK_URL }}
+          RADAR_STATUS: ${{ steps.radar.outcome }}
         run: |
           if [ -z "$WEBHOOK_URL" ]; then
             echo "T3_RADAR_WEBHOOK_URL not configured, skipping."
@@ -49,5 +67,5 @@ jobs:
           fi
           curl -fsSL -X POST "$WEBHOOK_URL" \
             -H "Content-Type: application/json" \
-            -d "{\"event\":\"daily_radar\",\"repo\":\"${{ github.repository }}\",\"run_id\":\"${{ github.run_id }}\",\"triggered_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
-          echo "Webhook delivered successfully."
+            -d "{\"event\":\"daily_radar\",\"status\":\"${RADAR_STATUS}\",\"repo\":\"${{ github.repository }}\",\"run_id\":\"${{ github.run_id }}\",\"triggered_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+          echo "Webhook delivered successfully (status=${RADAR_STATUS})."

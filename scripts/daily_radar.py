@@ -17,13 +17,16 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any
 
-USER_AGENT = "GatewayManager-DailyRadar/1.0"
+USER_AGENT = "GatewayManager-DailyRadar/1.1"
+MAX_ISSUE_BODY_CHARS = 62000
+RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
 BREAKING_KEYWORDS = (
     "breaking",
     "deprecated",
@@ -79,13 +82,27 @@ def _parse_rfc2822_or_iso(ts: str) -> dt.datetime | None:
         return None
 
 
-def _http_get(url: str, headers: dict[str, str] | None = None, timeout: float = 20.0) -> bytes:
+def _http_get(url: str, headers: dict[str, str] | None = None, timeout: float = 20.0, retries: int = 2) -> bytes:
     req_headers = {"User-Agent": USER_AGENT}
     if headers:
         req_headers.update(headers)
-    req = urllib.request.Request(url, headers=req_headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+    last_exc: Exception | None = None
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(url, headers=req_headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if exc.code not in RETRYABLE_HTTP_CODES or attempt >= retries:
+                raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            if attempt >= retries:
+                raise
+        time.sleep(float(attempt + 1))
+    assert last_exc is not None
+    raise last_exc
 
 
 def _gh_api_get(path: str, token: str = "") -> Any:
@@ -97,7 +114,7 @@ def _gh_api_get(path: str, token: str = "") -> Any:
     return json.loads(raw.decode("utf-8", "replace"))
 
 
-def _gh_api_request(method: str, path: str, payload: dict[str, Any], token: str) -> Any:
+def _gh_api_request(method: str, path: str, payload: dict[str, Any], token: str, retries: int = 2) -> Any:
     url = f"https://api.github.com{path}"
     headers = {
         "Accept": "application/vnd.github+json",
@@ -107,10 +124,24 @@ def _gh_api_request(method: str, path: str, payload: dict[str, Any], token: str)
         "User-Agent": USER_AGENT,
     }
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=20.0) as resp:
-        body = resp.read().decode("utf-8", "replace")
-        return json.loads(body) if body else {}
+    last_exc: Exception | None = None
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=20.0) as resp:
+                body = resp.read().decode("utf-8", "replace")
+                return json.loads(body) if body else {}
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if exc.code not in RETRYABLE_HTTP_CODES or attempt >= retries:
+                raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            if attempt >= retries:
+                raise
+        time.sleep(float(attempt + 1))
+    assert last_exc is not None
+    raise last_exc
 
 
 def _is_high_signal_commit(message: str) -> bool:
@@ -136,10 +167,12 @@ def collect_upstream_repo(
         "synced_sha": synced_sha,
         "mode": "compare" if synced_sha else "since",
         "ahead_by": 0,
+        "truncated_commits": 0,
         "commits": [],
         "changed_files": [],
         "watched_files": [],
         "releases": [],
+        "latest_release": None,
         "error": "",
     }
 
@@ -160,26 +193,33 @@ def collect_upstream_repo(
         }
 
     used_compare = False
+    base_commit_dt: dt.datetime | None = None
     if synced_sha:
         try:
             cmp_data = _gh_api_get(f"/repos/{repo}/compare/{synced_sha}...{branch}", token=token)
             if isinstance(cmp_data, dict) and "commits" in cmp_data:
                 used_compare = True
-                result["ahead_by"] = int(cmp_data.get("ahead_by") or 0)
                 raw_commits = list(cmp_data.get("commits") or [])
-                raw_commits.reverse()  # 最新提交排前
-                result["commits"] = [_parse_commit(c) for c in raw_commits[:30]]
+                ahead_by = int(cmp_data.get("ahead_by") or len(raw_commits))
+                result["ahead_by"] = ahead_by
+                result["truncated_commits"] = max(0, ahead_by - len(raw_commits))
+                raw_commits.reverse()  # 最新提交排前，保留 Compare API 返回的全部提交（最多 250 条）
+                result["commits"] = [_parse_commit(c) for c in raw_commits]
                 files = [str(f.get("filename") or "") for f in (cmp_data.get("files") or []) if isinstance(f, dict) and f.get("filename")]
-                result["changed_files"] = files[:40]
+                result["changed_files"] = files
                 if watch_paths:
-                    result["watched_files"] = [fn for fn in files if any(wp in fn.lower() for wp in watch_paths)][:20]
+                    result["watched_files"] = [fn for fn in files if any(wp in fn.lower() for wp in watch_paths)]
+                base_commit = cmp_data.get("base_commit") or {}
+                base_meta = base_commit.get("commit") or {}
+                base_ts = str(((base_meta.get("committer") or {}).get("date")) or ((base_meta.get("author") or {}).get("date")) or "")
+                base_commit_dt = _parse_iso(base_ts)
         except Exception as exc:
             result["mode"] = "since_fallback"
             result["error"] = f"compare({synced_sha}...{branch}) failed, fallback to time window: {exc}"
 
     if not used_compare:
         try:
-            q = urllib.parse.urlencode({"sha": branch, "since": since_iso, "per_page": 30})
+            q = urllib.parse.urlencode({"sha": branch, "since": since_iso, "per_page": 100})
             commits = _gh_api_get(f"/repos/{repo}/commits?{q}", token=token)
             if isinstance(commits, list):
                 result["commits"] = [_parse_commit(c) for c in commits]
@@ -187,17 +227,25 @@ def collect_upstream_repo(
         except Exception as exc:
             result["error"] = f"commits fetch failed: {exc}"
 
+    release_cutoff = base_commit_dt if base_commit_dt is not None else since
     try:
         rels = _gh_api_get(f"/repos/{repo}/releases?per_page=5", token=token)
-        if isinstance(rels, list):
+        if isinstance(rels, list) and rels:
+            top = rels[0]
+            result["latest_release"] = {
+                "tag": str(top.get("tag_name") or ""),
+                "name": str(top.get("name") or top.get("tag_name") or ""),
+                "url": str(top.get("html_url") or ""),
+                "published_at": str(top.get("published_at") or top.get("created_at") or ""),
+            }
             for r in rels:
                 pub = _parse_iso(str(r.get("published_at") or r.get("created_at") or ""))
-                if pub and pub >= since:
+                if pub and pub > release_cutoff:
                     result["releases"].append({
                         "tag": str(r.get("tag_name") or ""),
                         "name": str(r.get("name") or r.get("tag_name") or ""),
                         "url": str(r.get("html_url") or ""),
-                        "published_at": str(r.get("published_at") or ""),
+                        "published_at": str(r.get("published_at") or r.get("created_at") or ""),
                     })
     except Exception:
         pass
@@ -209,37 +257,67 @@ def collect_self_issues(
     board_label: str,
     since: dt.datetime,
     token: str = "",
+    max_pages: int = 10,
+    max_comment_issues: int = 15,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {"repo": repo, "issues": [], "prs": [], "error": ""}
     if not repo:
         return out
+    since_iso = since.strftime("%Y-%m-%dT%H:%M:%SZ")
+    comment_fetched = 0
     try:
-        items = _gh_api_get(f"/repos/{repo}/issues?state=open&sort=updated&direction=desc&per_page=50", token=token)
-        if not isinstance(items, list):
-            return out
-        for it in items:
-            labels = [str(lb.get("name") or "") for lb in (it.get("labels") or []) if isinstance(lb, dict)]
-            if board_label and board_label in labels:
-                continue
-            updated_at = str(it.get("updated_at") or "")
-            created_at = str(it.get("created_at") or "")
-            upd_dt = _parse_iso(updated_at)
-            entry = {
-                "number": it.get("number"),
-                "title": str(it.get("title") or "").strip(),
-                "url": str(it.get("html_url") or ""),
-                "author": str(((it.get("user") or {}).get("login")) or ""),
-                "labels": labels,
-                "comments": int(it.get("comments") or 0),
-                "created_at": created_at,
-                "updated_at": updated_at,
-                "recent": bool(upd_dt and upd_dt >= since),
-                "body_preview": re.sub(r"\s+", " ", str(it.get("body") or "")).strip()[:200],
-            }
-            if "pull_request" in it:
-                out["prs"].append(entry)
-            else:
-                out["issues"].append(entry)
+        for page in range(1, max_pages + 1):
+            items = _gh_api_get(
+                f"/repos/{repo}/issues?state=open&sort=updated&direction=desc&per_page=100&page={page}",
+                token=token,
+            )
+            if not isinstance(items, list) or not items:
+                break
+            for it in items:
+                labels = [str(lb.get("name") or "") for lb in (it.get("labels") or []) if isinstance(lb, dict)]
+                if board_label and board_label in labels:
+                    continue
+                updated_at = str(it.get("updated_at") or "")
+                created_at = str(it.get("created_at") or "")
+                upd_dt = _parse_iso(updated_at)
+                is_recent = bool(upd_dt and upd_dt >= since)
+                comments_count = int(it.get("comments") or 0)
+                latest_comments: list[dict[str, str]] = []
+                if is_recent and comments_count > 0 and comment_fetched < max_comment_issues:
+                    num = it.get("number")
+                    if num is not None:
+                        comment_fetched += 1
+                        try:
+                            cq = urllib.parse.urlencode({"since": since_iso, "per_page": 20})
+                            cmts = _gh_api_get(f"/repos/{repo}/issues/{num}/comments?{cq}", token=token)
+                            if isinstance(cmts, list):
+                                for cm in cmts[-2:]:
+                                    latest_comments.append({
+                                        "author": str(((cm.get("user") or {}).get("login")) or ""),
+                                        "created_at": str(cm.get("created_at") or ""),
+                                        "body_preview": re.sub(r"\s+", " ", str(cm.get("body") or "")).strip()[:180],
+                                    })
+                        except Exception:
+                            pass
+                entry = {
+                    "number": it.get("number"),
+                    "title": str(it.get("title") or "").strip(),
+                    "url": str(it.get("html_url") or ""),
+                    "author": str(((it.get("user") or {}).get("login")) or ""),
+                    "labels": labels,
+                    "comments": comments_count,
+                    "latest_comments": latest_comments,
+                    "created_at": created_at,
+                    "updated_at": updated_at,
+                    "recent": is_recent,
+                    "body_preview": re.sub(r"\s+", " ", str(it.get("body") or "")).strip()[:200],
+                }
+                if "pull_request" in it:
+                    out["prs"].append(entry)
+                else:
+                    out["issues"].append(entry)
+            if len(items) < 100:
+                break
     except Exception as exc:
         out["error"] = f"issues fetch failed: {exc}"
     return out
@@ -356,27 +434,31 @@ def render_markdown_report(snapshot: dict[str, Any]) -> str:
     high_signal_commits = 0
     for up in snapshot.get("upstreams") or []:
         commits = up.get("commits") or []
+        ahead_by = int(up.get("ahead_by") if up.get("ahead_by") is not None else len(commits))
+        truncated = int(up.get("truncated_commits") or 0)
         rels = up.get("releases") or []
         watched = up.get("watched_files") or []
         changed = up.get("changed_files") or []
         synced = up.get("synced_sha") or ""
-        total_commits += len(commits)
+        total_commits += ahead_by
         hs = sum(1 for c in commits if c.get("high_signal"))
         high_signal_commits += hs
         base_tag = f" · 基线 `{synced}...{up.get('branch', 'main')}`" if synced else ""
-        badge = f"🔴 高信号 {hs} / 未同步 {len(commits)} 提交" if hs else (f"🟢 未同步 {len(commits)} 提交" if commits else "✅ 与 main 同步")
+        badge = f"🔴 高信号 {hs} / 未同步 {ahead_by} 提交" if hs else (f"🟢 未同步 {ahead_by} 提交" if ahead_by else "✅ 与 main 同步")
         lines.append(f"### {up['name']} (`{up['repo']}`{base_tag}) — {badge}")
         if up.get("error"):
             lines.append(f"- ⚠️ 抓取异常：`{up['error']}`")
+        if truncated > 0:
+            lines.append(f"- ⚠️ 上游领先已超过 GitHub Compare API 250 条上限（总计领先 {ahead_by} 条，当前展示最新 {len(commits)} 条），建议尽快同步并推进 `synced_sha`。")
         if watched:
-            lines.append(f"- 📂 命中关键源码路径（{len(watched)}/{len(changed)} 个变动文件）：`{'`, `'.join(watched[:8])}`" + (" ..." if len(watched) > 8 else ""))
+            lines.append(f"- 📂 命中关键源码路径（{len(watched)}/{len(changed)} 个变动文件）：`{'`, `'.join(watched[:8])}`" + (f" ... (+{len(watched) - 8})" if len(watched) > 8 else ""))
         for r in rels:
             lines.append(f"- 🚀 新 Release：[{r['name']}]({r['url']}) (`{r['tag']}`)")
         for c in commits[:15]:
             flag = "🔴 " if c.get("high_signal") else ""
             lines.append(f"- {flag}[`{c['sha']}`]({c['url']}) {c['title']} *(by {c['author']})*")
         if len(commits) > 15:
-            lines.append(f"- ... 其余 {len(commits) - 15} 个提交见下方 JSON 摘要")
+            lines.append(f"- ... 其余 {len(commits) - 15} 个提交见下方 JSON 快照或 Actions Artifact")
         lines.append("")
 
     lines.extend([
@@ -399,11 +481,17 @@ def render_markdown_report(snapshot: dict[str, Any]) -> str:
             lines.append(f"- {tag}[#{iss['number']} {iss['title']}]({iss['url']}){lbls}（评论 {iss['comments']} · @{iss['author']}）")
             if iss.get("body_preview"):
                 lines.append(f"  > {iss['body_preview']}")
+            for cm in (iss.get("latest_comments") or [])[-2:]:
+                lines.append(f"  - 💬 @{cm.get('author', '')}：{cm.get('body_preview', '')}")
+        if len(issues) > 25:
+            lines.append(f"- ... 其余 {len(issues) - 25} 个 Open Issue 见下方 JSON 快照与 Actions Artifact")
     if prs:
         lines.append("")
         lines.append("**开放中的 Pull Requests：**")
-        for pr in prs[:10]:
+        for pr in prs[:15]:
             lines.append(f"- [#{pr['number']} {pr['title']}]({pr['url']})（@{pr['author']}）")
+        if len(prs) > 15:
+            lines.append(f"- ... 其余 {len(prs) - 15} 个 Open PR 见下方 JSON 快照与 Actions Artifact")
 
     lines.extend([
         "",
@@ -429,23 +517,86 @@ def render_markdown_report(snapshot: dict[str, Any]) -> str:
                     lines.append(f"  > {it['summary']}")
             lines.append("")
 
-    summary_json = json.dumps(snapshot, ensure_ascii=False, indent=2)
-    lines.extend([
+    header_md = "\n".join(lines + [
         "",
         "---",
         "",
-        f"**汇总统计**：上游新提交 `{total_commits}`（高信号 `{high_signal_commits}`）· 本仓 Open Issues `{len(issues)}` · Open PRs `{len(prs)}` · 已启用社媒源 `{len(enabled_socials)}`",
+        f"**汇总统计**：上游未同步提交 `{total_commits}`（高信号 `{high_signal_commits}`）· 本仓 Open Issues `{len(issues)}` · Open PRs `{len(prs)}` · 已启用社媒源 `{len(enabled_socials)}`",
         "",
         "<details>",
         "<summary>机器可读 JSON 快照（供 T3 Code / ADE 客户端解析）</summary>",
         "",
         "```json",
-        summary_json,
-        "```",
-        "</details>",
-        "",
     ])
-    return "\n".join(lines)
+    footer_md = "\n```\n</details>\n"
+
+    summary_json = json.dumps(snapshot, ensure_ascii=False, indent=2)
+    full_md = f"{header_md}\n{summary_json}{footer_md}"
+    if len(full_md) <= MAX_ISSUE_BODY_CHARS:
+        return full_md
+
+    # 第 1 级降级：去缩进紧凑 JSON
+    compact_json = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
+    full_md = f"{header_md}\n{compact_json}{footer_md}"
+    if len(full_md) <= MAX_ISSUE_BODY_CHARS:
+        return full_md
+
+    # 第 2 级降级：保留全部高信号提交与索引摘要，避免触发 GitHub Issue 65,536 字符 422 报错
+    trimmed_upstreams = []
+    for up in snapshot.get("upstreams") or []:
+        c_list = up.get("commits") or []
+        hs_list = [c for c in c_list if c.get("high_signal")]
+        kept = list(hs_list)
+        seen_shas = {c.get("sha") for c in kept}
+        for c in c_list:
+            if len(kept) >= 30:
+                break
+            if c.get("sha") not in seen_shas:
+                kept.append(c)
+                seen_shas.add(c.get("sha"))
+        trimmed_upstreams.append({
+            "id": up.get("id"),
+            "name": up.get("name"),
+            "repo": up.get("repo"),
+            "branch": up.get("branch"),
+            "synced_sha": up.get("synced_sha"),
+            "ahead_by": up.get("ahead_by"),
+            "commits_omitted_in_issue": max(0, len(c_list) - len(kept)),
+            "commits": kept,
+            "watched_files": (up.get("watched_files") or [])[:20],
+            "releases": up.get("releases") or [],
+            "error": up.get("error") or "",
+        })
+    trimmed_snap = {
+        "generated_at": snapshot.get("generated_at"),
+        "lookback_hours": snapshot.get("lookback_hours"),
+        "self_repo": snapshot.get("self_repo"),
+        "json_truncated": True,
+        "note": "为避免超过 GitHub Issue 65536 字符上限已精简嵌入 JSON；完整无截断快照请下载对应 GitHub Actions Run 的 radar-snapshot Artifact。",
+        "upstreams": trimmed_upstreams,
+        "self": {
+            "repo": self_data.get("repo"),
+            "issues": [
+                {k: v for k, v in iss.items() if k != "body_preview"}
+                for iss in issues[:80]
+            ],
+            "prs": [
+                {k: v for k, v in pr.items() if k != "body_preview"}
+                for pr in prs[:30]
+            ],
+            "error": self_data.get("error") or "",
+        },
+        "social": snapshot.get("social") or [],
+    }
+    trimmed_json = json.dumps(trimmed_snap, ensure_ascii=False, separators=(",", ":"))
+    full_md = f"{header_md}\n{trimmed_json}{footer_md}"
+    if len(full_md) <= MAX_ISSUE_BODY_CHARS:
+        return full_md
+
+    # 第 3 级兜底：硬截断 JSON 块，保证永不超限
+    budget = max(1000, MAX_ISSUE_BODY_CHARS - len(header_md) - len(footer_md) - 120)
+    safe_json = trimmed_json[:budget] + "\n... (truncated; see radar-snapshot.json artifact)"
+    return f"{header_md}\n{safe_json}{footer_md}"
 
 
 def upsert_board_issue(repo: str, title: str, label: str, body: str, token: str) -> str:
@@ -502,6 +653,24 @@ def run_radar(config_path: str, token: str = "", lookback_override: int | None =
     return snapshot, markdown
 
 
+def mark_repo_synced(config_path: str, repo_id: str, new_sha: str) -> tuple[str, str]:
+    """将 radar-sources.json 中指定上游仓库的 synced_sha 推进到新基线。"""
+    sha_clean = new_sha.strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{7,40}", sha_clean):
+        raise ValueError(f"Invalid commit SHA: {new_sha!r} (expected 7-40 hex chars)")
+    with open(config_path, encoding="utf-8") as f:
+        cfg = json.load(f)
+    for item in cfg.get("upstream_repos") or []:
+        if str(item.get("id") or "").lower() == repo_id.strip().lower():
+            old_sha = str(item.get("synced_sha") or "")
+            item["synced_sha"] = sha_clean[:7]
+            with open(config_path, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+                f.write("\n")
+            return old_sha, sha_clean[:7]
+    raise KeyError(f"Unknown upstream repo id: {repo_id!r}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="GatewayManager 每日多源巡检雷达")
     parser.add_argument("--config", default="radar-sources.json", help="信号源配置文件路径")
@@ -509,7 +678,19 @@ def main() -> int:
     parser.add_argument("--out-md", default="", help="输出 Markdown 文件路径")
     parser.add_argument("--out-json", default="", help="输出 JSON 快照路径")
     parser.add_argument("--upsert-issue", action="store_true", help="将看板更新到 GitHub 固定 Issue")
+    parser.add_argument(
+        "--mark-synced",
+        nargs=2,
+        metavar=("REPO_ID", "SHA"),
+        help="更新 radar-sources.json 中指定上游仓库的 synced_sha 基线",
+    )
     args = parser.parse_args()
+
+    if args.mark_synced:
+        repo_id, new_sha = args.mark_synced
+        old_sha, updated_sha = mark_repo_synced(args.config, repo_id, new_sha)
+        print(f"Updated {repo_id} synced_sha: {old_sha or '(none)'} -> {updated_sha}")
+        return 0
 
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     snapshot, markdown = run_radar(args.config, token=token, lookback_override=args.hours)
