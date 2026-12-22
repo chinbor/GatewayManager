@@ -1,0 +1,119 @@
+# GatewayManager
+
+**English** | [简体中文](README.md)
+
+> Local-first, All-in-One **Multimodal 2API Gateway Manager + OpenAI-Compatible Unified `/v1` Aggregator + Zero-Dependency MCP Server**.
+
+`GatewayManager` unifies multiple local 2API gateways (text, image, video, music, TTS/ASR, and on-demand Colab GPU voice cloning) behind a single local endpoint (`http://127.0.0.1:18999`), featuring a native desktop console (`pywebview` + system tray), account health & subscription tier routing, smart `auto/*` failover aliases, dynamic model lifecycle governance, and a stdio MCP server for AI coding agents.
+
+---
+
+## Preview
+
+| Main Dashboard (5 Gateways + Colab GPU + Live Logs) | Unified `/v1` Gateway Monitor |
+| :---: | :---: |
+| ![Dashboard](docs/images/dashboard.png) | ![V1 Gateway](docs/images/v1-gateway.png) |
+
+---
+
+## Core Features
+
+- **All-in-One Local Gateway Orchestrator**
+  - Built-in sources for 5 multimodal 2API gateways under `gateways/` (`AIStudio2API`, `Gemini2API`, `FlowMusic2API`, `Flow2API`, `muse2api`) with strict `.gitignore` separation of runtime credentials and databases.
+  - Process watchdog auto-heal, automatic log rotation, native `pywebview` desktop window, and `--no-window` silent tray mode.
+- **OpenAI-Compatible Multimodal `/v1/*` Aggregator**
+  - Unified endpoints for streaming chat & tool calls, image generation/editing, text/image/reference video generation & video extend, AI music, TTS, ASR, and **Colab open-source voice cloning (`F5-TTS`)**.
+  - Automatic media normalization: fetches external image/audio URLs into standard `data:<mime>;base64,...` (opt-out via `response_format="url"`) and transcodes M4A/MP4 audio to standard MP3 via `ffmpeg`.
+  - Lightweight SQLite task persistence (`v1-tasks.db`), concurrency limits, and task cancellation.
+- **Smart Routing & Dynamic Model Lifecycle**
+  - **`auto/*` semantic aliases**: `auto/chat-best`, `auto/chat-fast`, `auto/image-best`, `auto/video-best`, `auto/video-ref`, `auto/music-best`, `auto/tts-best` — free-tier gateways first, credit-consuming gateways as fallback.
+  - **3-class error governance**: automatically classifies upstream failures into *deprecated / 404* (auto-hidden with 7-day reprobe), *subscription tier required / 403* (dynamic visibility based on online Pro/Ultra accounts), and *transient / 429 / 5xx* (3–5 min in-memory circuit breaker).
+  - **Account tier sync**: synchronizes real Google subscription tiers (`Free / Plus / Pro / Ultra`) across mixed account pools so standard tasks prefer Free accounts while preserving paid credits.
+- **On-Demand Colab GPU Workbench**
+  - Multi-account OAuth isolation, Compute Unit (CU) monitoring, one-click preset templates (GPU check, voice clone, Whisper SRT, 4K upscale/RIFE, Diffusers), and an **Auto-Stop Guard** to release idle GPU sessions automatically.
+- **Zero-Dependency Local MCP Server (`mcp_server.py`)**
+  - Pure Python stdlib JSON-RPC 2.0 over stdio for Claude Code, Codex, Cursor, T3 Code, and Antigravity.
+
+---
+
+## Quick Start
+
+### Option 1: Prebuilt Windows Release (Recommended)
+Download `GatewayManager-<version>-windows-amd64.zip` from [GitHub Releases](https://github.com/chinbor/GatewayManager/releases), extract it, and run `GatewayManager.exe`.
+
+### Option 2: Run from Source
+
+```bash
+git clone https://github.com/chinbor/GatewayManager.git
+cd GatewayManager
+
+pip install -r requirements.txt
+cp settings.example.json settings.json
+
+# Launch with native desktop window & system tray
+python app.py
+
+# Or launch silently in system tray (click tray icon anytime to open)
+python app.py --no-window
+```
+
+Open the local dashboard at `http://127.0.0.1:18999/`. On first launch, a strong random Bearer API key (`gm_...`) is generated automatically and saved to local `settings.json`.
+
+### Optional Environment Variables
+
+| Variable | Description | Default |
+| :--- | :--- | :--- |
+| `GM_PROXY_URL` | HTTP proxy for external media downloads (set `""` for direct connection) | `http://127.0.0.1:7897` |
+| `GM_MEDIA_PROXY` | Override proxy specifically for `/v1` media localization | Inherits `GM_PROXY_URL` |
+| `GM_V1_MAX_CONCURRENT` | Max concurrent `/v1` async media tasks | `4` |
+| `GM_V1_FLOW_CONCURRENT` | Concurrency semaphore for `flow2api` | `1` |
+| `GM_V1_TASK_TIMEOUT` | Async task timeout in seconds | `900` |
+
+---
+
+## Unified `/v1` API Reference
+
+All `/v1/*` endpoints require `Authorization: Bearer <v1_api_key>`.
+
+| Method & Path | Purpose |
+| :--- | :--- |
+| `GET /v1/models` | List available models, `auto/*` aliases, health status & `supported_params` |
+| `POST /v1/chat/completions` | Text chat, vision & tool calls (true SSE streaming supported) |
+| `POST /v1/images/generations` | Synchronous image generation (`size` auto-mapped to `aspect_ratio`, `n`, `negative_prompt`) |
+| `POST /v1/images/tasks` & `GET /v1/images/tasks/{id}` | Async image generation & editing with multi-gateway failover |
+| `POST /v1/videos` & `GET /v1/videos/{id}` | Async T2V / I2V / multi-ref R2V / video extend (`video_media_id`) |
+| `POST /v1/audio/tasks` & `GET /v1/audio/tasks/{id}` | Async AI music & TTS generation |
+| `POST /v1/audio/speech` | OpenAI-compatible TTS & Colab voice cloning (`model="colab/voice-clone"` + `reference_audio`) |
+| `POST /v1/audio/transcriptions` | Audio transcription (ASR) |
+| `POST /v1/tasks/{id}/cancel` | Cancel queued or processing async tasks |
+
+---
+
+## Local MCP Server Setup
+
+```json
+{
+  "mcpServers": {
+    "gateway-manager": {
+      "command": "python",
+      "args": ["/path/to/GatewayManager/mcp_server.py"]
+    }
+  }
+}
+```
+
+---
+
+## Security & Privacy
+
+- `GatewayManager` binds strictly to loopback (`127.0.0.1`). Do not expose it directly to the public internet without external authentication and TLS.
+- All credentials, cookies, account databases, and runtime logs are excluded via `.gitignore`. See [SECURITY.md](SECURITY.md) for details.
+
+---
+
+## Contributing & License
+
+- Architecture & agent handbook: [AGENTS.md](AGENTS.md)
+- Contribution guide: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Third-party gateway attributions: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+- License: [MIT License](LICENSE)

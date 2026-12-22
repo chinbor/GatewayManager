@@ -1,6 +1,16 @@
 # GatewayManager
 
-> 纯本机运行的多模态 **2API 网关总控台 + OpenAI 兼容统一聚合网关 + 本机 MCP Server**。
+**简体中文** | [English](README.en.md)
+
+> 纯本机运行的 All-in-One 多模态 **2API 网关总控台 + OpenAI 兼容统一聚合网关 + 本机 MCP Server**。
+
+---
+
+## 界面预览
+
+| 主控制台（5 大内置网关 + Colab 算力 + 实时日志） | `/v1` 统一聚合网关监控 |
+| :---: | :---: |
+| ![主控制台](docs/images/dashboard.png) | ![聚合网关监控](docs/images/v1-gateway.png) |
 
 `GatewayManager` 面向需要同时管理多个本地 2API 网关（文本、图片、视频、音乐、语音 TTS/ASR）的创作者与 AI Agent 开发者。它以极简零重依赖的 Python 标准库架构，把多个异构本地网关收口到统一地址 `http://127.0.0.1:18999`，提供可视化桌面托盘管理、账号健康监控与订阅分层、智能场景路由（`auto/*`）、动态模型生命周期治理与本机 MCP 工具接入。
 
