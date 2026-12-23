@@ -47,6 +47,12 @@ PROXY_TARGETS: dict[str, dict[str, Any]] = {
         "manage_path": "/manage",
         "login_path": "/api/login",
     },
+    "vids2api": {
+        "proxy_port": 18993,
+        "upstream_port": 8687,
+        "manage_path": "/manage",
+        "login_path": "/api/login",
+    },
 }
 
 
@@ -209,7 +215,24 @@ def get_admin_auth_state(workspace_dir: str, settings: dict[str, Any]) -> dict[s
         except Exception:
             pass
 
-    # 5. Muse2API
+    # 5. Vids2API
+    vids_user = "admin"
+    vids_has_pwd = False
+    vids_db = gateway_path(workspace_dir, "Vids2API", "data", "vids2api.db")
+    if os.path.isfile(vids_db):
+        try:
+            conn = sqlite3.connect(vids_db, timeout=3)
+            try:
+                row = conn.execute("SELECT username, password FROM admin_config LIMIT 1").fetchone()
+                if row:
+                    vids_user = str(row[0] or "admin")
+                    vids_has_pwd = bool(row[1])
+            finally:
+                conn.close()
+        except Exception:
+            pass
+
+    # 6. Muse2API
     mu_env = _read_env_map(gateway_path(workspace_dir, "muse2api", ".env"))
     mu_key = mu_env.get("MUSE2API_KEY", "")
 
@@ -251,6 +274,14 @@ def get_admin_auth_state(workspace_dir: str, settings: dict[str, Any]) -> dict[s
                 "mode": "管家自动免密 (:18991)" if auto_login_enabled else "账号密码登录",
                 "username": f2_user,
                 "has_password": f2_has_pwd,
+                "auth_enabled": True,
+            },
+            {
+                "id": "vids2api",
+                "name": "Vids2API",
+                "mode": "管家自动免密 (:18993)" if auto_login_enabled else "账号密码登录",
+                "username": vids_user,
+                "has_password": vids_has_pwd,
                 "auth_enabled": True,
             },
             {
@@ -367,7 +398,36 @@ def apply_admin_auth_settings(
     if f2_changed:
         needs_restart.append("flow2api")
 
-    # 5. Muse2API (仅当用户显式填写独立密钥时更新)
+    # 5. Vids2API (SQLite + setting.toml)
+    vids_db = gateway_path(workspace_dir, "Vids2API", "data", "vids2api.db")
+    vids_changed = False
+    if os.path.isfile(vids_db):
+        try:
+            conn = sqlite3.connect(vids_db, timeout=5)
+            try:
+                row = conn.execute("SELECT username, password FROM admin_config LIMIT 1").fetchone()
+                old_u = str(row[0]) if row else ""
+                old_p = str(row[1]) if row else ""
+                target_p = new_password if new_password else old_p
+                if old_u != username or (new_password and old_p != new_password):
+                    conn.execute(
+                        "UPDATE admin_config SET username = ?, password = ?, updated_at = CURRENT_TIMESTAMP",
+                        (username, target_p),
+                    )
+                    conn.commit()
+                    vids_changed = True
+            finally:
+                conn.close()
+        except Exception as e:
+            return False, f"更新 Vids2API 数据库失败: {e}", []
+
+    vids_toml = gateway_path(workspace_dir, "Vids2API", "config", "setting.toml")
+    if _update_flow2api_toml(vids_toml, username, new_password if new_password else None):
+        vids_changed = True
+    if vids_changed:
+        needs_restart.append("vids2api")
+
+    # 6. Muse2API (仅当用户显式填写独立密钥时更新)
     if muse_key:
         mu_env_path = gateway_path(workspace_dir, "muse2api", ".env")
         if _upsert_env_file(mu_env_path, {"MUSE2API_KEY": muse_key}):
@@ -389,7 +449,7 @@ def apply_admin_auth_settings(
 
     parts = ["后台凭据与免登录设置已保存"]
     if new_password:
-        parts.append("已同步更新 4 个后台密码")
+        parts.append("已同步更新 5 个后台密码")
     if local_no_auth:
         parts.append("AIStudio/Gemini 已设为本机免登录")
     else:
@@ -464,6 +524,19 @@ class AdminProxyManager:
         cfg = (self.settings_getter() or {}).get("admin_auth") or {}
         u = str(cfg.get("username") or "").strip()
         p = str(cfg.get("password") or "")
+        if sid == "vids2api":
+            vids_db = gateway_path(self.workspace_dir, "Vids2API", "data", "vids2api.db")
+            if os.path.isfile(vids_db):
+                try:
+                    conn = sqlite3.connect(vids_db, timeout=3)
+                    try:
+                        row = conn.execute("SELECT username, password FROM admin_config LIMIT 1").fetchone()
+                        if row and row[0] and row[1]:
+                            return str(row[0]), str(row[1])
+                    finally:
+                        conn.close()
+                except Exception:
+                    pass
         if u and p:
             return u, p
         if sid == "flow2api":
