@@ -153,7 +153,7 @@ let stateData = null;
         subtitle: 'Google 生态 · AIStudio / Gemini / FlowMusic / Flow / Vids / Colab',
         ids: ['aistudio2api', 'gemini2api', 'flowmusic2api', 'flow2api', 'vids2api'],
         extraRowsHtml: renderColabRow(),
-        actionHtml: `<button class="btn btn-sm btn-primary" onclick="openAccountSyncModal()" title="统一导入与自动续登 Gemini 生态下 4 个网关的 Google 账号">🔑 账号托管</button>`,
+        actionHtml: '',
       },
       {
         key: 'muse',
