@@ -152,7 +152,7 @@ def _submit_and_poll(submit_path: str, poll_prefix: str, payload: dict[str, Any]
 TOOLS = [
     {
         "name": "list_models",
-        "description": "查询本机 GatewayManager 聚合网关当前可用模型，按能力分类与梯队返回（推荐优先使用 auto/* 别名）。",
+        "description": "查询本机 PrismGate 聚合网关当前可用模型，按能力分类与梯队返回（推荐优先使用 auto/* 别名）。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -163,7 +163,7 @@ TOOLS = [
     },
     {
         "name": "generate_image",
-        "description": "调用本机 GatewayManager 生成图片（文生图/图生图），默认使用 auto/image-best；大图自动落盘返回本地路径。",
+        "description": "调用本机 PrismGate 生成图片（文生图/图生图），默认使用 auto/image-best；大图自动落盘返回本地路径。",
         "inputSchema": {
             "type": "object",
             "required": ["prompt"],
@@ -180,7 +180,7 @@ TOOLS = [
     },
     {
         "name": "generate_video",
-        "description": "调用本机 GatewayManager 生成视频（文生/图生/多图参考/延长），默认使用 auto/video-best。",
+        "description": "调用本机 PrismGate 生成视频（文生/图生/多图参考/延长），默认使用 auto/video-best。",
         "inputSchema": {
             "type": "object",
             "required": ["prompt"],
@@ -197,7 +197,7 @@ TOOLS = [
     },
     {
         "name": "generate_music",
-        "description": "调用本机 GatewayManager 生成音乐/BGM，默认使用 auto/music-best。",
+        "description": "调用本机 PrismGate 生成音乐/BGM，默认使用 auto/music-best。",
         "inputSchema": {
             "type": "object",
             "required": ["prompt"],
@@ -210,7 +210,7 @@ TOOLS = [
     },
     {
         "name": "text_to_speech",
-        "description": "调用本机 GatewayManager 语音合成配音（TTS），默认使用 auto/tts-best。",
+        "description": "调用本机 PrismGate 语音合成配音（TTS），默认使用 auto/tts-best。",
         "inputSchema": {
             "type": "object",
             "required": ["prompt"],
@@ -224,7 +224,7 @@ TOOLS = [
     },
     {
         "name": "transcribe_audio",
-        "description": "调用本机 GatewayManager 将本地音频文件转写为文字（ASR）。",
+        "description": "调用本机 PrismGate 将本地音频文件转写为文字（ASR）。",
         "inputSchema": {
             "type": "object",
             "properties": {

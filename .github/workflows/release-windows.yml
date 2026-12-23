@@ -83,7 +83,7 @@ jobs:
           Pop-Location
 
           # 3. AIStudio2API (fetch official prebuilt Windows binary to avoid heavy SpiderMonkey C++ toolchain in CI)
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/Mag1cFall/AIStudio2API/releases/latest" -Headers @{ "User-Agent" = "GatewayManager-Release" }
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/Mag1cFall/AIStudio2API/releases/latest" -Headers @{ "User-Agent" = "PrismGate-Release" }
           $asset = $rel.assets | Where-Object { $_.name -match "windows.*amd64.*\.zip$|windows.*x64.*\.zip$|aistudio2api.*\.exe$" } | Select-Object -First 1
           if (-not $asset) {
             throw "Could not find Windows asset in AIStudio2API latest release"
@@ -101,11 +101,11 @@ jobs:
           }
           Get-Item "gateways/AIStudio2API/aistudio2api.exe","gateways/Gemini2API/gemini-web2api.exe","gateways/FlowMusic2API/flowmusic2api.exe" | Select-Object Name, Length
 
-      - name: Build GatewayManager.exe with PyInstaller
+      - name: Build PrismGate.exe with PyInstaller
         shell: pwsh
         run: |
           pyinstaller --noconfirm --clean --onefile --windowed `
-            --name "GatewayManager" `
+            --name "PrismGate" `
             --icon "logo.ico" `
             --add-data "ui;ui" `
             --add-data "logo.ico;." `
@@ -125,10 +125,10 @@ jobs:
           }
           "RELEASE_VERSION=$ver" >> $env:GITHUB_ENV
 
-          $stage = "release_bundle/GatewayManager-$ver-windows-amd64"
+          $stage = "release_bundle/PrismGate-$ver-windows-amd64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
-          Copy-Item "dist/GatewayManager.exe" "$stage/GatewayManager.exe"
+          Copy-Item "dist/PrismGate.exe" "$stage/PrismGate.exe"
           Copy-Item "services.json","settings.example.json","mcp_server.py","README.md","LICENSE","THIRD_PARTY_NOTICES.md" $stage
 
           # Copy 3 built Go gateways (exe + start/stop scripts + env example)
@@ -199,7 +199,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
 
-          $zipName = "GatewayManager-$ver-windows-amd64.zip"
+          $zipName = "PrismGate-$ver-windows-amd64.zip"
           Compress-Archive -Path "$stage/*" -DestinationPath $zipName -Force
           $hash = (Get-FileHash $zipName -Algorithm SHA256).Hash.ToLower()
           "$hash  $zipName" | Out-File -Encoding ascii "SHA256SUMS.txt"
@@ -210,7 +210,7 @@ jobs:
       - name: Upload Windows Release Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GatewayManager-${{ env.RELEASE_VERSION }}-windows-amd64
+          name: PrismGate-${{ env.RELEASE_VERSION }}-windows-amd64
           path: |
             ${{ env.ZIP_NAME }}
             SHA256SUMS.txt

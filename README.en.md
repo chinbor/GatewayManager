@@ -1,10 +1,16 @@
-# GatewayManager
+<p align="center">
+  <img src="logo.png" width="96" height="96" alt="PrismGate Logo" />
+</p>
 
-**English** | [简体中文](README.md)
+<h1 align="center">PrismGate</h1>
 
-> Local-first, All-in-One **Multimodal 2API Gateway Manager + OpenAI-Compatible Unified `/v1` Aggregator + Zero-Dependency MCP Server**.
+<p align="center">
+  <b>English</b> | <a href="README.md">简体中文</a>
+</p>
 
-`GatewayManager` unifies multiple local 2API gateways (text, image, video, music, TTS/ASR, and on-demand Colab GPU voice cloning) behind a single local endpoint (`http://127.0.0.1:18999`), featuring a native desktop console (`pywebview` + system tray), account health & subscription tier routing, smart `auto/*` failover aliases, dynamic model lifecycle governance, and a stdio MCP server for AI coding agents.
+> Local-first, All-in-One **Multimodal AI Gateway Manager + OpenAI-Compatible Unified `/v1` Aggregator + Zero-Dependency MCP Server** (formerly `GatewayManager`).
+
+`PrismGate` unifies multiple local 2API gateways (text, image, video, music, TTS/ASR, and on-demand Colab GPU studio) behind a single local endpoint (`http://127.0.0.1:18999`), featuring a native desktop console (`pywebview` + system tray), account health & subscription tier routing, smart `auto/*` failover aliases, dynamic model lifecycle governance, and a stdio MCP server for AI coding agents.
 
 ---
 
@@ -43,7 +49,7 @@
 ## Quick Start
 
 ### Option 1: Prebuilt Windows Release (Recommended)
-Download `GatewayManager-<version>-windows-amd64.zip` from [GitHub Releases](https://github.com/chinbor/GatewayManager/releases), extract it to a short path (e.g. `D:\GatewayManager`), and launch `GatewayManager.exe`.
+Download `PrismGate-<version>-windows-amd64.zip` from [GitHub Releases](https://github.com/chinbor/PrismGate/releases), extract it to a short path (e.g. `D:\PrismGate`), and launch `PrismGate.exe`.
 
 **4-Step Onboarding after Launch:**
 1. **Proxy (`⚙ Settings` → Auto-Detect)**: Configure your local HTTP proxy (Clash/v2rayN) if your network requires a proxy to reach Google services, Muse AI & Colab; leave blank for direct connection.
@@ -54,8 +60,8 @@ Download `GatewayManager-<version>-windows-amd64.zip` from [GitHub Releases](htt
 ### Option 2: Run from Source
 
 ```bash
-git clone https://github.com/chinbor/GatewayManager.git
-cd GatewayManager
+git clone https://github.com/chinbor/PrismGate.git
+cd PrismGate
 
 pip install -r requirements.txt
 cp settings.example.json settings.json

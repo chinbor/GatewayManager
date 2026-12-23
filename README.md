@@ -1,14 +1,20 @@
-# GatewayManager
+<p align="center">
+  <img src="logo.png" width="96" height="96" alt="PrismGate Logo" />
+</p>
 
-**简体中文** | [English](README.en.md)
+<h1 align="center">PrismGate（棱镜网关）</h1>
 
-> 纯本机运行的 All-in-One 多模态 **2API 网关总控台 + OpenAI 兼容统一聚合网关 + 本机 MCP Server**。
+<p align="center">
+  <b>简体中文</b> | <a href="README.en.md">English</a>
+</p>
+
+> 纯本机运行的 All-in-One 多模态 **AI 网关总控台 + OpenAI 兼容统一聚合网关 + 本机 MCP Server**（原 `GatewayManager`）。
 
 ---
 
 ## 这是什么？（一句话看懂）
 
-`GatewayManager` 把你手里的 **Google AI（AI Studio / Gemini / Flow / Flow Music / Google Vids）+ Muse AI + Google Colab 云端 GPU** 全部聚合成 **1 个纯本机 OpenAI 兼容接口（`http://127.0.0.1:18999/v1`）** 和 **1 个本机 MCP Server**。
+`PrismGate` 把你手里的 **Google AI（AI Studio / Gemini / Flow / Flow Music / Google Vids）+ Muse AI + Google Colab 云端 GPU** 全部聚合成 **1 个纯本机 OpenAI 兼容接口（`http://127.0.0.1:18999/v1`）** 和 **1 个本机 MCP Server**。
 
 - **普通创作者**：双击启动，登一次账号就能在任意支持 OpenAI 接口的聊天客户端、绘图/视频工作台里免费调用文本、生图、生视频、作曲、配音、抠图与数字人口播。
 - **AI Agent 开发者**：支持 `auto/*` 智能免积分优先路由、多网关容灾、低风险防封自动续登，以及零依赖 stdio MCP Server（即插即用接入 Claude Code / Codex / Cursor）。
@@ -57,7 +63,7 @@
                                    │ Bearer Token (settings.json)
                                    ▼
 ┌──────────────────────────────────────────────────────────────────────┐
-│ GatewayManager (http://127.0.0.1:18999)                              │
+│ PrismGate (http://127.0.0.1:18999)                                   │
 │ ├─ 服务守护与 Web/桌面控制台 (/api/* + ui/)                            │
 │ ├─ 账号健康探测、自动续登与订阅分层同步                                 │
 │ ├─ /v1 统一聚合层 (auto/* 路由 / 容灾 / 参数归一化 / SQLite 任务持久化)  │
@@ -82,7 +88,7 @@
 
 ### 方式一：下载 Windows 开箱即用安装包（推荐）
 
-前往 [GitHub Releases](https://github.com/chinbor/GatewayManager/releases) 下载最新版 `GatewayManager-v*-windows-amd64.zip`（内置 `GatewayManager.exe` + 6 大网关 + 嵌入式 Python 3.12 运行时，**无需安装 Python / Go / Node.js**），解压到短路径目录（如 `D:\GatewayManager`）双击 `GatewayManager.exe` 启动即可。
+前往 [GitHub Releases](https://github.com/chinbor/PrismGate/releases) 下载最新版 `PrismGate-v*-windows-amd64.zip`（内置 `PrismGate.exe` + 6 大网关 + 嵌入式 Python 3.12 运行时，**无需安装 Python / Go / Node.js**），解压到短路径目录（如 `D:\PrismGate`）双击 `PrismGate.exe` 启动即可。
 
 ### 下载后 4 步上手（怎么配代理、怎么登全部账号）
 
@@ -100,8 +106,8 @@
 - **可选工具**：`ffmpeg`（用于将 `.m4a` / MP4 容器音频自动转为通用 MP3，加入 `PATH` 即可自动识别）
 
 ```bash
-git clone https://github.com/chinbor/GatewayManager.git
-cd GatewayManager
+git clone https://github.com/chinbor/PrismGate.git
+cd PrismGate
 
 # 安装桌面端与托盘可选依赖（仅做纯命令行 API 中转时可跳过）
 pip install -r requirements.txt

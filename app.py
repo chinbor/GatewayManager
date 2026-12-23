@@ -45,7 +45,7 @@ POWERSHELL_EXE = os.path.join(
     r"System32\WindowsPowerShell\v1.0\powershell.exe",
 )
 PROXY_URL = os.environ.get("GM_PROXY_URL", "http://127.0.0.1:7897").strip()
-APP_TITLE = "2Api 网关与服务管家"
+APP_TITLE = "PrismGate · 棱镜网关"
 SERVER_PORT = 18999
 MANAGER_SHORTCUT_NAME = "GatewayManager.lnk"
 
@@ -678,7 +678,7 @@ def _check_watchdog() -> None:
 
 
 def _background_monitor_loop() -> None:
-    log_manager.append_event("GatewayManager 后台监控线程启动")
+    log_manager.append_event("PrismGate 后台监控线程启动")
     _refresh_runtime_once()
     _suppress_wails_tray_icons()
     last_wails_pids = tuple((_RUNTIME_CACHE.get(sid) or {}).get("pid") for sid in ("aistudio2api", "gemini2api"))
@@ -1701,7 +1701,7 @@ def main() -> None:
     global _WEBVIEW_WINDOW
 
     try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("gatewaymanager.2api.desktop")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("prismgate.ai.desktop")
     except Exception:
         pass
 

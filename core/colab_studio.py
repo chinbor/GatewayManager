@@ -20,7 +20,7 @@ from typing import Any
 
 _MARKER_START = "__GM_COLAB_STUDIO_OUT_START__"
 _MARKER_END = "__GM_COLAB_STUDIO_OUT_END__"
-MINIMAX_H3_COLAB_URL = "https://colab.research.google.com/github/chinbor/GatewayManager/blob/main/notebooks/MiniMax_H3_A100.ipynb"
+MINIMAX_H3_COLAB_URL = "https://colab.research.google.com/github/chinbor/PrismGate/blob/main/notebooks/MiniMax_H3_A100.ipynb"
 
 _COLAB_CLIENT: Any = None
 
@@ -386,7 +386,7 @@ def _load_media_b64(src: str, default_ext: str = ".bin", max_mb: int = 35) -> tu
             raise ValueError(f"媒体文件超过 {max_mb}MB 限制")
         return base64.b64encode(data).decode("ascii"), ext
     if raw.startswith("http://") or raw.startswith("https://"):
-        req = urllib.request.Request(raw, headers={"User-Agent": "GatewayManager-ColabStudio/1.0"})
+        req = urllib.request.Request(raw, headers={"User-Agent": "PrismGate-ColabStudio/1.0"})
         with urllib.request.urlopen(req, timeout=30) as resp:
             data = resp.read(max_bytes + 1)
         if not data:
@@ -939,7 +939,7 @@ import base64, glob, json, os, shutil, subprocess, sys, time, urllib.request
 
 comfy_dir = os.path.join(_CACHE_ROOT, "ComfyUI")
 if not os.path.isdir(comfy_dir):
-    raise RuntimeError("当前 A100 环境尚未部署 ComfyUI + MiniMax-H3，请先在 Colab 网页端运行 GatewayManager/notebooks/MiniMax_H3_A100.ipynb 初始化环境。")
+    raise RuntimeError("当前 A100 环境尚未部署 ComfyUI + MiniMax-H3，请先在 Colab 网页端打开 PrismGate A100 Notebook 初始化环境。")
 
 input_dir = os.path.join(comfy_dir, "input")
 output_dir = os.path.join(comfy_dir, "output")

@@ -69,7 +69,7 @@ def _classify_model_meta(service_id: str, model_id: str, desc: str = "") -> dict
                 "durations": [],
                 "requires_video_id": False,
                 "protocols": ["vids_media"],
-                "default_prompt": "Hello from GatewayManager and Google Vids.",
+                "default_prompt": "Hello from PrismGate and Google Vids.",
             }
         return {
             "id": model_id,

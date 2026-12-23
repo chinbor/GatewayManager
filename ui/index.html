@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>2Api 网关与服务管家</title>
+<title>PrismGate · 棱镜网关</title>
 <link rel="stylesheet" href="/style.css?v=20261223pro" />
 </head>
 <body>
@@ -12,8 +12,8 @@
   <!-- 1. 极简单行顶栏（只保留最高频 5 入口，低频开关收进「设置」，运维收进下拉菜单） -->
   <div class="topbar">
     <div class="brand">
-      <img src="/logo.png" class="brand-logo" alt="logo">
-      <h1>2Api 网关与服务管家</h1>
+      <img src="/logo.png?v=prismgate" class="brand-logo" alt="PrismGate">
+      <h1>PrismGate</h1>
       <span class="status-pill" id="statPill">加载中...</span>
       <span class="tray-hint">（× 最小化到托盘）</span>
     </div>
@@ -40,7 +40,7 @@
   <div class="onboarding-banner" id="onboardingBanner">
     <div style="display:flex;flex-direction:column;gap:6px;flex:1;min-width:280px;">
       <div style="font-size:12px;color:#1e3a8a;">
-        <strong>👋 欢迎使用 2Api 网关管家：</strong>把你的 <b>Google AI（5大网关）+ Muse AI + Colab 算力</b> 聚合成 1 个本机 OpenAI 兼容接口（<code>http://127.0.0.1:18999/v1</code>），直接接入任意 AI 客户端、IDE 或视频工作台。
+        <strong>👋 欢迎使用 PrismGate（棱镜网关）：</strong>把你的 <b>Google AI（5大网关）+ Muse AI + Colab 算力</b> 聚合成 1 个本机 OpenAI 兼容接口（<code>http://127.0.0.1:18999/v1</code>），直接接入任意 AI 客户端、IDE 或视频工作台。
       </div>
       <div class="onboarding-steps">
         <button class="onboarding-step" onclick="openAlertSettingsModal()" title="Google 系网关、Muse AI 与 Colab 均需科学上网代理；海外或已开 TUN 模式留空直连">① 配代理（⚙ 设置 · 科学上网）</button>
@@ -374,7 +374,7 @@
     <div class="modal-head">
       <span>⚡ Google Colab 云端 GPU 算力台</span>
       <div style="display:flex;align-items:center;gap:6px;">
-        <a class="btn btn-sm" href="https://colab.research.google.com/github/chinbor/GatewayManager/blob/main/notebooks/MiniMax_H3_A100.ipynb" target="_blank" rel="noopener" style="text-decoration:none;" title="受 colab-cli 老接口限制，点此在 Google Colab 网页端一键载入 MiniMax-H3 A100 Notebook；连上后本地网关会自动复用该 A100">📓 A100 Notebook</a>
+        <a class="btn btn-sm" href="https://colab.research.google.com/github/chinbor/PrismGate/blob/main/notebooks/MiniMax_H3_A100.ipynb" target="_blank" rel="noopener" style="text-decoration:none;" title="受 colab-cli 老接口限制，点此在 Google Colab 网页端一键载入 MiniMax-H3 A100 Notebook；连上后本地网关会自动复用该 A100">📓 A100 Notebook</a>
         <button class="btn btn-sm" onclick="refreshColabModal(true)">🔄 刷新额度</button>
         <button class="btn btn-sm" onclick="closeModal('colabModal')">关闭</button>
       </div>

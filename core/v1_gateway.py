@@ -874,7 +874,7 @@ def _download_remote_bytes(url: str, timeout: float = 35.0) -> tuple[bytes, str]
     if proxy:
         handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
     opener = urllib.request.build_opener(*handlers)
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; GatewayManager/1.0)"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; PrismGate/1.0)"})
     try:
         with opener.open(req, timeout=timeout) as resp:
             ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()

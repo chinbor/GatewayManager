@@ -26,8 +26,8 @@ def read_manager_logs(max_lines: int = 200) -> dict[str, Any]:
     with _LOG_LOCK:
         lines = list(_MANAGER_EVENTS)[-max_lines:]
     if not lines:
-        return {"ok": True, "text": "=== GatewayManager 事件日志 ===\n暂无事件记录。"}
-    return {"ok": True, "text": "=== GatewayManager 事件日志 ===\n" + "\n".join(lines)}
+        return {"ok": True, "text": "=== PrismGate 事件日志 ===\n暂无事件记录。"}
+    return {"ok": True, "text": "=== PrismGate 事件日志 ===\n" + "\n".join(lines)}
 
 
 def all_service_log_paths(services: list[dict[str, Any]], workspace_dir: str) -> list[str]:

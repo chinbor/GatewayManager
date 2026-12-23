@@ -727,7 +727,7 @@ class AdminProxyManager:
                     data = resp.read()
                     return resp.status, list(resp.getheaders()), data
                 except Exception as e:
-                    msg = f"GatewayManager 免密代理连接上游 {sid} (:{upstream_port}) 失败: {e}".encode("utf-8")
+                    msg = f"PrismGate 免密代理连接上游 {sid} (:{upstream_port}) 失败: {e}".encode("utf-8")
                     return 502, [("Content-Type", "text/plain; charset=utf-8")], msg
                 finally:
                     conn.close()

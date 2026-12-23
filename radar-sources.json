@@ -1,6 +1,6 @@
 {
   "lookback_hours": 48,
-  "self_repo": "chinbor/GatewayManager",
+  "self_repo": "chinbor/PrismGate",
   "board_label": "radar/daily",
   "board_title": "[Daily Radar] 上游网关更新、Issues 与多渠道用户反馈巡检看板",
   "upstream_repos": [
@@ -84,6 +84,7 @@
       "type": "rss",
       "url": "",
       "keywords": [
+        "PrismGate",
         "GatewayManager"
       ],
       "enabled": false
