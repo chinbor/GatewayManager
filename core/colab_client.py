@@ -137,6 +137,8 @@ class ColabClient:
             env["HTTPS_PROXY"] = self.proxy_url
         env["NO_COLOR"] = "1"
         env["TERM"] = "dumb"
+        # 关闭 google-colab-cli 内置的 3 次指数重试（避免 A100/L4 老接口 503 时白等 2~3 分钟）
+        env.setdefault("COLAB_CLI_ASSIGN_RETRIES", "0")
         return env
 
     def _known_emails(self) -> list[str]:
@@ -618,6 +620,27 @@ class ColabClient:
             )
         )
 
+    def find_online_session(self, email: str, target_gpu: str = "") -> str:
+        """查询当前账号是否已有在线的 Colab 会话（如网页端手动连好的 A100），返回可复用的 session 名或空串。"""
+        target_email = self._resolve_email(email)
+        if not self._has_account_auth(target_email):
+            return ""
+        rc, out = self._run_for_account(target_email, ["sessions"], timeout=20.0)
+        if rc != 0 or not out or "no active sessions" in out.lower():
+            return ""
+        want = (target_gpu or "").strip().upper()
+        for raw in out.splitlines():
+            line = _strip_ansi(raw).strip()
+            if not line or line.startswith(("[colab]", "NAME", "Name", "---", "===")):
+                continue
+            parts = line.split()
+            if not parts:
+                continue
+            if want and want not in line.upper():
+                continue
+            return parts[0]
+        return ""
+
     def run_script(
         self,
         script_code: str,
@@ -626,6 +649,7 @@ class ColabClient:
         email: str = "",
         high_mem: bool = False,
         fallback_gpus: list[str] | tuple[str, ...] | None = None,
+        reuse_existing: bool = True,
     ) -> dict[str, Any]:
         code_text = (script_code or "").strip()
         if not code_text:
@@ -659,6 +683,35 @@ class ColabClient:
             with tempfile.NamedTemporaryFile("w", suffix=".py", encoding="utf-8", delete=False) as tf:
                 tf.write(code_text + "\n")
                 tmp_path = tf.name
+
+            # 高阶卡（A100/L4/H100）优先复用网页端已在线会话，彻底绕过 colab-cli 老接口 POST /tun/m/assign 503
+            if reuse_existing and gpu_norm in ("A100", "L4", "H100"):
+                online_sess = self.find_online_session(target_email, target_gpu=gpu_norm)
+                if online_sess:
+                    try:
+                        rc, out = self._run_for_account(
+                            target_email,
+                            ["exec", "-s", online_sess, "-f", tmp_path, "--timeout", str(int(timeout))],
+                            timeout=timeout + 30.0,
+                        )
+                    except subprocess.TimeoutExpired:
+                        rc, out = -1, f"复用在线 {gpu_norm} 会话 {online_sess} 执行超时"
+                    attempts.append({"gpu": gpu_norm, "reused_session": online_sess, "exit_code": rc})
+                    if rc == 0:
+                        return {
+                            "ok": True,
+                            "email": target_email,
+                            "gpu_used": gpu_norm,
+                            "reused_session": online_sess,
+                            "high_mem": bool(high_mem),
+                            "attempts": attempts,
+                            "exit_code": 0,
+                            "elapsed_sec": round(time.monotonic() - started, 1),
+                            "output": out,
+                            "error": "",
+                        }
+                    last_rc, last_out = rc, out
+                    last_err = out[-400:] or f"复用在线会话退出码 {rc}"
 
             for idx, cur_gpu in enumerate(gpu_chain):
                 args = ["run"]

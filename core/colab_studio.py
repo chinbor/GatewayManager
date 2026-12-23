@@ -66,20 +66,20 @@ COLAB_VIRTUAL_MODELS: tuple[dict[str, Any], ...] = (
         "id": "colab/upscale-rife",
         "category": "video",
         "sub_category": "v2v",
-        "sub_category_label": "超分补帧 (Colab)",
+        "sub_category_label": "AI超分补帧 (Colab)",
         "tier": "A",
         "tier_label": "Colab T4",
         "tier_rank": 1,
         "compute_tier": "T4",
         "recommended": True,
-        "tags": ["Colab", "GPU:T4", "超分1080P", "30/60fps补帧"],
-        "use_case": "将 480P~720P 低帧率 AI 视频素材一键超分并补帧至 30/60fps 成片质感（POST /v1/videos）",
+        "tags": ["Colab", "GPU:T4", "spandrel+RealESRGAN", "1080P/2K真超分"],
+        "use_case": "用 spandrel + RealESRGAN_x2plus (FP16) 将 480P~720P 低清 AI 视频真超分并补帧至 1080P/2K（绕开 basicsr 兼容坑，POST /v1/videos）",
         "supported_params": {
             "endpoint": "/v1/videos",
             "source_videos": True,
             "resolution": ["1080p", "2k"],
             "fps": [24, 30, 60],
-            "gpu": ["T4", "L4"],
+            "gpu": ["T4", "L4", "CPU"],
         },
     },
     {
@@ -241,10 +241,10 @@ COLAB_VIRTUAL_MODELS: tuple[dict[str, Any], ...] = (
         },
     },
     {
-        "id": "colab/talking-infinitetalk",
+        "id": "colab/talking-minimax-h3",
         "category": "video",
         "sub_category": "i2v",
-        "sub_category_label": "高清数字人口播 (Colab)",
+        "sub_category_label": "精品数字人口播 (Colab A100)",
         "tier": "S",
         "tier_label": "Colab A100",
         "tier_rank": 0,
@@ -252,39 +252,41 @@ COLAB_VIRTUAL_MODELS: tuple[dict[str, Any], ...] = (
         "min_images": 1,
         "max_images": 1,
         "recommended": True,
-        "tags": ["Colab", "GPU:A100/L4", "自动按CU选号", "InfiniteTalk", "数字人口播"],
-        "use_case": "主角近景口播与短剧高质量对口型成片（传入 1 张人像图 image + reference_audio，优先 A100 高内存，机房繁忙自动回退 L4，跑完即释放）",
+        "tags": ["Colab", "GPU:A100", "实测#1冠军", "MiniMax-H3", "复用在线A100"],
+        "use_case": "6 模型盲测 #1 精品口播（ComfyUI v3 + MiniMax-H3 int8_convrot，768x1344@24fps，自动复用网页端在线 A100；未连时请用 notebooks/MiniMax_H3_A100.ipynb）",
         "supported_params": {
             "endpoint": "/v1/videos",
             "images": True,
             "reference_audio": True,
             "prompt": True,
-            "fps": [24, 25],
+            "fps": [24],
             "high_mem": True,
-            "gpu": ["A100", "L4"],
+            "gpu": ["A100"],
+            "notebook": "notebooks/MiniMax_H3_A100.ipynb",
         },
     },
     {
         "id": "colab/talking-sonic",
         "category": "video",
         "sub_category": "i2v",
-        "sub_category_label": "轻量数字人口播 (Colab)",
+        "sub_category_label": "Sonic+超分口播 (Colab T4)",
         "tier": "A",
-        "tier_label": "Colab L4/T4",
+        "tier_label": "Colab T4",
         "tier_rank": 1,
-        "compute_tier": "L4",
+        "compute_tier": "T4",
         "min_images": 1,
         "max_images": 1,
         "recommended": True,
-        "tags": ["Colab", "GPU:L4/T4", "高峰期T4兜底", "Sonic", "数字人口播"],
-        "use_case": "自然表情与精准口型驱动（传入 1 张人像图 image + reference_audio，优先 L4 24GB，高峰期自动回退 T4 16GB 保底出片）",
+        "tags": ["Colab", "GPU:T4秒开", "Sonic+RealESRGAN", "全自动口播"],
+        "use_case": "T4 16GB 3 秒秒开全自动数字人口播：Sonic 驱动表情口型 + spandrel RealESRGAN_x2plus FP16 2x 超分一体出片（POST /v1/videos）",
         "supported_params": {
             "endpoint": "/v1/videos",
             "images": True,
             "reference_audio": True,
             "prompt": True,
             "fps": [25],
-            "gpu": ["L4", "T4"],
+            "upscale": True,
+            "gpu": ["T4", "L4"],
         },
     },
 )
@@ -461,8 +463,9 @@ with tempfile.TemporaryDirectory() as td:
 
 
 def build_upscale_rife_script(video_b64: str, ext: str = ".mp4", target_height: int = 1080, target_fps: int = 30) -> str:
+    """使用 spandrel + RealESRGAN_x2plus (FP16) 进行 AI 真超分（彻底绕开坏掉的 basicsr），无 GPU 时优雅回退 FFmpeg。"""
     cfg = json.dumps({"b64": video_b64, "ext": ext, "height": int(target_height), "fps": int(target_fps)}, ensure_ascii=False)
-    return f"""import base64, json, os, subprocess, sys, tempfile
+    return f"""import base64, glob, json, os, subprocess, sys, tempfile, urllib.request
 {_CACHE_SETUP_SNIPPET}
 cfg = json.loads({json.dumps(cfg, ensure_ascii=False)})
 with tempfile.TemporaryDirectory() as td:
@@ -470,22 +473,65 @@ with tempfile.TemporaryDirectory() as td:
     out_path = os.path.join(td, "out.mp4")
     with open(in_path, "wb") as f:
         f.write(base64.b64decode(cfg["b64"]))
-    # 高质量 Lanczos 超分 + 光流运动估计插帧 + 轻量锐化（兼容 T4/L4/CPU，稳定不崩）
-    vf = (
-        f"scale=-2:{{cfg['height']}}:flags=lanczos,"
-        f"unsharp=5:5:0.45:5:5:0.0,"
-        f"minterpolate=fps={{cfg['fps']}}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1"
-    )
-    cmd = [
-        "ffmpeg", "-y", "-i", in_path,
-        "-vf", vf,
-        "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
-        "-c:a", "copy", "-movflags", "+faststart", out_path,
-    ]
-    subprocess.check_call(cmd)
+
+    used_ai = False
+    try:
+        import torch
+        if torch.cuda.is_available():
+            try:
+                import spandrel  # noqa: F401
+            except Exception:
+                subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "spandrel", "opencv-python-headless"])
+            import cv2, numpy as np, spandrel
+
+            weights_dir = os.path.join(_CACHE_ROOT, "realesrgan")
+            os.makedirs(weights_dir, exist_ok=True)
+            weight_path = os.path.join(weights_dir, "RealESRGAN_x2plus.pth")
+            if not os.path.isfile(weight_path):
+                urllib.request.urlretrieve(
+                    "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth",
+                    weight_path,
+                )
+            model = spandrel.ModelLoader().load_from_file(weight_path).cuda().eval().half()
+            frames_in = os.path.join(td, "fin")
+            frames_out = os.path.join(td, "fout")
+            os.makedirs(frames_in, exist_ok=True)
+            os.makedirs(frames_out, exist_ok=True)
+            subprocess.check_call(["ffmpeg", "-y", "-i", in_path, os.path.join(frames_in, "%06d.png")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for fp in sorted(glob.glob(os.path.join(frames_in, "*.png"))):
+                img = cv2.imread(fp, cv2.IMREAD_COLOR)
+                rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+                ten = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).cuda().half()
+                with torch.no_grad():
+                    up = model(ten).clamp(0, 1).squeeze(0).permute(1, 2, 0).float().cpu().numpy()
+                bgr = cv2.cvtColor((up * 255.0).round().astype(np.uint8), cv2.COLOR_RGB2BGR)
+                cv2.imwrite(os.path.join(frames_out, os.path.basename(fp)), bgr)
+            vf_ai = f"scale=-2:{{cfg['height']}}:flags=lanczos,fps={{cfg['fps']}}"
+            subprocess.check_call([
+                "ffmpeg", "-y", "-framerate", str(cfg["fps"]), "-i", os.path.join(frames_out, "%06d.png"),
+                "-i", in_path, "-map", "0:v:0", "-map", "1:a?",
+                "-vf", vf_ai, "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-shortest", "-movflags", "+faststart", out_path,
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            used_ai = os.path.isfile(out_path)
+    except Exception:
+        used_ai = False
+
+    if not used_ai:
+        vf = (
+            f"scale=-2:{{cfg['height']}}:flags=lanczos,"
+            f"unsharp=5:5:0.45:5:5:0.0,"
+            f"minterpolate=fps={{cfg['fps']}}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1"
+        )
+        subprocess.check_call([
+            "ffmpeg", "-y", "-i", in_path,
+            "-vf", vf,
+            "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-c:a", "copy", "-movflags", "+faststart", out_path,
+        ])
     with open(out_path, "rb") as f:
         b64_out = base64.b64encode(f.read()).decode("ascii")
-    payload = {{"video_b64": b64_out, "mime": "video/mp4"}}
+    payload = {{"video_b64": b64_out, "mime": "video/mp4", "engine": "spandrel-realesrgan" if used_ai else "ffmpeg"}}
     print("{_MARKER_START}" + json.dumps(payload, ensure_ascii=False) + "{_MARKER_END}")
 """
 
@@ -876,72 +922,103 @@ def run_whisper_srt(
     return {"ok": True, "status": 200, "body": payload}
 
 
-def build_talking_infinitetalk_script(
+def build_talking_minimax_h3_script(
     image_b64: str,
     audio_b64: str,
     img_ext: str = ".png",
     aud_ext: str = ".wav",
     prompt: str = "",
-    fps: int = 25,
+    fps: int = 24,
 ) -> str:
-    """构造在 Colab A100/L4 上运行的 InfiniteTalk 高清数字人口播脚本（跑完自动释放 VM）。"""
-    safe_prompt = json.dumps(prompt or "A person speaking naturally to the camera with clear lip sync and subtle head motion.", ensure_ascii=False)
-    safe_fps = max(16, min(30, int(fps or 25)))
+    """构造 ComfyUI v3 + MiniMax-H3 (int8_convrot) 数字人口播脚本（内置 /free 清显存防 OOM + AUTOGROW 动态端口）。"""
+    safe_prompt = json.dumps(prompt or "A person speaking naturally to the camera with clear lip sync and subtle eye contact.", ensure_ascii=False)
+    safe_fps = max(16, min(30, int(fps or 24)))
     return f"""{_CACHE_SETUP_SNIPPET}
-import base64, json, os, shutil, subprocess, sys
+import base64, glob, json, os, shutil, subprocess, sys, time, urllib.request
 
-img_path = "/tmp/gm_portrait{img_ext}"
-aud_path = "/tmp/gm_speech{aud_ext}"
-wav_path = "/tmp/gm_speech_16k.wav"
-out_mp4 = "/tmp/gm_infinitetalk_out.mp4"
+comfy_dir = os.path.join(_CACHE_ROOT, "ComfyUI")
+if not os.path.isdir(comfy_dir):
+    raise RuntimeError("当前 A100 环境尚未部署 ComfyUI + MiniMax-H3，请先在 Colab 网页端运行 GatewayManager/notebooks/MiniMax_H3_A100.ipynb 初始化环境。")
 
-with open(img_path, "wb") as f:
+input_dir = os.path.join(comfy_dir, "input")
+output_dir = os.path.join(comfy_dir, "output")
+os.makedirs(input_dir, exist_ok=True)
+img_name = "gm_h3_portrait{img_ext}"
+aud_name = "gm_h3_speech.wav"
+raw_aud = "/tmp/gm_h3_raw{aud_ext}"
+with open(os.path.join(input_dir, img_name), "wb") as f:
     f.write(base64.b64decode({image_b64!r}))
-with open(aud_path, "wb") as f:
+with open(raw_aud, "wb") as f:
     f.write(base64.b64decode({audio_b64!r}))
+subprocess.run(["ffmpeg", "-y", "-i", raw_aud, "-ar", "16000", "-ac", "1", os.path.join(input_dir, aud_name)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-subprocess.run(["ffmpeg", "-y", "-i", aud_path, "-ar", "16000", "-ac", "1", wav_path], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def api_get(path):
+    with urllib.request.urlopen("http://127.0.0.1:8188" + path, timeout=30) as r:
+        return json.loads(r.read().decode("utf-8"))
 
-repo_dir = os.path.join(_CACHE_ROOT, "InfiniteTalk")
-if not os.path.isdir(repo_dir):
-    subprocess.run(["git", "clone", "--depth", "1", "https://github.com/MeiGen-AI/InfiniteTalk.git", repo_dir], check=True)
-    req_file = os.path.join(repo_dir, "requirements.txt")
-    if os.path.isfile(req_file):
-        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", req_file], check=False)
+def api_post(path, body):
+    req = urllib.request.Request("http://127.0.0.1:8188" + path, data=json.dumps(body).encode("utf-8"), headers={{"Content-Type": "application/json"}}, method="POST")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        raw = r.read().decode("utf-8", errors="ignore")
+        return json.loads(raw) if raw.strip() else {{}}
 
-cfg_json = "/tmp/gm_infinitetalk_input.json"
-with open(cfg_json, "w", encoding="utf-8") as f:
-    json.dump({{"prompt": {safe_prompt}, "cond_video": img_path, "cond_audio": {{"person1": wav_path}}}}, f, ensure_ascii=False)
+# 1. 确保本机 ComfyUI 服务存活
+try:
+    api_get("/system_stats")
+except Exception:
+    subprocess.Popen([sys.executable, os.path.join(comfy_dir, "main.py"), "--listen", "127.0.0.1", "--port", "8188", "--normalvram"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(45):
+        time.sleep(2)
+        try:
+            api_get("/system_stats")
+            break
+        except Exception:
+            pass
 
-ckpt_root = os.path.join(_CACHE_ROOT, "infinitetalk_weights")
-os.makedirs(ckpt_root, exist_ok=True)
-env = os.environ.copy()
-env["PYTHONPATH"] = repo_dir + os.pathsep + env.get("PYTHONPATH", "")
-gen_script = os.path.join(repo_dir, "generate_infinitetalk.py")
-if not os.path.isfile(gen_script):
-    raise RuntimeError("InfiniteTalk 入口脚本 generate_infinitetalk.py 不存在")
+# 2. 提交前先清显存（防 A100 40GB 多段连跑擦边 OOM）
+api_post("/free", {{"unload_models": True, "free_memory": True}})
+time.sleep(3)
 
-cmd = [
-    sys.executable, gen_script,
-    "--task", "infinitetalk-14B",
-    "--size", "infinitetalk-480",
-    "--input_json", cfg_json,
-    "--save_file", "/tmp/gm_infinitetalk_raw",
-    "--sample_steps", "20",
-    "--mode", "streaming",
-    "--motion_frame", "9",
-]
-subprocess.run(cmd, cwd=repo_dir, env=env, check=True)
+# 3. 动态探测 ComfyUI v3 AUTOGROW 端口名
+info = api_get("/object_info/MiniMaxH3ReferenceToVideo")
+node_inputs = (info.get("MiniMaxH3ReferenceToVideo") or {{}}).get("input", {{}})
+opt = node_inputs.get("optional", {{}})
+img_port = "ref_images.image0" if isinstance(opt.get("ref_images"), list) and opt["ref_images"] and opt["ref_images"][0] == "AUTOGROW" else "ref_images"
+aud_port = "ref_audios.audio0" if isinstance(opt.get("ref_audios"), list) and opt["ref_audios"] and opt["ref_audios"][0] == "AUTOGROW" else "ref_audios"
 
-cand = "/tmp/gm_infinitetalk_raw.mp4"
-if not os.path.isfile(cand):
-    raise RuntimeError("InfiniteTalk 未产出输出视频文件")
-subprocess.run(["ffmpeg", "-y", "-i", cand, "-r", str({safe_fps}), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+prefix = f"gm_h3_{{int(time.time())}}"
+workflow = {{
+    "1": {{"class_type": "LoadImage", "inputs": {{"image": img_name}}}},
+    "2": {{"class_type": "LoadAudio", "inputs": {{"audio": aud_name}}}},
+    "3": {{
+        "class_type": "MiniMaxH3ReferenceToVideo",
+        "inputs": {{
+            "prompt": {safe_prompt},
+            img_port: ["1", 0],
+            aud_port: ["2", 0],
+            "fps": {safe_fps},
+            "filename_prefix": prefix,
+        }},
+    }},
+}}
+res = api_post("/prompt", {{"prompt": workflow}})
+pid = res.get("prompt_id")
+if not pid:
+    raise RuntimeError(f"ComfyUI 提交 MiniMax-H3 失败: {{res}}")
 
-with open(out_mp4, "rb") as f:
+for _ in range(240):
+    time.sleep(3)
+    hist = api_get(f"/history/{{pid}}")
+    if pid in hist:
+        break
+
+cands = sorted(glob.glob(os.path.join(output_dir, f"{{prefix}}*.mp4")), key=os.path.getmtime, reverse=True)
+if not cands:
+    raise RuntimeError("MiniMax-H3 执行结束但未在 ComfyUI/output 找到成片 MP4")
+with open(cands[0], "rb") as f:
     out_b64 = base64.b64encode(f.read()).decode("ascii")
 print({_MARKER_START!r})
-print(json.dumps({{"video_b64": out_b64, "engine": "infinitetalk", "fps": {safe_fps}}}, ensure_ascii=False))
+print(json.dumps({{"video_b64": out_b64, "engine": "minimax-h3", "fps": {safe_fps}}}, ensure_ascii=False))
 print({_MARKER_END!r})
 """
 
@@ -952,15 +1029,18 @@ def build_talking_sonic_script(
     img_ext: str = ".png",
     aud_ext: str = ".wav",
     fps: int = 25,
+    upscale: bool = True,
 ) -> str:
-    """构造在 Colab L4/T4 上运行的 Sonic 轻量数字人口播脚本（高峰期支持 T4 16GB 保底出片）。"""
+    """构造 Colab T4 16GB 秒开一体化脚本：Sonic 对口型 + spandrel RealESRGAN_x2plus FP16 2x 超分。"""
     safe_fps = max(16, min(30, int(fps or 25)))
+    do_upscale = bool(upscale)
     return f"""{_CACHE_SETUP_SNIPPET}
-import base64, json, os, subprocess, sys
+import base64, glob, json, os, subprocess, sys, urllib.request
 
 img_path = "/tmp/gm_sonic_portrait{img_ext}"
 aud_path = "/tmp/gm_sonic_speech{aud_ext}"
 wav_path = "/tmp/gm_sonic_16k.wav"
+raw_mp4 = "/tmp/gm_sonic_raw.mp4"
 out_mp4 = "/tmp/gm_sonic_out.mp4"
 
 with open(img_path, "wb") as f:
@@ -983,15 +1063,53 @@ if not os.path.isfile(demo_py):
 
 env = os.environ.copy()
 env["PYTHONPATH"] = repo_dir + os.pathsep + env.get("PYTHONPATH", "")
-subprocess.run([sys.executable, demo_py, img_path, wav_path, out_mp4], cwd=repo_dir, env=env, check=True)
-
-if not os.path.isfile(out_mp4):
+subprocess.run([sys.executable, demo_py, img_path, wav_path, raw_mp4], cwd=repo_dir, env=env, check=True)
+if not os.path.isfile(raw_mp4):
     raise RuntimeError("Sonic 未产出输出视频文件")
 
-with open(out_mp4, "rb") as f:
+upscaled = False
+if {do_upscale!r}:
+    try:
+        import torch
+        if torch.cuda.is_available():
+            try:
+                import spandrel  # noqa: F401
+            except Exception:
+                subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "spandrel", "opencv-python-headless"])
+            import cv2, numpy as np, spandrel
+            wdir = os.path.join(_CACHE_ROOT, "realesrgan")
+            os.makedirs(wdir, exist_ok=True)
+            wpath = os.path.join(wdir, "RealESRGAN_x2plus.pth")
+            if not os.path.isfile(wpath):
+                urllib.request.urlretrieve("https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth", wpath)
+            model = spandrel.ModelLoader().load_from_file(wpath).cuda().eval().half()
+            fin, fout = "/tmp/gm_sonic_fin", "/tmp/gm_sonic_fout"
+            os.makedirs(fin, exist_ok=True)
+            os.makedirs(fout, exist_ok=True)
+            subprocess.check_call(["ffmpeg", "-y", "-i", raw_mp4, os.path.join(fin, "%06d.png")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for fp in sorted(glob.glob(os.path.join(fin, "*.png"))):
+                img = cv2.imread(fp, cv2.IMREAD_COLOR)
+                rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+                ten = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).cuda().half()
+                with torch.no_grad():
+                    up = model(ten).clamp(0, 1).squeeze(0).permute(1, 2, 0).float().cpu().numpy()
+                bgr = cv2.cvtColor((up * 255.0).round().astype(np.uint8), cv2.COLOR_RGB2BGR)
+                cv2.imwrite(os.path.join(fout, os.path.basename(fp)), bgr)
+            subprocess.check_call([
+                "ffmpeg", "-y", "-framerate", str({safe_fps}), "-i", os.path.join(fout, "%06d.png"),
+                "-i", wav_path, "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-shortest", "-movflags", "+faststart", out_mp4,
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            upscaled = os.path.isfile(out_mp4)
+    except Exception:
+        upscaled = False
+
+final_mp4 = out_mp4 if upscaled else raw_mp4
+with open(final_mp4, "rb") as f:
     out_b64 = base64.b64encode(f.read()).decode("ascii")
 print({_MARKER_START!r})
-print(json.dumps({{"video_b64": out_b64, "engine": "sonic", "fps": {safe_fps}}}, ensure_ascii=False))
+print(json.dumps({{"video_b64": out_b64, "engine": "sonic+spandrel" if upscaled else "sonic", "fps": {safe_fps}}}, ensure_ascii=False))
 print({_MARKER_END!r})
 """
 
@@ -1150,43 +1268,51 @@ def execute_colab_task(kind: str, model_id: str, params: dict[str, Any]) -> dict
                 return {"ok": False, "error": "Colab LTX-Video 未返回 MP4 数据"}
             return {"ok": True, "videos": [f"data:video/mp4;base64,{payload['video_b64']}"]}
 
-        if mid == "colab/talking-infinitetalk":
+        if mid == "colab/talking-minimax-h3":
             imgs = params.get("images") or []
             ref_audio = str(params.get("reference_audio") or "").strip()
             if not imgs or not ref_audio:
-                return {"ok": False, "error": "colab/talking-infinitetalk 需要同时传入 1 张人像图（image/images）与驱动音频（reference_audio/audio）"}
+                return {"ok": False, "error": "colab/talking-minimax-h3 需要同时传入 1 张人像图（image/images）与驱动音频（reference_audio/audio）"}
             img_b64, img_ext = _load_media_b64(str(imgs[0]), default_ext=".png", max_mb=20)
             aud_b64, aud_ext = _load_media_b64(ref_audio, default_ext=".wav", max_mb=25)
-            script = build_talking_infinitetalk_script(
+            script = build_talking_minimax_h3_script(
                 img_b64,
                 aud_b64,
                 img_ext=img_ext,
                 aud_ext=aud_ext,
                 prompt=str(params.get("prompt") or ""),
-                fps=int(params.get("fps") or 25),
+                fps=int(params.get("fps") or 24),
             )
-            req_gpu = str(params.get("gpu") or "").strip().upper()
-            primary_gpu = req_gpu or "A100"
-            fallbacks = () if req_gpu else ("L4",)
-            use_high_mem = bool(params.get("high_mem", True)) if primary_gpu == "A100" else bool(params.get("high_mem", False))
+            req_gpu = str(params.get("gpu") or "").strip().upper() or "A100"
             res = client.run_script(
                 script,
-                gpu=primary_gpu,
+                gpu=req_gpu,
                 timeout=900.0,
                 email=email,
-                high_mem=use_high_mem,
-                fallback_gpus=fallbacks,
+                high_mem=bool(params.get("high_mem", True)),
+                fallback_gpus=(),
+                reuse_existing=True,
             )
             if not res.get("ok"):
-                return {"ok": False, "error": str(res.get("error") or "Colab InfiniteTalk 数字人生成失败（当前时段 A100/L4 机房可能繁忙）")}
+                err_raw = str(res.get("error") or "")
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Colab MiniMax-H3 (A100) 执行失败：{err_raw}。"
+                        "受 google-colab-cli 老接口 503 限制无法直接新建 A100，请在 Colab 网页端打开 "
+                        "GatewayManager/notebooks/MiniMax_H3_A100.ipynb 手动连接 A100（连上后网关会自动复用该会话），"
+                        "或改用 T4 秒开的 colab/talking-sonic。"
+                    ),
+                }
             payload = extract_json_payload(str(res.get("output") or ""))
             if not payload or not payload.get("video_b64"):
-                return {"ok": False, "error": "Colab InfiniteTalk 未返回 MP4 数据"}
-            used_gpu = str(res.get("gpu_used") or primary_gpu)
+                return {"ok": False, "error": "Colab MiniMax-H3 未返回 MP4 数据"}
+            used_gpu = str(res.get("gpu_used") or req_gpu)
+            reused = f", 复用会话: {res.get('reused_session')}" if res.get("reused_session") else ""
             return {
                 "ok": True,
                 "videos": [f"data:video/mp4;base64,{payload['video_b64']}"],
-                "text": f"InfiniteTalk 数字人口播完成（GPU: {used_gpu}, 账号: {res.get('email') or 'auto'}）",
+                "text": f"MiniMax-H3 精品数字人口播完成（GPU: {used_gpu}{reused}）",
             }
 
         if mid == "colab/talking-sonic":
@@ -1196,34 +1322,35 @@ def execute_colab_task(kind: str, model_id: str, params: dict[str, Any]) -> dict
                 return {"ok": False, "error": "colab/talking-sonic 需要同时传入 1 张人像图（image/images）与驱动音频（reference_audio/audio）"}
             img_b64, img_ext = _load_media_b64(str(imgs[0]), default_ext=".png", max_mb=20)
             aud_b64, aud_ext = _load_media_b64(ref_audio, default_ext=".wav", max_mb=25)
+            do_upscale = bool(params.get("upscale", True))
             script = build_talking_sonic_script(
                 img_b64,
                 aud_b64,
                 img_ext=img_ext,
                 aud_ext=aud_ext,
                 fps=int(params.get("fps") or 25),
+                upscale=do_upscale,
             )
-            req_gpu = str(params.get("gpu") or "").strip().upper()
-            primary_gpu = req_gpu or "L4"
-            fallbacks = () if req_gpu else ("T4",)
+            req_gpu = str(params.get("gpu") or "").strip().upper() or "T4"
             res = client.run_script(
                 script,
-                gpu=primary_gpu,
+                gpu=req_gpu,
                 timeout=600.0,
                 email=email,
                 high_mem=bool(params.get("high_mem", False)),
-                fallback_gpus=fallbacks,
+                fallback_gpus=(),
             )
             if not res.get("ok"):
                 return {"ok": False, "error": str(res.get("error") or "Colab Sonic 数字人生成失败")}
             payload = extract_json_payload(str(res.get("output") or ""))
             if not payload or not payload.get("video_b64"):
                 return {"ok": False, "error": "Colab Sonic 未返回 MP4 数据"}
-            used_gpu = str(res.get("gpu_used") or primary_gpu)
+            used_gpu = str(res.get("gpu_used") or req_gpu)
+            eng = str(payload.get("engine") or "sonic")
             return {
                 "ok": True,
                 "videos": [f"data:video/mp4;base64,{payload['video_b64']}"],
-                "text": f"Sonic 数字人口播完成（GPU: {used_gpu}, 账号: {res.get('email') or 'auto'}）",
+                "text": f"Sonic 数字人口播完成（引擎: {eng}, GPU: {used_gpu}）",
             }
 
         return {"ok": False, "error": f"不支持的 Colab 异步模型: {model_id}"}

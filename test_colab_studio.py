@@ -19,6 +19,7 @@ class _FakeColabClient:
         email: str = "",
         high_mem: bool = False,
         fallback_gpus=None,
+        reuse_existing: bool = True,
     ):
         self.calls.append({
             "script": script,
@@ -27,6 +28,7 @@ class _FakeColabClient:
             "email": email,
             "high_mem": high_mem,
             "fallback_gpus": tuple(fallback_gpus or ()),
+            "reuse_existing": reuse_existing,
         })
         encoded = json.dumps(self.payload, ensure_ascii=False)
         return {
@@ -56,7 +58,7 @@ class ColabStudioTests(unittest.TestCase):
             "colab/music-acestep",
             "colab/sdxl-lightning",
             "colab/ltx-video",
-            "colab/talking-infinitetalk",
+            "colab/talking-minimax-h3",
             "colab/talking-sonic",
         ):
             self.assertIn(expected, ids)
@@ -199,6 +201,7 @@ class ColabStudioTests(unittest.TestCase):
                 workspace_dir=td,
                 emails_getter=lambda: ["free@gmail.com", "paid@gmail.com"],
             )
+            self.assertEqual(client._build_env().get("COLAB_CLI_ASSIGN_RETRIES"), "0")
             client._save_account_token("free@gmail.com", '{"token":"' + "a" * 30 + '"}')
             client._save_account_token("paid@gmail.com", '{"token":"' + "b" * 30 + '"}')
             client._per_account = {
@@ -209,10 +212,29 @@ class ColabStudioTests(unittest.TestCase):
             self.assertEqual(client.pick_best_account(require_cu=True), "paid@gmail.com")
             self.assertEqual(client.pick_best_account(require_cu=True, preferred_email="free@gmail.com"), "free@gmail.com")
 
-            # A100 503 -> L4 503 -> T4 成功，且 L4 不传 --high-mem，A100/T4 传 --high-mem
+            # 1) 优先复用网页端已连好的在线 A100 会话，直接走 exec 不走 run/assign
+            exec_calls: list[list[str]] = []
+
+            def fake_run_reuse(email: str, args: list[str], timeout: float = 25.0):
+                exec_calls.append(list(args))
+                if args == ["sessions"]:
+                    return 0, "NAME  GPU  STATUS\nweb-a100-1  A100  running\n"
+                if args[0] == "exec":
+                    return 0, "OK_REUSED_A100"
+                return 1, "unexpected"
+
+            with mock.patch.object(client, "_run_for_account", side_effect=fake_run_reuse):
+                res_reuse = client.run_script("print('hi')", gpu="A100", reuse_existing=True)
+            self.assertTrue(res_reuse["ok"])
+            self.assertEqual(res_reuse["reused_session"], "web-a100-1")
+            self.assertEqual(exec_calls[1][0], "exec")
+
+            # 2) 无在线会话时：A100 503 -> L4 503 -> T4 成功，且 L4 省略 --high-mem
             invoked: list[tuple[str, list[str]]] = []
 
             def fake_run_for_account(email: str, args: list[str], timeout: float = 25.0):
+                if args == ["sessions"]:
+                    return 0, "[colab] No active sessions found on server."
                 invoked.append((email, list(args)))
                 if "A100" in args:
                     return 1, "503 Service Unavailable"
@@ -241,27 +263,35 @@ class ColabStudioTests(unittest.TestCase):
         tiny_png = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nFAKEPNG").decode("ascii")
         tiny_wav = "data:audio/wav;base64," + base64.b64encode(b"RIFF____WAVEfmt ").decode("ascii")
 
+        # 0. upscale-rife 脚本已升级为 spandrel RealESRGAN_x2plus（不再依赖 basicsr）
+        up_script = colab_studio.build_upscale_rife_script(base64.b64encode(b"MP4").decode("ascii"))
+        self.assertIn("spandrel", up_script)
+        self.assertIn("RealESRGAN_x2plus.pth", up_script)
+        self.assertNotIn("basicsr", up_script)
+
         # 1. 参数校验：缺少参考音频返回错误
-        fake_it = _FakeColabClient({"video_b64": base64.b64encode(b"IT_MP4").decode("ascii")})
-        colab_studio.set_colab_client(fake_it)
-        bad_res = colab_studio.execute_colab_task("video", "colab/talking-infinitetalk", {"images": [tiny_png]})
+        fake_h3 = _FakeColabClient({"video_b64": base64.b64encode(b"H3_MP4").decode("ascii"), "engine": "minimax-h3"})
+        colab_studio.set_colab_client(fake_h3)
+        bad_res = colab_studio.execute_colab_task("video", "colab/talking-minimax-h3", {"images": [tiny_png]})
         self.assertFalse(bad_res["ok"])
         self.assertIn("驱动音频", bad_res["error"])
 
-        # 2. InfiniteTalk 单元测试（默认 A100 + high_mem=True + fallback L4）
-        r_it = colab_studio.execute_colab_task(
+        # 2. MiniMax-H3 单元测试（默认 A100 + high_mem=True + reuse_existing=True + /free 防 OOM + AUTOGROW）
+        r_h3 = colab_studio.execute_colab_task(
             "video",
-            "colab/talking-infinitetalk",
+            "colab/talking-minimax-h3",
             {"images": [tiny_png], "reference_audio": tiny_wav, "prompt": "natural talking"},
         )
-        self.assertTrue(r_it["ok"])
-        self.assertTrue(r_it["videos"][0].startswith("data:video/mp4;base64,"))
-        self.assertEqual(fake_it.calls[0]["gpu"], "A100")
-        self.assertTrue(fake_it.calls[0]["high_mem"])
-        self.assertEqual(fake_it.calls[0]["fallback_gpus"], ("L4",))
+        self.assertTrue(r_h3["ok"])
+        self.assertTrue(r_h3["videos"][0].startswith("data:video/mp4;base64,"))
+        self.assertEqual(fake_h3.calls[0]["gpu"], "A100")
+        self.assertTrue(fake_h3.calls[0]["high_mem"])
+        self.assertTrue(fake_h3.calls[0]["reuse_existing"])
+        self.assertIn('api_post("/free"', fake_h3.calls[0]["script"])
+        self.assertIn("AUTOGROW", fake_h3.calls[0]["script"])
 
-        # 3. Sonic 单元测试（默认 L4 + fallback T4）
-        fake_sn = _FakeColabClient({"video_b64": base64.b64encode(b"SONIC_MP4").decode("ascii")})
+        # 3. Sonic 单元测试（默认 T4 秒开 + 内置 spandrel 2x 超分）
+        fake_sn = _FakeColabClient({"video_b64": base64.b64encode(b"SONIC_MP4").decode("ascii"), "engine": "sonic+spandrel"})
         colab_studio.set_colab_client(fake_sn)
         r_sn = colab_studio.execute_colab_task(
             "video",
@@ -269,13 +299,13 @@ class ColabStudioTests(unittest.TestCase):
             {"images": [tiny_png], "reference_audio": tiny_wav},
         )
         self.assertTrue(r_sn["ok"])
-        self.assertEqual(fake_sn.calls[0]["gpu"], "L4")
-        self.assertEqual(fake_sn.calls[0]["fallback_gpus"], ("T4",))
+        self.assertEqual(fake_sn.calls[0]["gpu"], "T4")
+        self.assertIn("spandrel", fake_sn.calls[0]["script"])
 
         # 4. 端到端测试：通过 v1_gateway.create_task("video", ...) + get_task 完整走完 /v1/videos 链路
         bad_req = v1_gateway.create_task(
             "video",
-            {"model": "colab/talking-infinitetalk", "prompt": "no image"},
+            {"model": "colab/talking-minimax-h3", "prompt": "no image"},
             [],
             lambda _: "",
         )
