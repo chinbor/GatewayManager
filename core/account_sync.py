@@ -243,6 +243,42 @@ def _cdp_collect_cookies(port: int) -> list[dict[str, Any]]:
         cdp.close()
 
 
+_VIDS_EDITOR_URL_RE = re.compile(r"https://docs\.google\.com/videos/(?:u/\d+/)?d/[A-Za-z0-9_-]+/edit")
+
+
+def _cdp_find_vids_editor_url(port: int, auto_create: bool = False) -> str:
+    """从运行中 Chrome 的 CDP 标签页提取 Google Vids /edit 链接；未找到且允许时自动访问 /videos/create 新建空白文档。"""
+    if port <= 0:
+        return ""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _scan() -> str:
+        try:
+            with opener.open(f"http://127.0.0.1:{port}/json", timeout=3) as resp:
+                tabs = json.loads(resp.read().decode("utf-8", errors="replace"))
+            for tab in tabs or []:
+                m = _VIDS_EDITOR_URL_RE.search(str(tab.get("url") or ""))
+                if m:
+                    return m.group(0)
+        except Exception:
+            pass
+        return ""
+
+    found = _scan()
+    if found or not auto_create:
+        return found
+    try:
+        _cdp_open_tabs(port, ["https://docs.google.com/videos/create"])
+        for _ in range(12):
+            time.sleep(1.0)
+            found = _scan()
+            if found:
+                return found
+    except Exception:
+        pass
+    return ""
+
+
 def _cdp_close_browser(port: int) -> None:
     """优先通过 CDP 优雅关闭无头 Chrome，确保 Cookie SQLite 正常落盘。"""
     if port <= 0:
@@ -1109,11 +1145,26 @@ class AccountSyncManager:
             pass
         return ""
 
+    def _vids_account_exists(self, email: str) -> bool:
+        db_p = gateway_path(self.workspace_dir, "Vids2API", "data", "vids2api.db")
+        if not os.path.isfile(db_p):
+            return False
+        try:
+            conn = sqlite3.connect(db_p, timeout=2)
+            try:
+                row = conn.execute("SELECT 1 FROM accounts WHERE LOWER(email) = ? LIMIT 1", (email.strip().lower(),)).fetchone()
+                return bool(row)
+            finally:
+                conn.close()
+        except Exception:
+            return False
+
     def _push_to_vids2api(
         self,
         email: str,
         cookies: list[dict[str, Any]],
         proxy: str = "",
+        editor_url: str = "",
     ) -> tuple[bool, str]:
         """将 Google Cookie 推送到内置 Vids2API (:8687)——已存在账号自动替换 Cookie 续登，新账号自动发现 Vids 文档导入。"""
         google_cookies = [
@@ -1185,13 +1236,13 @@ class AccountSyncManager:
             except Exception as e:
                 return False, f"Vids2API: 续签异常 ({e})"
 
-        # 2. 新账号：自动发现现有 Vids 文档链接后导入
-        editor_url = self._discover_vids_editor_url(google_cookies, proxy)
-        if not editor_url:
-            return False, "Vids2API: 未找到 Vids 文档（请在该号浏览器打开 docs.google.com/videos 新建 1 个空白文档后再点同步）"
+        # 2. 新账号：优先使用从 Chrome CDP 捕获到的 editor_url，否则回退扫描首页
+        eff_editor_url = (editor_url or "").strip() or self._discover_vids_editor_url(google_cookies, proxy)
+        if not eff_editor_url:
+            return False, "Vids2API: 未找到 Vids 文档（请在该号浏览器打开 docs.google.com/videos/create 后再点同步）"
         try:
             imp_payload = {
-                "editor_url": editor_url,
+                "editor_url": eff_editor_url,
                 "cookies": cookies_json,
                 "remark": email,
                 "proxy_url": proxy,
@@ -1295,11 +1346,14 @@ class AccountSyncManager:
             need_profile_cookies = sync_f2 or sync_fm or sync_vids or alive or ((sync_ai or sync_gm) and has_profile and not is_auto_heal)
             temp_proc: subprocess.Popen[Any] | None = None
             headless_port = 0
+            vids_editor_url = ""
             if need_profile_cookies:
                 try:
                     if alive:
                         raw_cookies = _cdp_collect_cookies(headed_port)
                         cookies = _normalize_chrome_cookies(raw_cookies)
+                        if sync_vids:
+                            vids_editor_url = _cdp_find_vids_editor_url(headed_port, auto_create=not self._vids_account_exists(key))
                     elif has_profile:
                         urls: list[str] = []
                         if sync_f2 or sync_ai or sync_gm:
@@ -1348,6 +1402,8 @@ class AccountSyncManager:
                             _cdp_open_tabs(port, urls[1:])
                         # 等待页面脚本完成静默 Cookie / 会话续签
                         time.sleep(6.0)
+                        if sync_vids:
+                            vids_editor_url = _cdp_find_vids_editor_url(port, auto_create=not self._vids_account_exists(key))
                         raw_cookies = _cdp_collect_cookies(port)
                         cookies = _normalize_chrome_cookies(raw_cookies)
                     elif sync_f2 or sync_fm:
@@ -1396,7 +1452,7 @@ class AccountSyncManager:
                 if not ok_fm:
                     all_ok = False
             if sync_vids:
-                ok_vids, msg_vids = self._push_to_vids2api(key, cookies or [], proxy=proxy)
+                ok_vids, msg_vids = self._push_to_vids2api(key, cookies or [], proxy=proxy, editor_url=vids_editor_url)
                 results.append(msg_vids)
                 if not ok_vids:
                     all_ok = False
