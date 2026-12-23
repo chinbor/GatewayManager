@@ -764,6 +764,25 @@ let stateData = null;
     },
   };
 
+  function syncThemeBtn() {
+    const btn = document.getElementById('btnThemeToggle');
+    if (!btn) return;
+    const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
+    btn.textContent = isDark ? '☀️' : '🌙';
+    btn.title = isDark ? '当前：午夜棱镜暗色（点此切为冰晶浅色）' : '当前：冰晶浅色（点此切为午夜棱镜暗色）';
+  }
+
+  function toggleTheme() {
+    const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+    const next = cur === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    try { localStorage.setItem('prismgate_theme', next); } catch (e) {}
+    syncThemeBtn();
+    toast(next === 'dark' ? '已切换为 Obsidian Prism 午夜棱镜暗色' : '已切换为 Crystal Daylight 冰晶浅色');
+  }
+
+  syncThemeBtn();
+
   function toggleOpsMenu(ev) {
     if (ev) ev.stopPropagation();
     const dd = document.getElementById('opsDropdown');

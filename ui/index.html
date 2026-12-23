@@ -1,10 +1,13 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>PrismGate · 棱镜网关</title>
-<link rel="stylesheet" href="/style.css?v=20261223pro" />
+<script>
+(function(){try{var t=localStorage.getItem('prismgate_theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t);}}catch(e){}})();
+</script>
+<link rel="stylesheet" href="/style.css?v=20261223theme" />
 </head>
 <body>
 
@@ -23,6 +26,7 @@
       <button class="btn btn-primary" id="btnV1Gateway" onclick="openV1Gateway()" title="查看聚合网关的接入地址、API Key、可用端点与模型清单">🔌 聚合网关</button>
       <button class="btn" id="btnAlertSettings" onclick="openAlertSettingsModal()" title="配置代理、开机自启、崩溃自愈、后台密码与预警阈值">⚙ 设置</button>
       <button class="btn" id="btnPreflight" onclick="openPreflightModal()" title="检查内置 Python 运行时、全部网关文件、Chrome、代理与端口状态">🧪 自检</button>
+      <button class="btn btn-icon" id="btnThemeToggle" onclick="toggleTheme()" title="切换午夜棱镜暗色 / 冰晶浅色主题">☀️</button>
       <div class="ops-menu-wrap" id="opsMenuWrap">
         <button class="btn" id="btnOpsMenu" onclick="toggleOpsMenu(event)" title="启停全部、过期巡检、低速体检、清理日志与新手引导">🛠 运维 ▾</button>
         <div class="ops-dropdown" id="opsDropdown">
@@ -553,6 +557,6 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
   </div>
 </div>
 
-<script src="/app.js?v=20261223pro"></script>
+<script src="/app.js?v=20261223theme"></script>
 </body>
 </html>
