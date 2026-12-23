@@ -102,16 +102,17 @@ class TestAccountSyncAutoHeal(unittest.TestCase):
             patch.object(self.mgr, "_push_to_gemini2api", side_effect=lambda *a, **kw: (touched.append("gm") or (True, "gm"))),
             patch.object(self.mgr, "_push_to_flow2api", side_effect=lambda *a, **kw: (touched.append("f2") or (True, "f2"))),
             patch.object(self.mgr, "_push_to_flowmusic2api", side_effect=lambda *a, **kw: (touched.append("fm") or (True, "fm"))),
+            patch.object(self.mgr, "_push_to_vids2api", side_effect=lambda *a, **kw: (touched.append("vids") or (True, "vids"))),
         ):
             ok, _ = self.mgr.sync_account("a@gmail.com", is_auto_heal=True)
             self.assertTrue(ok)
             self.assertEqual(touched, ["f2", "fm"])
 
-            # 手动同步时（is_auto_heal=False）才四端一起同步
+            # 手动同步时（is_auto_heal=False）才五端一起同步
             touched.clear()
             ok2, _ = self.mgr.sync_account("a@gmail.com", is_auto_heal=False)
             self.assertTrue(ok2)
-            self.assertEqual(touched, ["ai", "gm", "f2", "fm"])
+            self.assertEqual(touched, ["ai", "gm", "f2", "fm", "vids"])
 
     def test_targeted_auto_heal_only_syncs_bad_email_and_gateway(self) -> None:
         done = threading.Event()

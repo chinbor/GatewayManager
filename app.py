@@ -705,10 +705,12 @@ def _background_monitor_loop() -> None:
             fm_acc = _ACCOUNT_CACHE.get("flowmusic2api") or {}
             ai_acc = _ACCOUNT_CACHE.get("aistudio2api") or {}
             gm_acc = _ACCOUNT_CACHE.get("gemini2api") or {}
+            vids_acc = _ACCOUNT_CACHE.get("vids2api") or {}
             f2_running = bool((_RUNTIME_CACHE.get("flow2api") or {}).get("running"))
             fm_running = bool((_RUNTIME_CACHE.get("flowmusic2api") or {}).get("running"))
             ai_running = bool((_RUNTIME_CACHE.get("aistudio2api") or {}).get("running"))
             gm_running = bool((_RUNTIME_CACHE.get("gemini2api") or {}).get("running"))
+            vids_running = bool((_RUNTIME_CACHE.get("vids2api") or {}).get("running"))
             bad_emails_by_service: dict[str, list[str]] = {}
             if f2_running and f2_acc.get("bad_emails"):
                 bad_emails_by_service["flow2api"] = list(f2_acc["bad_emails"])
@@ -718,6 +720,8 @@ def _background_monitor_loop() -> None:
                 bad_emails_by_service["aistudio2api"] = list(ai_acc["bad_emails"])
             if gm_running and gm_acc.get("bad_emails"):
                 bad_emails_by_service["gemini2api"] = list(gm_acc["bad_emails"])
+            if vids_running and vids_acc.get("bad_emails"):
+                bad_emails_by_service["vids2api"] = list(vids_acc["bad_emails"])
             _ACCOUNT_SYNC.trigger_auto_heal_if_needed(
                 flow2api_bad=f2_running and f2_acc.get("state") in ("warn", "err"),
                 flowmusic_bad=fm_running and fm_acc.get("state") in ("warn", "err"),

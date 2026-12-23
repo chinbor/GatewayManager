@@ -34,6 +34,7 @@ from core.config import gateway_path
 AUTO_HEAL_COOLDOWN_SEC = 3600  # 单账号自动急救冷却 60 分钟
 FLOW_URL = "https://flow.google.com/projects"
 FLOWMUSIC_URL = "https://www.flowmusic.app/"
+VIDS_URL = "https://docs.google.com/videos/u/0/"
 
 CHROME_CANDIDATES = (
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -550,6 +551,7 @@ class AccountSyncManager:
                     "sync_gemini2api": bool(acc.get("sync_gemini2api", True)),
                     "sync_flow2api": bool(acc.get("sync_flow2api", True)),
                     "sync_flowmusic2api": bool(acc.get("sync_flowmusic2api", True)),
+                    "sync_vids2api": bool(acc.get("sync_vids2api", True)),
                     "auto_heal": bool(acc.get("auto_heal", True)),
                     "proxy_url": str(acc.get("proxy_url") or ""),
                     "profile_ready": os.path.isdir(pdir) and bool(os.listdir(pdir)) if os.path.isdir(pdir) else False,
@@ -583,6 +585,7 @@ class AccountSyncManager:
                     "sync_gemini2api": bool(payload.get("sync_gemini2api", True)),
                     "sync_flow2api": bool(payload.get("sync_flow2api", True)),
                     "sync_flowmusic2api": bool(payload.get("sync_flowmusic2api", True)),
+                    "sync_vids2api": bool(payload.get("sync_vids2api", True)),
                     "auto_heal": bool(payload.get("auto_heal", True)),
                     "proxy_url": str(payload.get("proxy_url") or "").strip(),
                     "last_sync_at": 0,
@@ -601,6 +604,8 @@ class AccountSyncManager:
                     acc["sync_flow2api"] = bool(payload["sync_flow2api"])
                 if "sync_flowmusic2api" in payload:
                     acc["sync_flowmusic2api"] = bool(payload["sync_flowmusic2api"])
+                if "sync_vids2api" in payload:
+                    acc["sync_vids2api"] = bool(payload["sync_vids2api"])
                 if "auto_heal" in payload:
                     acc["auto_heal"] = bool(payload["auto_heal"])
                 if "proxy_url" in payload:
@@ -644,6 +649,8 @@ class AccountSyncManager:
                 urls.append(FLOW_URL)
             if acc.get("sync_flowmusic2api", True):
                 urls.append(FLOWMUSIC_URL)
+            if acc.get("sync_vids2api", True):
+                urls.append(VIDS_URL)
             if not urls:
                 urls = [FLOW_URL]
 
@@ -1067,6 +1074,145 @@ class AccountSyncManager:
         except Exception as e:
             return False, f"Gemini2API 异常: {e}"
 
+    def _discover_vids_editor_url(self, cookies: list[dict[str, Any]], proxy: str) -> str:
+        """从 Google Vids 首页自动发现该账号已有的 Vids 文档编辑链接。"""
+        cookie_hdr = "; ".join(
+            f"{c['name']}={c['value']}"
+            for c in cookies
+            if c.get("name") and c.get("value") and ("google.com" in str(c.get("domain") or "").lower())
+        )
+        if not cookie_hdr:
+            return ""
+        handlers = [urllib.request.ProxyHandler({"http": proxy, "https": proxy})] if proxy else []
+        opener = urllib.request.build_opener(*handlers)
+        req = urllib.request.Request(
+            "https://docs.google.com/videos/?authuser=0",
+            headers={
+                "Cookie": cookie_hdr,
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            },
+        )
+        try:
+            with opener.open(req, timeout=20) as resp:
+                html = resp.read().decode("utf-8", errors="ignore")
+            m = re.search(r"https://docs\.google\.com(/videos/(?:u/\d+/)?d/[A-Za-z0-9_-]+/edit)", html)
+            if m:
+                return f"https://docs.google.com{m.group(1)}"
+            m2 = re.search(r"(/videos/(?:u/\d+/)?d/[A-Za-z0-9_-]+/edit)", html)
+            if m2:
+                return f"https://docs.google.com{m2.group(1)}"
+            m3 = re.search(r'["\'](/videos/(?:u/\d+/)?d/[A-Za-z0-9_-]+)["\']', html)
+            if m3:
+                return f"https://docs.google.com{m3.group(1)}/edit"
+        except Exception:
+            pass
+        return ""
+
+    def _push_to_vids2api(
+        self,
+        email: str,
+        cookies: list[dict[str, Any]],
+        proxy: str = "",
+    ) -> tuple[bool, str]:
+        """将 Google Cookie 推送到内置 Vids2API (:8687)——已存在账号自动替换 Cookie 续登，新账号自动发现 Vids 文档导入。"""
+        google_cookies = [
+            {
+                "name": str(c.get("name") or ""),
+                "value": str(c.get("value") or ""),
+                "domain": str(c.get("domain") or ".google.com"),
+                "path": str(c.get("path") or "/"),
+            }
+            for c in (cookies or [])
+            if c.get("name") and c.get("value") and ("google.com" in str(c.get("domain") or "").lower())
+        ]
+        if not google_cookies:
+            return False, "Vids2API: 未提取到 Google Cookie，请先完成登录"
+
+        admin_token = self.admin_token_getter("vids2api") if self.admin_token_getter else ""
+        if not admin_token:
+            return False, "Vids2API: 未获取到后台管理员令牌（请确认 Vids2API 已启动）"
+
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        headers = {
+            "Authorization": f"Bearer {admin_token}",
+            "Content-Type": "application/json",
+        }
+        cookies_json = json.dumps(google_cookies, ensure_ascii=False)
+
+        # 1. 查询已有账号列表，若已存在则走 replace-cookies 无感续登
+        existing_id: int | None = None
+        existing_active = True
+        try:
+            req_list = urllib.request.Request("http://127.0.0.1:8687/api/accounts", headers=headers, method="GET")
+            with opener.open(req_list, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            for item in (data.get("data") or []):
+                if str(item.get("email") or "").strip().lower() == email.lower():
+                    existing_id = int(item["id"])
+                    existing_active = bool(item.get("is_active", True))
+                    break
+        except Exception as e:
+            return False, f"Vids2API: 连接 :8687 失败 ({e})"
+
+        if existing_id is not None:
+            try:
+                body = json.dumps({"cookies": cookies_json}, ensure_ascii=False).encode("utf-8")
+                req_rep = urllib.request.Request(
+                    f"http://127.0.0.1:8687/api/accounts/{existing_id}/replace-cookies",
+                    data=body,
+                    headers=headers,
+                    method="POST",
+                )
+                with opener.open(req_rep, timeout=30) as resp:
+                    resp.read()
+                if not existing_active:
+                    try:
+                        req_en = urllib.request.Request(
+                            f"http://127.0.0.1:8687/api/accounts/{existing_id}/enable",
+                            data=b"{}",
+                            headers=headers,
+                            method="POST",
+                        )
+                        with opener.open(req_en, timeout=10) as resp:
+                            resp.read()
+                    except Exception:
+                        pass
+                return True, "Vids2API: 已自动续签 Cookie"
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode("utf-8", errors="replace")[:140]
+                return False, f"Vids2API: 续签失败 (HTTP {e.code} {detail})"
+            except Exception as e:
+                return False, f"Vids2API: 续签异常 ({e})"
+
+        # 2. 新账号：自动发现现有 Vids 文档链接后导入
+        editor_url = self._discover_vids_editor_url(google_cookies, proxy)
+        if not editor_url:
+            return False, "Vids2API: 未找到 Vids 文档（请在该号浏览器打开 docs.google.com/videos 新建 1 个空白文档后再点同步）"
+        try:
+            imp_payload = {
+                "editor_url": editor_url,
+                "cookies": cookies_json,
+                "remark": email,
+                "proxy_url": proxy,
+                "image_enabled": True,
+                "video_enabled": True,
+                "speech_enabled": True,
+            }
+            req_imp = urllib.request.Request(
+                "http://127.0.0.1:8687/api/accounts/import",
+                data=json.dumps(imp_payload, ensure_ascii=False).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with opener.open(req_imp, timeout=35) as resp:
+                resp.read()
+            return True, "Vids2API: 已自动发现 Vids 文档并导入账号"
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", errors="replace")[:160]
+            return False, f"Vids2API: 导入失败 (HTTP {e.code} {detail})"
+        except Exception as e:
+            return False, f"Vids2API: 导入异常 ({e})"
+
     def sync_account(
         self,
         email: str,
@@ -1087,11 +1233,13 @@ class AccountSyncManager:
                 sync_gm = ("gemini2api" in only_targets) and bool(acc.get("sync_gemini2api", True))
                 sync_f2 = ("flow2api" in only_targets) and bool(acc.get("sync_flow2api", True))
                 sync_fm = ("flowmusic2api" in only_targets) and bool(acc.get("sync_flowmusic2api", True))
+                sync_vids = ("vids2api" in only_targets) and bool(acc.get("sync_vids2api", True))
             else:
                 sync_ai = (not is_auto_heal) and bool(acc.get("sync_aistudio2api", True))
                 sync_gm = (not is_auto_heal) and bool(acc.get("sync_gemini2api", True))
                 sync_f2 = bool(acc.get("sync_flow2api", True))
                 sync_fm = bool(acc.get("sync_flowmusic2api", True))
+                sync_vids = (not is_auto_heal) and bool(acc.get("sync_vids2api", True))
             proxy = str(acc.get("proxy_url") or "").strip() or self.default_proxy_url
             now = time.time()
             if is_auto_heal:
@@ -1101,13 +1249,14 @@ class AccountSyncManager:
                         ("gemini2api", sync_gm),
                         ("flow2api", sync_f2),
                         ("flowmusic2api", sync_fm),
+                        ("vids2api", sync_vids),
                     )
                     if enabled
                 ]
                 if active_targets and all(now < self._get_target_cooldown_until(acc, t) for t in active_targets):
                     return False, f"{key} 处于防风控冷却期内，已跳过自动急救"
 
-        if not (sync_ai or sync_gm or sync_f2 or sync_fm):
+        if not (sync_ai or sync_gm or sync_f2 or sync_fm or sync_vids):
             return False, f"{key} 未勾选任何同步目标"
 
         planned_targets: list[str] = [
@@ -1116,6 +1265,7 @@ class AccountSyncManager:
                 ("gemini2api", sync_gm),
                 ("flow2api", sync_f2),
                 ("flowmusic2api", sync_fm),
+                ("vids2api", sync_vids),
             )
             if enabled
         ]
@@ -1141,7 +1291,7 @@ class AccountSyncManager:
 
             cookies: list[dict[str, Any]] | None = None
             has_profile = os.path.isdir(pdir) and bool(os.listdir(pdir))
-            need_profile_cookies = sync_f2 or sync_fm or alive or ((sync_ai or sync_gm) and has_profile and not is_auto_heal)
+            need_profile_cookies = sync_f2 or sync_fm or sync_vids or alive or ((sync_ai or sync_gm) and has_profile and not is_auto_heal)
             temp_proc: subprocess.Popen[Any] | None = None
             headless_port = 0
             if need_profile_cookies:
@@ -1243,6 +1393,11 @@ class AccountSyncManager:
                 ok_fm, msg_fm = self._push_to_flowmusic2api(key, cookies or [])
                 results.append(msg_fm)
                 if not ok_fm:
+                    all_ok = False
+            if sync_vids:
+                ok_vids, msg_vids = self._push_to_vids2api(key, cookies or [], proxy=proxy)
+                results.append(msg_vids)
+                if not ok_vids:
                     all_ok = False
 
             summary = "；".join(results)
@@ -1350,11 +1505,15 @@ class AccountSyncManager:
                 fm_bad_set = bad_map.get("flowmusic2api") or set()
                 ai_bad_set = bad_map.get("aistudio2api") or set()
                 gm_bad_set = bad_map.get("gemini2api") or set()
+                vids_bad_set = bad_map.get("vids2api") or set()
 
                 if has_profile and acc.get("sync_flow2api", True):
                     if (em in f2_bad_set) or (flow2api_bad and not f2_bad_set):
                         if self._get_target_cooldown_until(acc, "flow2api") <= now:
                             targets.add("flow2api")
+                if has_profile and acc.get("sync_vids2api", True) and em in vids_bad_set:
+                    if self._get_target_cooldown_until(acc, "vids2api") <= now:
+                        targets.add("vids2api")
                 if acc.get("sync_flowmusic2api", True):
                     # FlowMusic2API 优先走后台协议刷新，即使未建 Profile 也可尝试协议续签；
                     # 兼容旧单测：仅在未传 bad_emails_by_service 且走旧标志触发时仍要求 has_profile

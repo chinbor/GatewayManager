@@ -92,6 +92,161 @@ class Vids2ApiIntegrationTests(unittest.TestCase):
             self.assertEqual(vids_gw["username"], "boss")
             self.assertIn(":18993", vids_gw["mode"])
 
+    def test_vids_media_e2e_image_video_speech(self):
+        import base64
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from core import model_tester
+
+        seen_idem_keys: list[str] = []
+        poll_count = {"n": 0}
+
+        class _MockVidsHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_POST(self):
+                idem = self.headers.get("Idempotency-Key", "")
+                seen_idem_keys.append(idem)
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                if self.path == "/v1/images/generations":
+                    resp = {"created": 1, "data": [{"b64_json": base64.b64encode(b"FAKE_JPG").decode("ascii")}]}
+                    raw = json.dumps(resp).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                if self.path == "/v1/audio/speech":
+                    wav = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 32
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/wav")
+                    self.send_header("Content-Length", str(len(wav)))
+                    self.end_headers()
+                    self.wfile.write(wav)
+                    return
+                if self.path == "/v1/videos":
+                    self.assert_mode = body.get("mode")
+                    resp = {"id": "vids_demo123", "status": "generating", "content_url": ""}
+                    raw = json.dumps(resp).encode("utf-8")
+                    self.send_response(202)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_GET(self):
+                if self.path == "/v1/videos/vids_demo123":
+                    poll_count["n"] += 1
+                    resp = {
+                        "id": "vids_demo123",
+                        "status": "completed",
+                        "content_url": "/v1/vids/generations/vids_demo123/content",
+                    }
+                    raw = json.dumps(resp).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                if self.path == "/v1/vids/generations/vids_demo123/content":
+                    mp4 = b"\x00\x00\x00\x18ftypmp42DEMO_MP4"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "video/mp4")
+                    self.send_header("Content-Length", str(len(mp4)))
+                    self.end_headers()
+                    self.wfile.write(mp4)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockVidsHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            services = [{"id": "vids2api", "name": "Vids2API", "port": port}]
+            # 1. vids-image
+            r_img = model_tester.run_model_test(
+                {"service_id": "vids2api", "model": "vids-image", "prompt": "a cat", "aspect_ratio": "16:9"},
+                services,
+                lambda _: "test-key",
+            )
+            self.assertTrue(r_img["ok"], r_img)
+            self.assertTrue(r_img["images"][0].startswith("data:image/jpeg;base64,"))
+
+            # 2. vids-speech
+            r_tts = model_tester.run_model_test(
+                {"service_id": "vids2api", "model": "vids-speech", "prompt": "Hello world", "voice": "Puck"},
+                services,
+                lambda _: "test-key",
+            )
+            self.assertTrue(r_tts["ok"], r_tts)
+            self.assertTrue(r_tts["audios"][0].startswith("data:audio/wav;base64,"))
+
+            # 3. vids-video (202 poll -> completed -> binary download + video_media_id)
+            r_vid = model_tester.run_model_test(
+                {"service_id": "vids2api", "model": "vids-video", "prompt": "ocean sunset", "duration": "5", "aspect_ratio": "16:9"},
+                services,
+                lambda _: "test-key",
+            )
+            self.assertTrue(r_vid["ok"], r_vid)
+            self.assertTrue(r_vid["videos"][0].startswith("data:video/mp4;base64,"))
+            self.assertEqual(r_vid.get("video_media_id"), "vids_demo123")
+            self.assertEqual(poll_count["n"], 1)
+            self.assertEqual(len([k for k in seen_idem_keys if k]), 3)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_account_sync_push_to_vids2api_replaces_existing_and_imports_new(self):
+        from unittest import mock
+        from core.account_sync import AccountSyncManager
+
+        with tempfile.TemporaryDirectory() as td:
+            mgr = AccountSyncManager(
+                manager_dir=td,
+                workspace_dir=td,
+                default_proxy_url="",
+                admin_token_getter=lambda sid: "admin-tok" if sid == "vids2api" else "",
+            )
+            cookies = [{"name": "SID", "value": "abc", "domain": ".google.com", "path": "/"}]
+            calls: list[tuple[str, str]] = []
+
+            class _Resp:
+                def __init__(self, payload: bytes):
+                    self._p = payload
+                def read(self):
+                    return self._p
+                def __enter__(self):
+                    return self
+                def __exit__(self, *a):
+                    return False
+
+            def fake_open(req, timeout=10):
+                calls.append((req.get_method(), req.full_url))
+                if req.full_url.endswith("/api/accounts"):
+                    return _Resp(b'{"data":[{"id":7,"email":"u@gmail.com","is_active":false}]}')
+                return _Resp(b'{"ok":true}')
+
+            class _Opener:
+                def open(self, req, timeout=10):
+                    return fake_open(req, timeout=timeout)
+
+            with mock.patch("urllib.request.build_opener", return_value=_Opener()):
+                ok, msg = mgr._push_to_vids2api("u@gmail.com", cookies)
+            self.assertTrue(ok, msg)
+            self.assertIn("续签", msg)
+            self.assertTrue(any("/api/accounts/7/replace-cookies" in u for _, u in calls))
+            self.assertTrue(any("/api/accounts/7/enable" in u for _, u in calls))
+
 
 if __name__ == "__main__":
     unittest.main()

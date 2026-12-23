@@ -693,6 +693,11 @@ def _probe_vids2api(workspace_dir: str) -> dict[str, Any]:
         return {"state": "warn", "summary": "0 个账号（待导入）", "detail": "请打开 Vids2API 后台导入 Google 账号 Cookie", "total": 0}
     total = len(rows)
     active = sum(1 for r in rows if int(r[1] or 0) == 1 and str(r[2] or "").lower() not in ("banned", "error", "expired"))
+    bad_emails = [
+        str(r[0]).strip().lower()
+        for r in rows
+        if r[0] and (int(r[1] or 0) == 0 or str(r[2] or "").lower() in ("banned", "error", "expired"))
+    ]
     q_img = sum(int(r[3]) for r in rows if r[3] is not None)
     q_vid = sum(int(r[4]) for r in rows if r[4] is not None)
     q_tts = sum(int(r[5]) for r in rows if r[5] is not None)
@@ -700,7 +705,7 @@ def _probe_vids2api(workspace_dir: str) -> dict[str, Any]:
     state = "ok" if active > 0 else "err"
     summary = f"{active}/{total} 在线{quota_note}" if active > 0 else f"0/{total} 可用"
     detail_lines = [f"{r[0] or 'account'}: {r[2] or 'active'}" + (f" ({r[6][:40]})" if r[6] else "") for r in rows[:6]]
-    return {"state": state, "summary": summary, "detail": "\n".join(detail_lines), "total": total, "active": active}
+    return {"state": state, "summary": summary, "detail": "\n".join(detail_lines), "total": total, "active": active, "bad_emails": bad_emails}
 
 
 def _probe_gemini2api(workspace_dir: str) -> dict[str, str]:
