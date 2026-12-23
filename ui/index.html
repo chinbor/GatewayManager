@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>2Api 网关与服务管家</title>
-<link rel="stylesheet" href="/style.css" />
+<link rel="stylesheet" href="/style.css?v=20261223ui2" />
 </head>
 <body>
 
@@ -37,14 +37,32 @@
 
     <div class="top-actions">
       <button class="btn btn-danger" id="btnBatchToggle" onclick="toggleAllRunning()">⏹ 全部停止</button>
-      <button class="btn" id="btnInspect" onclick="inspectAccounts()" title="主动向各网关及上游验证 Cookie/Token 是否过期或限流">🔍 过期巡检</button>
-      <button class="btn" id="btnHealthSweep" onclick="toggleHealthSweep()" title="按 6 秒间隔低速串行测试各运行中网关的代表模型，更新模型健康状态">🩺 低速体检</button>
       <button class="btn" id="btnV1Gateway" onclick="openV1Gateway()" style="border-color:#93c5fd;background:#eff6ff;color:#1d4ed8;font-weight:600;" title="查看聚合网关的接入地址、API Key、可用端点与模型清单">🔌 聚合网关</button>
       <button class="btn" id="btnAdminAuth" onclick="openAdminAuthModal()" title="统一管理全部 6 个网关的后台账号密码与永久免登录">🔐 后台密码</button>
       <button class="btn" id="btnAlertSettings" onclick="openAlertSettingsModal()" title="配置本地代理地址、低额度预警、Cookie 临期提醒与 Colab 自动释放">⚙ 设置</button>
       <button class="btn" id="btnPreflight" onclick="openPreflightModal()" title="检查内置 Python 运行时、全部网关文件、Chrome、代理与端口状态">🧪 自检</button>
-      <button class="btn" id="btnTrimLogs" onclick="trimLogs()" title="单文件超 20MB 自动轮转，点击立即清理大日志">🧹 日志 (0M)</button>
+      <div class="ops-menu-wrap" id="opsMenuWrap">
+        <button class="btn" id="btnOpsMenu" onclick="toggleOpsMenu(event)" title="过期巡检、低速体检与日志清理">🛠 运维 ▾</button>
+        <div class="ops-dropdown" id="opsDropdown">
+          <button class="btn btn-sm" id="btnInspect" onclick="closeOpsMenu();inspectAccounts()" title="主动向各网关及上游验证 Cookie/Token 是否过期或限流">🔍 过期巡检</button>
+          <button class="btn btn-sm" id="btnHealthSweep" onclick="closeOpsMenu();toggleHealthSweep()" title="按 6 秒间隔低速串行测试各运行中网关的代表模型，更新模型健康状态">🩺 低速体检</button>
+          <button class="btn btn-sm" id="btnTrimLogs" onclick="closeOpsMenu();trimLogs()" title="单文件超 20MB 自动轮转，点击立即清理大日志">🧹 日志 (0M)</button>
+        </div>
+      </div>
     </div>
+  </div>
+
+  <!-- 新手首次 3 步快速上手引导条（检测到已有健康网关凭证后自动收起） -->
+  <div class="onboarding-banner" id="onboardingBanner">
+    <div class="onboarding-steps">
+      <strong>👋 首次使用 3 步上手：</strong>
+      <button class="onboarding-step" onclick="openAlertSettingsModal()">① 检查代理（⚙ 设置）</button>
+      <span style="color:#93c5fd;">→</span>
+      <button class="onboarding-step" onclick="openAccountSyncModal()">② 登录 Google 账号（🔑 账号托管）</button>
+      <span style="color:#93c5fd;">→</span>
+      <button class="onboarding-step" onclick="openV1Gateway()">③ 复制 API 地址与 Key（🔌 聚合网关）</button>
+    </div>
+    <button class="btn btn-sm" onclick="dismissOnboardingBanner()" title="暂时隐藏此引导条">✕ 隐藏</button>
   </div>
 
   <!-- 2. 顶部 4 张 KPI 指标卡片 -->
@@ -560,6 +578,6 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
   </div>
 </div>
 
-<script src="/app.js?v=20261223colab2"></script>
+<script src="/app.js?v=20261223ui2"></script>
 </body>
 </html>

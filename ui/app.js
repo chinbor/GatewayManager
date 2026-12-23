@@ -68,6 +68,12 @@ let stateData = null;
     document.getElementById('kpiOnline').textContent = `${d.running_count} / ${d.total_count} 网关在线`;
     document.getElementById('kpiMem').textContent = `工作区网关总内存：${totalMem} MB`;
     document.getElementById('kpiAccounts').textContent = `${okServices} / ${d.total_count} 网关凭证健康`;
+    const obBanner = document.getElementById('onboardingBanner');
+    if (obBanner) {
+      let dismissed = false;
+      try { dismissed = localStorage.getItem('gm_onboarding_dismissed') === '1'; } catch (e) {}
+      obBanner.style.display = (okServices === 0 && !dismissed) ? 'flex' : 'none';
+    }
     const f2Acc = (svcs.find(s => s.id === 'flow2api') || {}).account || {};
     const fmAcc = (svcs.find(s => s.id === 'flowmusic2api') || {}).account || {};
     const colab = d.colab || {};
@@ -781,6 +787,28 @@ let stateData = null;
       code: `# LTX-Video 2B 极速分镜视频检查（对应 /v1/videos model="colab/ltx-video"）\nimport subprocess, sys, torch\nprint("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "diffusers>=0.32.0", "transformers", "accelerate", "sentencepiece", "imageio[ffmpeg]"])\nprint("LTX-Video 2B ready (20~40s storyboard clips on T4)!")`,
     },
   };
+
+  function toggleOpsMenu(ev) {
+    if (ev) ev.stopPropagation();
+    const dd = document.getElementById('opsDropdown');
+    if (dd) dd.classList.toggle('open');
+  }
+
+  function closeOpsMenu() {
+    const dd = document.getElementById('opsDropdown');
+    if (dd) dd.classList.remove('open');
+  }
+
+  function dismissOnboardingBanner() {
+    try { localStorage.setItem('gm_onboarding_dismissed', '1'); } catch (e) {}
+    const ob = document.getElementById('onboardingBanner');
+    if (ob) ob.style.display = 'none';
+  }
+
+  document.addEventListener('click', (ev) => {
+    const wrap = document.getElementById('opsMenuWrap');
+    if (wrap && !wrap.contains(ev.target)) closeOpsMenu();
+  });
 
   function onColabGpuChange() {
     const sel = document.getElementById('colabGpuSelect');
