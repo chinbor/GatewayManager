@@ -58,18 +58,24 @@ let stateData = null;
         ? '⏹ 全部停止'
         : (d.running_count === 0 ? '▶ 全部启动' : `▶ 启动全部 (${d.running_count}/${d.total_count})`);
     }
-    document.getElementById('swAllAutostart').classList.toggle('on', !!d.all_autostart);
-    document.getElementById('swMgrAutostart').classList.toggle('on', !!d.manager_autostart);
-    document.getElementById('swWatchdog').classList.toggle('on', d.watchdog_enabled !== false);
+    const swAll = document.getElementById('swAllAutostart');
+    if (swAll) swAll.classList.toggle('on', !!d.all_autostart);
+    const swMgr = document.getElementById('swMgrAutostart');
+    if (swMgr) swMgr.classList.toggle('on', !!d.manager_autostart);
+    const swWd = document.getElementById('swWatchdog');
+    if (swWd) swWd.classList.toggle('on', d.watchdog_enabled !== false);
 
     const logBtn = document.getElementById('btnTrimLogs');
     if (logBtn) logBtn.textContent = `🧹 日志 (${d.total_log_mb || 0}M)`;
 
-    document.getElementById('kpiOnline').textContent = `${d.running_count} / ${d.total_count} 网关在线`;
-    document.getElementById('kpiMem').textContent = `工作区网关总内存：${totalMem} MB`;
-    document.getElementById('kpiAccounts').textContent = `${okServices} / ${d.total_count} 网关凭证健康`;
+    const kpiOnlineEl = document.getElementById('kpiOnline');
+    if (kpiOnlineEl) kpiOnlineEl.textContent = `${d.running_count} / ${d.total_count} 网关在线`;
+    const kpiMemEl = document.getElementById('kpiMem');
+    if (kpiMemEl) kpiMemEl.textContent = `${totalMem} MB`;
+    const kpiAccEl = document.getElementById('kpiAccounts');
+    if (kpiAccEl) kpiAccEl.textContent = `${okServices} / ${d.total_count} 网关凭证健康`;
     const obBanner = document.getElementById('onboardingBanner');
-    if (obBanner) {
+    if (obBanner && !window._onboardingForcePreview) {
       let dismissed = false;
       try { dismissed = localStorage.getItem('gm_onboarding_dismissed') === '1'; } catch (e) {}
       obBanner.style.display = (okServices === 0 && !dismissed) ? 'flex' : 'none';
@@ -80,21 +86,28 @@ let stateData = null;
     const f2Pts = typeof f2Acc.credits === 'number' ? `${f2Acc.credits}分` : '--';
     const fmPts = typeof fmAcc.credits === 'number' ? `${fmAcc.credits}分` : '--';
     const cuTxt = colab.total_cu_text ? ` · Colab ${colab.total_cu_text}` : '';
-    document.getElementById('kpiCredits').textContent = `Flow ${f2Pts} · Music ${fmPts}${cuTxt}`;
-    document.getElementById('kpiWatchdog').textContent = d.watchdog_enabled !== false
-      ? `守护开启 · 自愈 ${d.total_watchdog_restarts || 0} 次`
-      : '崩溃自愈已关闭';
-    document.getElementById('kpiAutostart').textContent = `开机自启：${d.autostart_count || 0} / ${d.total_count} 个网关已开启`;
+    const kpiCreditsEl = document.getElementById('kpiCredits');
+    if (kpiCreditsEl) kpiCreditsEl.textContent = `Flow ${f2Pts} · Music ${fmPts}${cuTxt}`;
+    const kpiWdEl = document.getElementById('kpiWatchdog');
+    if (kpiWdEl) {
+      kpiWdEl.textContent = d.watchdog_enabled !== false
+        ? `守护开启 · 自愈 ${d.total_watchdog_restarts || 0} 次`
+        : '崩溃自愈已关闭';
+    }
+    const kpiAutoEl = document.getElementById('kpiAutostart');
+    if (kpiAutoEl) kpiAutoEl.textContent = `开机自启：${d.autostart_count || 0} / ${d.total_count} 个网关已开启`;
     const kpiModelsEl = document.getElementById('kpiModels');
     if (kpiModelsEl) {
-      kpiModelsEl.textContent = d.model_total > 0 ? `${d.model_total} 个可用模型` : '模型统计中...';
+      kpiModelsEl.textContent = d.model_total > 0 ? `${d.model_total} 个可用` : '统计中...';
     }
     const cats = d.models_by_category || {};
     const catSummary = Object.keys(cats).length
       ? `文${cats.text || 0}/图${cats.image || 0}/视${cats.video || 0}/音${(cats.music || 0) + (cats.audio || 0)}`
       : '文/图/视频/音乐';
-    document.getElementById('kpiLogSize').textContent = `${catSummary} · 日志共 ${d.total_log_mb || 0} MB`;
-    document.getElementById('lastRefreshTime').textContent = `更新于 ${d.timestamp || ''}`;
+    const kpiLogEl = document.getElementById('kpiLogSize');
+    if (kpiLogEl) kpiLogEl.textContent = `${catSummary} · 日志共 ${d.total_log_mb || 0} MB`;
+    const lastRefEl = document.getElementById('lastRefreshTime');
+    if (lastRefEl) lastRefEl.textContent = `更新于 ${d.timestamp || ''}`;
 
     // 主表格按体系分组渲染：Gemini (AIStudio / Gemini / FlowMusic / Flow / Colab) 与 Muse (Muse2API)
     const renderColabRow = () => {
@@ -241,9 +254,9 @@ let stateData = null;
       return headerRow + groupSvcs.map(renderServiceRow).join('') + (g.extraRowsHtml || '');
     }).join('');
 
-    // 右下栏：按 Gemini / Muse 分组展示账号凭证有效期明细与快捷测试
+    // 右下栏（已精简移除，仅在旧布局存在时兼容渲染）
     const inspector = document.getElementById('inspectorList');
-    inspector.innerHTML = SERVICE_GROUPS.map(g => {
+    if (inspector) inspector.innerHTML = SERVICE_GROUPS.map(g => {
       const groupSvcs = g.ids.map(id => svcMap[id]).filter(Boolean);
       if (!groupSvcs.length) return '';
       const grpHead = `
@@ -800,9 +813,25 @@ let stateData = null;
   }
 
   function dismissOnboardingBanner() {
+    window._onboardingForcePreview = false;
     try { localStorage.setItem('gm_onboarding_dismissed', '1'); } catch (e) {}
     const ob = document.getElementById('onboardingBanner');
     if (ob) ob.style.display = 'none';
+  }
+
+  function toggleOnboardingPreview() {
+    const ob = document.getElementById('onboardingBanner');
+    if (!ob) return;
+    const isShown = ob.style.display === 'flex';
+    if (isShown) {
+      window._onboardingForcePreview = false;
+      ob.style.display = 'none';
+      toast('已隐藏新手引导条');
+    } else {
+      window._onboardingForcePreview = true;
+      ob.style.display = 'flex';
+      toast('已打开新手 3 步引导条预览');
+    }
   }
 
   document.addEventListener('click', (ev) => {

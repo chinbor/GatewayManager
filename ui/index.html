@@ -4,49 +4,33 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>2Api 网关与服务管家</title>
-<link rel="stylesheet" href="/style.css?v=20261223ui2" />
+<link rel="stylesheet" href="/style.css?v=20261223slim" />
 </head>
 <body>
 
 <div class="app-shell">
-  <!-- 1. 顶部操作栏 -->
+  <!-- 1. 极简单行顶栏（只保留最高频 5 入口，低频开关收进「设置」，运维收进下拉菜单） -->
   <div class="topbar">
     <div class="brand">
       <img src="/logo.png" class="brand-logo" alt="logo">
       <h1>2Api 网关与服务管家</h1>
       <span class="status-pill" id="statPill">加载中...</span>
-      <span class="tray-hint">（点右上角 × 最小化到托盘）</span>
+      <span class="tray-hint">（× 最小化到托盘）</span>
     </div>
 
-    <div class="top-switches">
-      <div class="switch-box" onclick="toggleWatchdog()" title="开启后，任何网关意外崩溃退出将在 4 秒内自动拉起并发送托盘通知">
-        <span>崩溃自愈</span>
-        <div class="switch on" id="swWatchdog"></div>
-      </div>
-
-      <div class="switch-box" onclick="toggleAllAutostart()" title="一键开启/关闭全部网关的开机自启">
-        <span>全部网关自启</span>
-        <div class="switch" id="swAllAutostart"></div>
-      </div>
-
-      <div class="switch-box" onclick="toggleManagerAutostart()" title="将本管家加入 Windows 开机自启">
-        <span>管家自启</span>
-        <div class="switch" id="swMgrAutostart"></div>
-      </div>
-    </div>
-
-    <div class="top-actions">
-      <button class="btn btn-danger" id="btnBatchToggle" onclick="toggleAllRunning()">⏹ 全部停止</button>
+    <div class="top-actions" style="margin-left:auto;">
+      <button class="btn" id="btnAccountSyncTop" onclick="openAccountSyncModal()" style="border-color:#a7f3d0;background:#ecfdf5;color:#047857;font-weight:600;" title="一处统一登录 Google 账号并低风险自动同步到 5 个 Google 系网关">🔑 账号托管</button>
       <button class="btn" id="btnV1Gateway" onclick="openV1Gateway()" style="border-color:#93c5fd;background:#eff6ff;color:#1d4ed8;font-weight:600;" title="查看聚合网关的接入地址、API Key、可用端点与模型清单">🔌 聚合网关</button>
-      <button class="btn" id="btnAdminAuth" onclick="openAdminAuthModal()" title="统一管理全部 6 个网关的后台账号密码与永久免登录">🔐 后台密码</button>
-      <button class="btn" id="btnAlertSettings" onclick="openAlertSettingsModal()" title="配置本地代理地址、低额度预警、Cookie 临期提醒与 Colab 自动释放">⚙ 设置</button>
+      <button class="btn" id="btnAlertSettings" onclick="openAlertSettingsModal()" title="配置代理、开机自启、崩溃自愈、后台密码与预警阈值">⚙ 设置</button>
       <button class="btn" id="btnPreflight" onclick="openPreflightModal()" title="检查内置 Python 运行时、全部网关文件、Chrome、代理与端口状态">🧪 自检</button>
       <div class="ops-menu-wrap" id="opsMenuWrap">
-        <button class="btn" id="btnOpsMenu" onclick="toggleOpsMenu(event)" title="过期巡检、低速体检与日志清理">🛠 运维 ▾</button>
+        <button class="btn" id="btnOpsMenu" onclick="toggleOpsMenu(event)" title="启停全部、过期巡检、低速体检、清理日志与新手引导">🛠 运维 ▾</button>
         <div class="ops-dropdown" id="opsDropdown">
+          <button class="btn btn-sm btn-danger" id="btnBatchToggle" onclick="closeOpsMenu();toggleAllRunning()">⏹ 全部停止</button>
           <button class="btn btn-sm" id="btnInspect" onclick="closeOpsMenu();inspectAccounts()" title="主动向各网关及上游验证 Cookie/Token 是否过期或限流">🔍 过期巡检</button>
           <button class="btn btn-sm" id="btnHealthSweep" onclick="closeOpsMenu();toggleHealthSweep()" title="按 6 秒间隔低速串行测试各运行中网关的代表模型，更新模型健康状态">🩺 低速体检</button>
           <button class="btn btn-sm" id="btnTrimLogs" onclick="closeOpsMenu();trimLogs()" title="单文件超 20MB 自动轮转，点击立即清理大日志">🧹 日志 (0M)</button>
+          <button class="btn btn-sm" onclick="closeOpsMenu();toggleOnboardingPreview()" title="在当前窗口切换显示或隐藏 3 步新手引导条">👋 新手引导</button>
         </div>
       </div>
     </div>
@@ -65,43 +49,16 @@
     <button class="btn btn-sm" onclick="dismissOnboardingBanner()" title="暂时隐藏此引导条">✕ 隐藏</button>
   </div>
 
-  <!-- 2. 顶部 4 张 KPI 指标卡片 -->
-  <div class="kpi-grid">
-    <div class="kpi-card">
-      <div class="kpi-left">
-        <span class="kpi-label">网关在线率 & 内存占用</span>
-        <span class="kpi-val" id="kpiOnline">6 / 6 运行中</span>
-        <span class="kpi-sub" id="kpiMem">总内存占用计算中...</span>
-      </div>
-      <div class="kpi-icon" style="background:#ecfdf5;color:#059669;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></div>
-    </div>
-
-    <div class="kpi-card">
-      <div class="kpi-left">
-        <span class="kpi-label">账号池健康度 & 剩余额度</span>
-        <span class="kpi-val" id="kpiAccounts">9 个账号正常</span>
-        <span class="kpi-sub" id="kpiCredits">Flow --分 · Music --分</span>
-      </div>
-      <div class="kpi-icon" style="background:#eff6ff;color:#2563eb;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M11 12l9-9 3 3-2 2-2-2-3 3"/></svg></div>
-    </div>
-
-    <div class="kpi-card">
-      <div class="kpi-left">
-        <span class="kpi-label">崩溃自愈守护 (Watchdog)</span>
-        <span class="kpi-val" id="kpiWatchdog">守护开启 · 0 次自愈</span>
-        <span class="kpi-sub" id="kpiAutostart">开机自启：6 / 6 个网关已开启</span>
-      </div>
-      <div class="kpi-icon" style="background:#fef3c7;color:#d97706;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
-    </div>
-
-    <div class="kpi-card">
-      <div class="kpi-left">
-        <span class="kpi-label">多模态模型池 & 日志体积</span>
-        <span class="kpi-val" id="kpiModels">统计中...</span>
-        <span class="kpi-sub" id="kpiLogSize">文/图/视频/音乐 · 日志共 0 MB</span>
-      </div>
-      <div class="kpi-icon" style="background:#f3e8ff;color:#7c3aed;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></div>
-    </div>
+  <!-- 2. 极简单行摘要条（释放垂直空间给网关主表） -->
+  <div class="summary-strip">
+    <span class="sum-item">💾 内存 <strong id="kpiMem">--</strong></span>
+    <span class="sum-sep">|</span>
+    <span class="sum-item">🪙 额度 <strong id="kpiCredits">--</strong></span>
+    <span class="sum-sep">|</span>
+    <span class="sum-item">⚡ 模型 <strong id="kpiModels">统计中...</strong></span>
+    <span class="sum-sep">|</span>
+    <span class="sum-item">🛡️ 守护 <strong id="kpiWatchdog">--</strong></span>
+    <span style="margin-left:auto;font-size:11.5px;color:var(--muted-2);" id="lastRefreshTime">--:--:--</span>
   </div>
 
   <!-- 3. 中部：5 大 2API 网关控制主表（自适应无横向滚动） -->
@@ -122,9 +79,8 @@
     </table>
   </div>
 
-  <!-- 4. 底部：常驻双栏工作区（实时日志终端 + 账号过期明细与快捷测试） -->
-  <div class="bottom-grid">
-    <!-- 左下：实时日志终端 -->
+  <!-- 4. 底部：全宽实时日志终端（移除与主表重复的右下角凭证明细栏） -->
+  <div class="bottom-grid single-col">
     <div class="panel-card">
       <div class="panel-head">
         <div class="panel-title">
@@ -151,15 +107,6 @@
         <label class="log-opt"><input type="checkbox" id="logAutoScroll" checked> 自动滚动</label>
       </div>
       <pre class="live-log-pre" id="embeddedLogContent">正在加载网关日志...</pre>
-    </div>
-
-    <!-- 右下：账号凭证有效期明细 & 快捷多模态测试 -->
-    <div class="panel-card">
-      <div class="panel-head">
-        <div class="panel-title">🔑 账号凭证有效期明细 & 快捷测试</div>
-        <span style="font-size:11px;color:var(--muted);" id="lastRefreshTime">--:--:--</span>
-      </div>
-      <div class="inspector-body" id="inspectorList"></div>
     </div>
   </div>
 </div>
@@ -530,6 +477,26 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
       <button class="btn btn-sm" onclick="closeModal('alertSettingsModal')">关闭</button>
     </div>
     <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+      <!-- 系统守护与开机自启（从顶栏聚合进设置，保持主界面极简） -->
+      <div style="display:flex;flex-direction:column;gap:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:#334155;">
+          <span>崩溃自愈守护（网关意外退出 4 秒内自动拉起）</span>
+          <div class="switch on" id="swWatchdog" onclick="toggleWatchdog()"></div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:#334155;">
+          <span>全部网关随管家自动启动</span>
+          <div class="switch" id="swAllAutostart" onclick="toggleAllAutostart()"></div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:#334155;">
+          <span>管家加入 Windows 开机自启</span>
+          <div class="switch" id="swMgrAutostart" onclick="toggleManagerAutostart()"></div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #e2e8f0;padding-top:8px;font-size:12.5px;color:#334155;">
+          <span>6 个网关统一后台密码与本机免密登录</span>
+          <button class="btn btn-sm" type="button" onclick="closeModal('alertSettingsModal');openAdminAuthModal()">🔐 管理后台密码</button>
+        </div>
+      </div>
+
       <div style="display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:#334155;">
         <div style="display:flex;align-items:center;justify-content:space-between;">
           <span>本地代理地址（留空表示直连）</span>
@@ -578,6 +545,6 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
   </div>
 </div>
 
-<script src="/app.js?v=20261223ui2"></script>
+<script src="/app.js?v=20261223slim"></script>
 </body>
 </html>

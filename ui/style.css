@@ -191,6 +191,38 @@
     background: #dbeafe;
     border-color: #93c5fd;
   }
+
+  /* 极简单行摘要条（取代 4 张重复 KPI 大卡片） */
+  .summary-strip {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    padding: 7px 14px;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    font-size: 12px;
+    color: var(--muted);
+    box-shadow: var(--shadow-1);
+    flex-shrink: 0;
+  }
+  .summary-strip .sum-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .summary-strip .sum-item strong {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .summary-strip .sum-sep {
+    color: #cbd5e1;
+  }
+  .bottom-grid.single-col {
+    grid-template-columns: 1fr;
+  }
   .top-actions {
     order: 3;
     flex-basis: 100%;
