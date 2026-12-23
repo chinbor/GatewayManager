@@ -698,53 +698,97 @@ let stateData = null;
   const COLAB_PRESETS = {
     gpu_check: {
       gpu: 'T4',
+      model: '',
+      endpoint: '',
       code: `import subprocess, torch\nprint("CUDA available:", torch.cuda.is_available())\nif torch.cuda.is_available():\n    print("GPU:", torch.cuda.get_device_name(0))\nprint(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv"]).decode())`,
     },
     voice_clone: {
       gpu: 'T4',
+      model: 'colab/voice-clone',
+      endpoint: 'POST /v1/audio/speech',
       code: `# 开源语音克隆环境就绪检查（对应 /v1/audio/speech model="colab/voice-clone"）\nimport subprocess, sys\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "f5-tts", "soundfile"])\nprint("F5-TTS installed! Ready for /v1/audio/speech (colab/voice-clone).")`,
+    },
+    talking_sonic: {
+      gpu: 'T4',
+      model: 'colab/talking-sonic',
+      endpoint: 'POST /v1/videos',
+      code: `# T4 3秒秒开全自动数字人口播：Sonic + spandrel RealESRGAN_x2plus 2x 超分\nimport subprocess, sys, torch\nprint("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "spandrel", "opencv-python-headless"])\nprint("Sonic + spandrel RealESRGAN_x2plus ready for /v1/videos (colab/talking-sonic)!")`,
+    },
+    talking_minimax_h3: {
+      gpu: 'A100',
+      model: 'colab/talking-minimax-h3',
+      endpoint: 'POST /v1/videos (需网页端先连 A100)',
+      code: `# 6 模型实测 #1 精品数字人口播（MiniMax-H3 int8_convrot · A100 40GB）\n# 提示：受 colab-cli 老接口 503 限制，请点右上角「📓 A100 Notebook」在网页端连上 A100 后，本地网关会自动复用该会话！\nimport subprocess, urllib.request\nprint(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv"]).decode())\ntry:\n    print("ComfyUI status:", urllib.request.urlopen("http://127.0.0.1:8188/system_stats", timeout=3).status)\nexcept Exception as e:\n    print("ComfyUI 尚未启动，请先在网页端 Notebook 运行 Cell 1-2:", e)`,
     },
     whisper_srt: {
       gpu: 'CPU',
+      model: 'colab/whisper-srt',
+      endpoint: 'POST /v1/audio/transcriptions',
       code: `# 免费 CPU 跑字级 SRT 字幕（对应 /v1/audio/transcriptions model="colab/whisper-srt"）\nimport subprocess, sys\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "faster-whisper"])\nfrom faster_whisper import WhisperModel\nprint("faster-whisper ready (CPU int8 / GPU large-v3-turbo).")`,
     },
     upscale_rife: {
       gpu: 'T4',
-      code: `# AI 视频超分 + 30/60fps 补帧检查（对应 /v1/videos model="colab/upscale-rife"）\nimport subprocess, torch\nprint("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")\nprint(subprocess.check_output(["ffmpeg", "-version"]).decode().splitlines()[0])`,
+      model: 'colab/upscale-rife',
+      endpoint: 'POST /v1/videos',
+      code: `# spandrel + RealESRGAN_x2plus (FP16) AI 真超分检查（绕开 basicsr 兼容坑）\nimport subprocess, sys, torch\nprint("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "spandrel", "opencv-python-headless"])\nprint("spandrel RealESRGAN_x2plus ready for /v1/videos (colab/upscale-rife)!")`,
     },
     foley_sfx: {
       gpu: 'T4',
+      model: 'colab/foley',
+      endpoint: 'POST /v1/audio/tasks',
       code: `# 画面驱动拟音 SFX 环境检查（对应 /v1/audio/tasks model="colab/foley"）\nimport subprocess, sys, torch\nprint("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/hkchengrex/MMAudio.git"])\nprint("MMAudio ready for video-to-foley SFX!")`,
     },
     stem_split: {
       gpu: 'CPU',
+      model: 'colab/stem-split',
+      endpoint: 'POST /v1/audio/tasks',
       code: `# 免费 CPU 人声/伴奏分离检查（对应 /v1/audio/tasks model="colab/stem-split"）\nimport subprocess, sys\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "demucs", "soundfile"])\nprint("Demucs (htdemucs) ready for vocals/accompaniment separation!")`,
     },
     rmbg: {
       gpu: 'T4',
+      model: 'colab/rmbg',
+      endpoint: 'POST /v1/images/tasks',
       code: `# 智能透明背景抠图检查（对应 /v1/images/tasks model="colab/rmbg"）\nimport subprocess, sys\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "rembg[cpu]", "onnxruntime", "pillow"])\nfrom rembg import remove\nprint("RMBG / rembg ready for transparent PNG matting!")`,
     },
     video_to_gif: {
       gpu: 'CPU',
+      model: 'colab/video-to-gif',
+      endpoint: 'POST /v1/images/tasks',
       code: `# 免费 CPU 视频转高清循环 GIF 检查（对应 /v1/images/tasks model="colab/video-to-gif"）\nimport subprocess\nprint(subprocess.check_output(["ffmpeg", "-version"]).decode().splitlines()[0])\nprint("FFmpeg palettegen/paletteuse ready (0 CU on CPU)!")`,
     },
     kokoro_tts: {
       gpu: 'CPU',
+      model: 'colab/kokoro-tts',
+      endpoint: 'POST /v1/audio/speech',
       code: `# 免费 CPU 跑 Kokoro-82M 极速自然旁白（对应 /v1/audio/speech model="colab/kokoro-tts"）\nimport subprocess, sys\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "kokoro>=0.9.2", "soundfile", "misaki[zh]"])\nfrom kokoro import KPipeline\nprint("Kokoro-82M ready (CPU 1~2s TTS)!")`,
     },
     music_acestep: {
       gpu: 'T4',
+      model: 'colab/music-acestep',
+      endpoint: 'POST /v1/audio/tasks',
       code: `# ACE-Step 带歌词人声音乐生成检查（对应 /v1/audio/tasks model="colab/music-acestep"）\nimport subprocess, sys, torch\nprint("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/ace-step/ACE-Step.git"])\nprint("ACE-Step ready (20s full vocal song on T4)!")`,
     },
     sdxl_lightning: {
       gpu: 'T4',
+      model: 'colab/sdxl-lightning',
+      endpoint: 'POST /v1/images/tasks',
       code: `# SDXL-Lightning 4 步极速生图检查（对应 /v1/images/tasks model="colab/sdxl-lightning"）\nimport subprocess, sys, torch\nprint("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "diffusers", "transformers", "accelerate", "safetensors", "huggingface_hub"])\nprint("SDXL-Lightning 4-step ready (2~4s per 1024px image on T4)!")`,
     },
     ltx_video: {
       gpu: 'T4',
+      model: 'colab/ltx-video',
+      endpoint: 'POST /v1/videos',
       code: `# LTX-Video 2B 极速分镜视频检查（对应 /v1/videos model="colab/ltx-video"）\nimport subprocess, sys, torch\nprint("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")\nsubprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "diffusers>=0.32.0", "transformers", "accelerate", "sentencepiece", "imageio[ffmpeg]"])\nprint("LTX-Video 2B ready (20~40s storyboard clips on T4)!")`,
     },
   };
+
+  function onColabGpuChange() {
+    const sel = document.getElementById('colabGpuSelect');
+    const hint = document.getElementById('colabGpuHint');
+    if (!sel || !hint) return;
+    const v = String(sel.value || '').toUpperCase();
+    hint.style.display = (v === 'A100' || v === 'L4' || v === 'H100') ? 'block' : 'none';
+  }
 
   function applyColabPreset(key) {
     const p = COLAB_PRESETS[key];
@@ -753,7 +797,20 @@ let stateData = null;
     const sel = document.getElementById('colabGpuSelect');
     if (ta) ta.value = p.code;
     if (sel) sel.value = p.gpu;
-    toast('已填入场景模板并切换推荐 GPU：' + p.gpu);
+    onColabGpuChange();
+    const bar = document.getElementById('colabPresetModelBar');
+    const midEl = document.getElementById('colabPresetModelId');
+    const epEl = document.getElementById('colabPresetEndpoint');
+    if (bar && midEl && epEl) {
+      if (p.model) {
+        midEl.textContent = p.model;
+        epEl.textContent = p.endpoint ? `(${p.endpoint})` : '';
+        bar.style.display = 'flex';
+      } else {
+        bar.style.display = 'none';
+      }
+    }
+    toast('已填入场景模板并切换推荐加速器：' + p.gpu);
   }
 
   async function copyV1Field(id) {
@@ -1575,8 +1632,20 @@ curl ${base}/images/tasks/<任务id> \\
     }
     const curAcc = accs.find(a => a.email === currentColabEmail) || {};
     document.getElementById('colabModalSummary').textContent = `${c.version ? c.version + ' · ' : ''}${curAcc.summary || c.summary || '未知'}`;
-    document.getElementById('colabUsageOut').textContent = curAcc.usage_text || c.usage_text || '当前账号尚未授权或未查询，请先点「🌐 授权当前账号」或「🔄 刷新额度」';
-    document.getElementById('colabSessionsOut').textContent = curAcc.sessions_text || c.sessions_text || '无活跃会话（0 计算单元消耗）';
+    const usageText = curAcc.usage_text || c.usage_text || '当前账号尚未授权或未查询，请先点「🌐 授权当前账号」或「🔄 刷新额度」';
+    const sessText = curAcc.sessions_text || c.sessions_text || '无活跃会话（0 计算单元消耗）';
+    document.getElementById('colabUsageOut').textContent = usageText;
+    document.getElementById('colabSessionsOut').textContent = sessText;
+    const cuEl = document.getElementById('colabMetricCu');
+    const rateEl = document.getElementById('colabMetricRate');
+    const sessEl = document.getElementById('colabMetricSess');
+    if (cuEl) cuEl.textContent = curAcc.compute_units || (curAcc.authenticated ? '0.00 CU' : '未授权');
+    if (rateEl) {
+      const mRate = String(usageText).match(/Usage rate:\s*([^\r\n]+)/i);
+      rateEl.textContent = mRate ? mRate[1].trim() : '0.00/hr';
+    }
+    if (sessEl) sessEl.textContent = String(curAcc.active_sessions || 0);
+    onColabGpuChange();
     const authBox = document.getElementById('colabAuthBox');
     if (c.logging_in || !curAcc.authenticated) {
       authBox.style.display = 'flex';

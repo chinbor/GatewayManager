@@ -39,7 +39,7 @@
       <button class="btn btn-danger" id="btnBatchToggle" onclick="toggleAllRunning()">⏹ 全部停止</button>
       <button class="btn" id="btnInspect" onclick="inspectAccounts()" title="主动向各网关及上游验证 Cookie/Token 是否过期或限流">🔍 过期巡检</button>
       <button class="btn" id="btnHealthSweep" onclick="toggleHealthSweep()" title="按 6 秒间隔低速串行测试各运行中网关的代表模型，更新模型健康状态">🩺 低速体检</button>
-      <button class="btn" id="btnV1Gateway" onclick="openV1Gateway()" title="查看聚合网关的接入地址、API Key、可用端点与模型清单">🔌 聚合网关</button>
+      <button class="btn" id="btnV1Gateway" onclick="openV1Gateway()" style="border-color:#93c5fd;background:#eff6ff;color:#1d4ed8;font-weight:600;" title="查看聚合网关的接入地址、API Key、可用端点与模型清单">🔌 聚合网关</button>
       <button class="btn" id="btnAdminAuth" onclick="openAdminAuthModal()" title="统一管理全部 6 个网关的后台账号密码与永久免登录">🔐 后台密码</button>
       <button class="btn" id="btnAlertSettings" onclick="openAlertSettingsModal()" title="配置本地代理地址、低额度预警、Cookie 临期提醒与 Colab 自动释放">⚙ 设置</button>
       <button class="btn" id="btnPreflight" onclick="openPreflightModal()" title="检查内置 Python 运行时、全部网关文件、Chrome、代理与端口状态">🧪 自检</button>
@@ -52,7 +52,7 @@
     <div class="kpi-card">
       <div class="kpi-left">
         <span class="kpi-label">网关在线率 & 内存占用</span>
-        <span class="kpi-val" id="kpiOnline">5 / 5 运行中</span>
+        <span class="kpi-val" id="kpiOnline">6 / 6 运行中</span>
         <span class="kpi-sub" id="kpiMem">总内存占用计算中...</span>
       </div>
       <div class="kpi-icon" style="background:#ecfdf5;color:#059669;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></div>
@@ -71,7 +71,7 @@
       <div class="kpi-left">
         <span class="kpi-label">崩溃自愈守护 (Watchdog)</span>
         <span class="kpi-val" id="kpiWatchdog">守护开启 · 0 次自愈</span>
-        <span class="kpi-sub" id="kpiAutostart">开机自启：5 / 5 个网关已开启</span>
+        <span class="kpi-sub" id="kpiAutostart">开机自启：6 / 6 个网关已开启</span>
       </div>
       <div class="kpi-icon" style="background:#fef3c7;color:#d97706;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
     </div>
@@ -410,11 +410,11 @@
       </div>
     </div>
     <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
-      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:8px 12px;">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;">
-          <strong>当前账号：</strong>
+          <strong style="white-space:nowrap;">当前账号：</strong>
           <select id="colabAccountSelect" onchange="onColabAccountChange()" style="height:30px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;background:#fff;min-width:220px;"></select>
-          <span id="colabModalSummary" style="color:#475569;">读取中...</span>
+          <span id="colabModalSummary" style="color:#475569;font-size:12px;">读取中...</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <button class="btn btn-sm btn-primary" onclick="triggerColabLogin()">🌐 授权当前账号</button>
@@ -433,48 +433,67 @@
         </div>
       </div>
 
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-        <div>
-          <div style="font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">计算单元余额 (colab usage)</div>
-          <pre id="colabUsageOut" style="margin:0;padding:8px 10px;background:#0f172a;color:#e2e8f0;border-radius:8px;font-size:11.5px;min-height:84px;max-height:150px;overflow:auto;white-space:pre-wrap;">暂无数据，请先授权并刷新</pre>
+      <!-- 紧凑单行中文状态条 + 可折叠原始终端输出，释放更多空间给脚本区 -->
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        <div id="colabCompactMetrics" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:7px 10px;color:#334155;">
+          <span>💎 余额：<strong id="colabMetricCu">--</strong></span>
+          <span style="color:#cbd5e1;">|</span>
+          <span>⏱ 消耗速率：<strong id="colabMetricRate">0.00/hr</strong></span>
+          <span style="color:#cbd5e1;">|</span>
+          <span>🖥️ 活跃会话：<strong id="colabMetricSess">0</strong></span>
+          <span style="margin-left:auto;font-size:11.5px;color:#64748b;">T4 / CPU 3 秒秒开 · 跑完自动停表</span>
         </div>
-        <div>
-          <div style="font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">运行中会话 (colab sessions)</div>
-          <pre id="colabSessionsOut" style="margin:0;padding:8px 10px;background:#0f172a;color:#e2e8f0;border-radius:8px;font-size:11.5px;min-height:84px;max-height:150px;overflow:auto;white-space:pre-wrap;">无活跃会话</pre>
-        </div>
+        <details style="font-size:11.5px;color:#64748b;">
+          <summary style="cursor:pointer;user-select:none;">查看原始终端输出 (colab usage / sessions)</summary>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px;">
+            <pre id="colabUsageOut" style="margin:0;padding:8px 10px;background:#0f172a;color:#e2e8f0;border-radius:8px;font-size:11px;min-height:60px;max-height:120px;overflow:auto;white-space:pre-wrap;">暂无数据，请先授权并刷新</pre>
+            <pre id="colabSessionsOut" style="margin:0;padding:8px 10px;background:#0f172a;color:#e2e8f0;border-radius:8px;font-size:11px;min-height:60px;max-height:120px;overflow:auto;white-space:pre-wrap;">无活跃会话</pre>
+          </div>
+        </details>
       </div>
 
       <div style="border-top:1px solid #e2e8f0;padding-top:10px;display:flex;flex-direction:column;gap:8px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <strong style="font-size:12.5px;color:#0f172a;">按需跑脚本（跑完自动销毁 VM 停表）</strong>
-          <div style="display:flex;align-items:center;gap:6px;">
-            <label style="font-size:12px;color:#475569;">加速器：</label>
-            <select id="colabGpuSelect" style="height:30px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;">
-              <option value="T4">GPU T4（省额度）</option>
-              <option value="L4">GPU L4（均衡）</option>
-              <option value="A100">GPU A100（高性能）</option>
-              <option value="H100">GPU H100（旗舰）</option>
-              <option value="CPU">仅 CPU</option>
+          <strong style="font-size:12.5px;color:#0f172a;white-space:nowrap;">按需跑脚本（跑完自动销毁 VM 停表）</strong>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:nowrap;">
+            <label for="colabGpuSelect" style="font-size:12px;color:#475569;white-space:nowrap;">加速器：</label>
+            <select id="colabGpuSelect" onchange="onColabGpuChange()" style="height:30px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;">
+              <option value="T4">GPU T4（推荐 · 3秒秒开）</option>
+              <option value="CPU">仅 CPU（免费 · 0 CU）</option>
+              <option value="L4">GPU L4（CLI 易 503）</option>
+              <option value="A100">GPU A100（需网页连后复用）</option>
+              <option value="H100">GPU H100（需网页连后复用）</option>
             </select>
-            <button class="btn btn-sm btn-primary" id="btnRunColabScript" onclick="runColabScript()">🚀 运行脚本</button>
+            <button class="btn btn-sm btn-primary" style="white-space:nowrap;" id="btnRunColabScript" onclick="runColabScript()">🚀 运行脚本</button>
           </div>
         </div>
+        <div id="colabGpuHint" style="display:none;font-size:11.5px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:6px 10px;">
+          ⚠️ 受 google-colab-cli 老接口限制，直接新建 A100 / L4 易报 503；建议点右上角「📓 A100 Notebook」在 Colab 网页端连好后，本地网关会自动复用该在线会话。
+        </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <span style="font-size:11.5px;color:#64748b;">快捷场景模板：</span>
+          <span style="font-size:11.5px;color:#64748b;white-space:nowrap;">快捷场景模板：</span>
           <button class="btn btn-sm" onclick="applyColabPreset('gpu_check')">🖥️ GPU体检</button>
           <button class="btn btn-sm" onclick="applyColabPreset('video_to_gif')">🎞️ 视频转GIF(CPU)</button>
           <button class="btn btn-sm" onclick="applyColabPreset('kokoro_tts')">🗣️ 极速旁白(CPU)</button>
           <button class="btn btn-sm" onclick="applyColabPreset('whisper_srt')">📝 字级字幕(CPU)</button>
           <button class="btn btn-sm" onclick="applyColabPreset('stem_split')">🎵 人声分离(CPU)</button>
           <button class="btn btn-sm" onclick="applyColabPreset('voice_clone')">🎙️ 语音克隆(T4)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('talking_sonic')">🎬 Sonic+超分(T4)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('talking_minimax_h3')">🌟 MiniMax-H3(A100)</button>
           <button class="btn btn-sm" onclick="applyColabPreset('music_acestep')">🎶 唱词音乐(T4)</button>
           <button class="btn btn-sm" onclick="applyColabPreset('sdxl_lightning')">⚡ 4步生图(T4)</button>
           <button class="btn btn-sm" onclick="applyColabPreset('ltx_video')">🎥 极速视频(T4)</button>
-          <button class="btn btn-sm" onclick="applyColabPreset('upscale_rife')">🎬 超分补帧(T4)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('upscale_rife')">✨ AI真超分(T4)</button>
           <button class="btn btn-sm" onclick="applyColabPreset('foley_sfx')">🔊 画面拟音(T4)</button>
           <button class="btn btn-sm" onclick="applyColabPreset('rmbg')">✂️ 智能抠图(T4)</button>
         </div>
-        <textarea id="colabScriptInput" rows="4" style="width:100%;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font-family:ui-monospace,Consolas,monospace;font-size:12px;resize:vertical;">import subprocess, torch
+        <div id="colabPresetModelBar" style="display:none;align-items:center;gap:8px;font-size:11.5px;color:#334155;background:#f1f5f9;border-radius:7px;padding:5px 10px;">
+          <span>对应统一 API 模型：</span>
+          <code id="colabPresetModelId" style="font-weight:600;color:#1d4ed8;"></code>
+          <span id="colabPresetEndpoint" style="color:#64748b;"></span>
+          <button class="btn btn-sm" style="margin-left:auto;padding:1px 8px;font-size:11px;" onclick="copyV1Field('colabPresetModelId')">📋 复制模型名</button>
+        </div>
+        <textarea id="colabScriptInput" rows="7" style="width:100%;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font-family:ui-monospace,Consolas,monospace;font-size:12px;resize:vertical;">import subprocess, torch
 print("CUDA available:", torch.cuda.is_available())
 if torch.cuda.is_available():
     print("GPU:", torch.cuda.get_device_name(0))
@@ -541,6 +560,6 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
   </div>
 </div>
 
-<script src="/app.js?v=20261223vids"></script>
+<script src="/app.js?v=20261223colab2"></script>
 </body>
 </html>
