@@ -151,6 +151,9 @@ jobs:
             robocopy "gateways/$g" $dst /E /XD ".git" ".venv" "__pycache__" "tests" "data" "auth" "tmp" /NFL /NDL /NJH /NJS /NC /NS | Out-Null
             if ($LASTEXITCODE -ge 8) { exit 1 }
           }
+          if (Test-Path "notebooks") {
+            Copy-Item -Recurse -Force "notebooks" "$stage/notebooks"
+          }
 
           # Embed official Windows Embeddable Python 3.12 runtime + Flow2API & muse2api dependencies (zero host Python required)
           $embedVer = "3.12.10"

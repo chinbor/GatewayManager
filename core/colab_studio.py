@@ -20,6 +20,7 @@ from typing import Any
 
 _MARKER_START = "__GM_COLAB_STUDIO_OUT_START__"
 _MARKER_END = "__GM_COLAB_STUDIO_OUT_END__"
+MINIMAX_H3_COLAB_URL = "https://colab.research.google.com/github/chinbor/GatewayManager/blob/main/notebooks/MiniMax_H3_A100.ipynb"
 
 _COLAB_CLIENT: Any = None
 
@@ -262,7 +263,7 @@ COLAB_VIRTUAL_MODELS: tuple[dict[str, Any], ...] = (
             "fps": [24],
             "high_mem": True,
             "gpu": ["A100"],
-            "notebook": "notebooks/MiniMax_H3_A100.ipynb",
+            "notebook_url": MINIMAX_H3_COLAB_URL,
         },
     },
     {
@@ -1299,9 +1300,8 @@ def execute_colab_task(kind: str, model_id: str, params: dict[str, Any]) -> dict
                     "ok": False,
                     "error": (
                         f"Colab MiniMax-H3 (A100) 执行失败：{err_raw}。"
-                        "受 google-colab-cli 老接口 503 限制无法直接新建 A100，请在 Colab 网页端打开 "
-                        "GatewayManager/notebooks/MiniMax_H3_A100.ipynb 手动连接 A100（连上后网关会自动复用该会话），"
-                        "或改用 T4 秒开的 colab/talking-sonic。"
+                        f"受 google-colab-cli 老接口 503 限制无法直接新建 A100，请直接点击链接在 Colab 网页端一键打开 A100 Notebook：{MINIMAX_H3_COLAB_URL} "
+                        "（连上 A100 后本地网关会自动复用该会话），或改用 T4 秒开的 colab/talking-sonic。"
                     ),
                 }
             payload = extract_json_payload(str(res.get("output") or ""))
