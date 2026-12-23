@@ -1167,16 +1167,29 @@ class AccountSyncManager:
         editor_url: str = "",
     ) -> tuple[bool, str]:
         """将 Google Cookie 推送到内置 Vids2API (:8687)——已存在账号自动替换 Cookie 续登，新账号自动发现 Vids 文档导入。"""
-        google_cookies = [
-            {
-                "name": str(c.get("name") or ""),
-                "value": str(c.get("value") or ""),
-                "domain": str(c.get("domain") or ".google.com"),
-                "path": str(c.get("path") or "/"),
-            }
-            for c in (cookies or [])
-            if c.get("name") and c.get("value") and ("google.com" in str(c.get("domain") or "").lower())
-        ]
+        allowed_domains = {"google.com", ".google.com", "docs.google.com", ".docs.google.com"}
+        google_cookies: list[dict[str, Any]] = []
+        for c in (cookies or []):
+            cname = str(c.get("name") or "").strip()
+            cval = str(c.get("value") or "")
+            cdom = str(c.get("domain") or "").strip().lower()
+            cpath = str(c.get("path") or "/")
+            if not cname or not cval or cdom not in allowed_domains:
+                continue
+            is_secure = bool(c.get("secure", False)) or cname.startswith("__Secure-") or cname.startswith("__Host-")
+            is_host_only = not cdom.startswith(".")
+            if cname.startswith("__Host-") and (not is_host_only or cpath != "/"):
+                continue
+            google_cookies.append({
+                "name": cname,
+                "value": cval,
+                "domain": cdom,
+                "path": cpath,
+                "secure": is_secure,
+                "httpOnly": bool(c.get("httpOnly", False)),
+                "hostOnly": is_host_only,
+                "session": True,
+            })
         if not google_cookies:
             return False, "Vids2API: 未提取到 Google Cookie，请先完成登录"
 
