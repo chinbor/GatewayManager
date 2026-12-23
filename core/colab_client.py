@@ -570,42 +570,145 @@ class ColabClient:
                     self._last_activity.pop(em, None)
         return stopped
 
-    def run_script(self, script_code: str, gpu: str = "", timeout: float = 180.0, email: str = "") -> dict[str, Any]:
+    def _parse_cu_value(self, cu_str: str) -> float:
+        m = re.search(r"([0-9]+(?:\.[0-9]+)?)", str(cu_str or ""))
+        if not m:
+            return -1.0
+        try:
+            return float(m.group(1))
+        except ValueError:
+            return -1.0
+
+    def pick_best_account(self, require_cu: bool = False, preferred_email: str = "") -> str:
+        """为 Colab 任务挑选最合适账号：高阶 GPU（A100/L4/H100）自动优先选择 CU 余额最高的已授权账号。"""
+        pref = (preferred_email or "").strip().lower()
+        if pref and self._has_account_auth(pref):
+            return pref
+        authed = [em for em in self._known_emails() if self._has_account_auth(em)]
+        if not authed:
+            return self._resolve_email(preferred_email)
+        if not require_cu:
+            return self._resolve_email(preferred_email)
+        with self._lock:
+            scored = [
+                (self._parse_cu_value(str((self._per_account.get(em) or {}).get("compute_units") or "")), em)
+                for em in authed
+            ]
+        # 若缓存中均无 CU 数值，保守返回当前激活/首个已授权账号；否则按 CU 余额降序取最高
+        scored.sort(key=lambda item: item[0], reverse=True)
+        if scored[0][0] > 0:
+            return scored[0][1]
+        return self._resolve_email(preferred_email)
+
+    @staticmethod
+    def _is_gpu_capacity_error(output: str) -> bool:
+        low = (output or "").lower()
+        return any(
+            kw in low
+            for kw in (
+                "503",
+                "service unavailable",
+                "assignment request failed",
+                "cannot connect to gpu",
+                "no gpu available",
+                "timed out",
+                "超时",
+                "quota exceeded",
+                "usage limit",
+            )
+        )
+
+    def run_script(
+        self,
+        script_code: str,
+        gpu: str = "",
+        timeout: float = 180.0,
+        email: str = "",
+        high_mem: bool = False,
+        fallback_gpus: list[str] | tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
         code_text = (script_code or "").strip()
         if not code_text:
             return {"ok": False, "error": "脚本内容不能为空"}
-        target_email = self._resolve_email(email)
-        with self._lock:
-            self._last_activity[target_email] = time.monotonic()
-        if not self._has_account_auth(target_email):
-            return {"ok": False, "error": f"账号 {target_email} 尚未授权 Colab，请先点击「授权当前账号」"}
 
         gpu_norm = (gpu or "").strip().upper()
         if gpu_norm not in ("", "CPU", "T4", "L4", "A100", "H100"):
             return {"ok": False, "error": f"不支持的加速器类型: {gpu_norm}"}
 
+        # 构建 GPU 阶梯候选列表（去重保序）
+        gpu_chain: list[str] = [gpu_norm]
+        for fg in (fallback_gpus or ()):
+            fgn = str(fg or "").strip().upper()
+            if fgn in ("", "CPU", "T4", "L4", "A100", "H100") and fgn not in gpu_chain:
+                gpu_chain.append(fgn)
+
+        needs_paid_gpu = any(g in ("A100", "L4", "H100") for g in gpu_chain)
+        target_email = self.pick_best_account(require_cu=needs_paid_gpu, preferred_email=email)
+        with self._lock:
+            self._last_activity[target_email] = time.monotonic()
+        if not self._has_account_auth(target_email):
+            return {"ok": False, "error": f"账号 {target_email} 尚未授权 Colab，请先点击「授权当前账号」"}
+
         tmp_path = ""
         started = time.monotonic()
+        attempts: list[dict[str, Any]] = []
+        last_err = ""
+        last_rc = -1
+        last_out = ""
         try:
             with tempfile.NamedTemporaryFile("w", suffix=".py", encoding="utf-8", delete=False) as tf:
                 tf.write(code_text + "\n")
                 tmp_path = tf.name
-            args = ["run"]
-            if gpu_norm and gpu_norm != "CPU":
-                args.extend(["--gpu", gpu_norm])
-            args.extend(["--timeout", str(int(timeout)), tmp_path])
-            rc, out = self._run_for_account(target_email, args, timeout=timeout + 45.0)
+
+            for idx, cur_gpu in enumerate(gpu_chain):
+                args = ["run"]
+                if cur_gpu and cur_gpu != "CPU":
+                    args.extend(["--gpu", cur_gpu])
+                # L4 与 CPU 忽略 --high-mem（colab-cli 明确标注 Ignored for L4 and TPU）
+                use_high_mem = bool(high_mem) and cur_gpu in ("A100", "H100", "T4")
+                if use_high_mem:
+                    args.append("--high-mem")
+                args.extend(["--timeout", str(int(timeout)), tmp_path])
+
+                # 若有后续回退 GPU 且当前为稀缺卡(A100/H100/L4)，限制单次分配+执行等待避免 503 死等
+                has_next = (idx + 1) < len(gpu_chain)
+                proc_timeout = min(timeout + 45.0, 90.0) if (has_next and cur_gpu in ("A100", "H100")) else (timeout + 45.0)
+                try:
+                    rc, out = self._run_for_account(target_email, args, timeout=proc_timeout)
+                except subprocess.TimeoutExpired:
+                    rc, out = -1, f"{cur_gpu or 'CPU'} 分配或执行超时（机房繁忙/503）"
+
+                last_rc, last_out = rc, out
+                attempts.append({"gpu": cur_gpu or "CPU", "high_mem": use_high_mem, "exit_code": rc})
+                if rc == 0:
+                    elapsed = round(time.monotonic() - started, 1)
+                    return {
+                        "ok": True,
+                        "email": target_email,
+                        "gpu_used": cur_gpu or "CPU",
+                        "high_mem": use_high_mem,
+                        "attempts": attempts,
+                        "exit_code": 0,
+                        "elapsed_sec": elapsed,
+                        "output": out,
+                        "error": "",
+                    }
+                last_err = out[-400:] or f"退出码 {rc}"
+                if has_next and self._is_gpu_capacity_error(out):
+                    continue
+                break
+
             elapsed = round(time.monotonic() - started, 1)
             return {
-                "ok": rc == 0,
+                "ok": False,
                 "email": target_email,
-                "exit_code": rc,
+                "gpu_used": gpu_chain[-1] or "CPU",
+                "attempts": attempts,
+                "exit_code": last_rc,
                 "elapsed_sec": elapsed,
-                "output": out,
-                "error": "" if rc == 0 else (out[-400:] or f"退出码 {rc}"),
+                "output": last_out,
+                "error": last_err,
             }
-        except subprocess.TimeoutExpired:
-            return {"ok": False, "error": f"执行超时（超过 {int(timeout)} 秒）"}
         except Exception as e:
             return {"ok": False, "error": str(e)}
         finally:

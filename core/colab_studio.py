@@ -240,6 +240,53 @@ COLAB_VIRTUAL_MODELS: tuple[dict[str, Any], ...] = (
             "gpu": ["T4", "L4"],
         },
     },
+    {
+        "id": "colab/talking-infinitetalk",
+        "category": "video",
+        "sub_category": "i2v",
+        "sub_category_label": "高清数字人口播 (Colab)",
+        "tier": "S",
+        "tier_label": "Colab A100",
+        "tier_rank": 0,
+        "compute_tier": "A100",
+        "min_images": 1,
+        "max_images": 1,
+        "recommended": True,
+        "tags": ["Colab", "GPU:A100/L4", "自动按CU选号", "InfiniteTalk", "数字人口播"],
+        "use_case": "主角近景口播与短剧高质量对口型成片（传入 1 张人像图 image + reference_audio，优先 A100 高内存，机房繁忙自动回退 L4，跑完即释放）",
+        "supported_params": {
+            "endpoint": "/v1/videos",
+            "images": True,
+            "reference_audio": True,
+            "prompt": True,
+            "fps": [24, 25],
+            "high_mem": True,
+            "gpu": ["A100", "L4"],
+        },
+    },
+    {
+        "id": "colab/talking-sonic",
+        "category": "video",
+        "sub_category": "i2v",
+        "sub_category_label": "轻量数字人口播 (Colab)",
+        "tier": "A",
+        "tier_label": "Colab L4/T4",
+        "tier_rank": 1,
+        "compute_tier": "L4",
+        "min_images": 1,
+        "max_images": 1,
+        "recommended": True,
+        "tags": ["Colab", "GPU:L4/T4", "高峰期T4兜底", "Sonic", "数字人口播"],
+        "use_case": "自然表情与精准口型驱动（传入 1 张人像图 image + reference_audio，优先 L4 24GB，高峰期自动回退 T4 16GB 保底出片）",
+        "supported_params": {
+            "endpoint": "/v1/videos",
+            "images": True,
+            "reference_audio": True,
+            "prompt": True,
+            "fps": [25],
+            "gpu": ["L4", "T4"],
+        },
+    },
 )
 
 COLAB_MODEL_IDS: frozenset[str] = frozenset(m["id"] for m in COLAB_VIRTUAL_MODELS)
@@ -288,6 +335,8 @@ def list_virtual_models() -> list[dict[str, Any]]:
             "requires_pro": False,
             "requires_ultra": False,
             "requires_colab": True,
+            "min_images": int(m.get("min_images", 0)),
+            "max_images": int(m.get("max_images", 0)),
             "supported_params": dict(m["supported_params"]),
         })
     return out
@@ -827,6 +876,126 @@ def run_whisper_srt(
     return {"ok": True, "status": 200, "body": payload}
 
 
+def build_talking_infinitetalk_script(
+    image_b64: str,
+    audio_b64: str,
+    img_ext: str = ".png",
+    aud_ext: str = ".wav",
+    prompt: str = "",
+    fps: int = 25,
+) -> str:
+    """构造在 Colab A100/L4 上运行的 InfiniteTalk 高清数字人口播脚本（跑完自动释放 VM）。"""
+    safe_prompt = json.dumps(prompt or "A person speaking naturally to the camera with clear lip sync and subtle head motion.", ensure_ascii=False)
+    safe_fps = max(16, min(30, int(fps or 25)))
+    return f"""{_CACHE_SETUP_SNIPPET}
+import base64, json, os, shutil, subprocess, sys
+
+img_path = "/tmp/gm_portrait{img_ext}"
+aud_path = "/tmp/gm_speech{aud_ext}"
+wav_path = "/tmp/gm_speech_16k.wav"
+out_mp4 = "/tmp/gm_infinitetalk_out.mp4"
+
+with open(img_path, "wb") as f:
+    f.write(base64.b64decode({image_b64!r}))
+with open(aud_path, "wb") as f:
+    f.write(base64.b64decode({audio_b64!r}))
+
+subprocess.run(["ffmpeg", "-y", "-i", aud_path, "-ar", "16000", "-ac", "1", wav_path], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+repo_dir = os.path.join(_CACHE_ROOT, "InfiniteTalk")
+if not os.path.isdir(repo_dir):
+    subprocess.run(["git", "clone", "--depth", "1", "https://github.com/MeiGen-AI/InfiniteTalk.git", repo_dir], check=True)
+    req_file = os.path.join(repo_dir, "requirements.txt")
+    if os.path.isfile(req_file):
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", req_file], check=False)
+
+cfg_json = "/tmp/gm_infinitetalk_input.json"
+with open(cfg_json, "w", encoding="utf-8") as f:
+    json.dump({{"prompt": {safe_prompt}, "cond_video": img_path, "cond_audio": {{"person1": wav_path}}}}, f, ensure_ascii=False)
+
+ckpt_root = os.path.join(_CACHE_ROOT, "infinitetalk_weights")
+os.makedirs(ckpt_root, exist_ok=True)
+env = os.environ.copy()
+env["PYTHONPATH"] = repo_dir + os.pathsep + env.get("PYTHONPATH", "")
+gen_script = os.path.join(repo_dir, "generate_infinitetalk.py")
+if not os.path.isfile(gen_script):
+    raise RuntimeError("InfiniteTalk 入口脚本 generate_infinitetalk.py 不存在")
+
+cmd = [
+    sys.executable, gen_script,
+    "--task", "infinitetalk-14B",
+    "--size", "infinitetalk-480",
+    "--input_json", cfg_json,
+    "--save_file", "/tmp/gm_infinitetalk_raw",
+    "--sample_steps", "20",
+    "--mode", "streaming",
+    "--motion_frame", "9",
+]
+subprocess.run(cmd, cwd=repo_dir, env=env, check=True)
+
+cand = "/tmp/gm_infinitetalk_raw.mp4"
+if not os.path.isfile(cand):
+    raise RuntimeError("InfiniteTalk 未产出输出视频文件")
+subprocess.run(["ffmpeg", "-y", "-i", cand, "-r", str({safe_fps}), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+with open(out_mp4, "rb") as f:
+    out_b64 = base64.b64encode(f.read()).decode("ascii")
+print({_MARKER_START!r})
+print(json.dumps({{"video_b64": out_b64, "engine": "infinitetalk", "fps": {safe_fps}}}, ensure_ascii=False))
+print({_MARKER_END!r})
+"""
+
+
+def build_talking_sonic_script(
+    image_b64: str,
+    audio_b64: str,
+    img_ext: str = ".png",
+    aud_ext: str = ".wav",
+    fps: int = 25,
+) -> str:
+    """构造在 Colab L4/T4 上运行的 Sonic 轻量数字人口播脚本（高峰期支持 T4 16GB 保底出片）。"""
+    safe_fps = max(16, min(30, int(fps or 25)))
+    return f"""{_CACHE_SETUP_SNIPPET}
+import base64, json, os, subprocess, sys
+
+img_path = "/tmp/gm_sonic_portrait{img_ext}"
+aud_path = "/tmp/gm_sonic_speech{aud_ext}"
+wav_path = "/tmp/gm_sonic_16k.wav"
+out_mp4 = "/tmp/gm_sonic_out.mp4"
+
+with open(img_path, "wb") as f:
+    f.write(base64.b64decode({image_b64!r}))
+with open(aud_path, "wb") as f:
+    f.write(base64.b64decode({audio_b64!r}))
+
+subprocess.run(["ffmpeg", "-y", "-i", aud_path, "-ar", "16000", "-ac", "1", wav_path], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+repo_dir = os.path.join(_CACHE_ROOT, "Sonic")
+if not os.path.isdir(repo_dir):
+    subprocess.run(["git", "clone", "--depth", "1", "https://github.com/jixiaozhong/Sonic.git", repo_dir], check=True)
+    req_file = os.path.join(repo_dir, "requirements.txt")
+    if os.path.isfile(req_file):
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", req_file], check=False)
+
+demo_py = os.path.join(repo_dir, "demo.py")
+if not os.path.isfile(demo_py):
+    raise RuntimeError("Sonic 入口脚本 demo.py 不存在")
+
+env = os.environ.copy()
+env["PYTHONPATH"] = repo_dir + os.pathsep + env.get("PYTHONPATH", "")
+subprocess.run([sys.executable, demo_py, img_path, wav_path, out_mp4], cwd=repo_dir, env=env, check=True)
+
+if not os.path.isfile(out_mp4):
+    raise RuntimeError("Sonic 未产出输出视频文件")
+
+with open(out_mp4, "rb") as f:
+    out_b64 = base64.b64encode(f.read()).decode("ascii")
+print({_MARKER_START!r})
+print(json.dumps({{"video_b64": out_b64, "engine": "sonic", "fps": {safe_fps}}}, ensure_ascii=False))
+print({_MARKER_END!r})
+"""
+
+
 def execute_colab_task(kind: str, model_id: str, params: dict[str, Any]) -> dict[str, Any]:
     """统一调度异步 Colab 多媒体任务，返回标准 v1_gateway `_execute` 兼容字典。"""
     client = _COLAB_CLIENT
@@ -980,6 +1149,82 @@ def execute_colab_task(kind: str, model_id: str, params: dict[str, Any]) -> dict
             if not payload or not payload.get("video_b64"):
                 return {"ok": False, "error": "Colab LTX-Video 未返回 MP4 数据"}
             return {"ok": True, "videos": [f"data:video/mp4;base64,{payload['video_b64']}"]}
+
+        if mid == "colab/talking-infinitetalk":
+            imgs = params.get("images") or []
+            ref_audio = str(params.get("reference_audio") or "").strip()
+            if not imgs or not ref_audio:
+                return {"ok": False, "error": "colab/talking-infinitetalk 需要同时传入 1 张人像图（image/images）与驱动音频（reference_audio/audio）"}
+            img_b64, img_ext = _load_media_b64(str(imgs[0]), default_ext=".png", max_mb=20)
+            aud_b64, aud_ext = _load_media_b64(ref_audio, default_ext=".wav", max_mb=25)
+            script = build_talking_infinitetalk_script(
+                img_b64,
+                aud_b64,
+                img_ext=img_ext,
+                aud_ext=aud_ext,
+                prompt=str(params.get("prompt") or ""),
+                fps=int(params.get("fps") or 25),
+            )
+            req_gpu = str(params.get("gpu") or "").strip().upper()
+            primary_gpu = req_gpu or "A100"
+            fallbacks = () if req_gpu else ("L4",)
+            use_high_mem = bool(params.get("high_mem", True)) if primary_gpu == "A100" else bool(params.get("high_mem", False))
+            res = client.run_script(
+                script,
+                gpu=primary_gpu,
+                timeout=900.0,
+                email=email,
+                high_mem=use_high_mem,
+                fallback_gpus=fallbacks,
+            )
+            if not res.get("ok"):
+                return {"ok": False, "error": str(res.get("error") or "Colab InfiniteTalk 数字人生成失败（当前时段 A100/L4 机房可能繁忙）")}
+            payload = extract_json_payload(str(res.get("output") or ""))
+            if not payload or not payload.get("video_b64"):
+                return {"ok": False, "error": "Colab InfiniteTalk 未返回 MP4 数据"}
+            used_gpu = str(res.get("gpu_used") or primary_gpu)
+            return {
+                "ok": True,
+                "videos": [f"data:video/mp4;base64,{payload['video_b64']}"],
+                "text": f"InfiniteTalk 数字人口播完成（GPU: {used_gpu}, 账号: {res.get('email') or 'auto'}）",
+            }
+
+        if mid == "colab/talking-sonic":
+            imgs = params.get("images") or []
+            ref_audio = str(params.get("reference_audio") or "").strip()
+            if not imgs or not ref_audio:
+                return {"ok": False, "error": "colab/talking-sonic 需要同时传入 1 张人像图（image/images）与驱动音频（reference_audio/audio）"}
+            img_b64, img_ext = _load_media_b64(str(imgs[0]), default_ext=".png", max_mb=20)
+            aud_b64, aud_ext = _load_media_b64(ref_audio, default_ext=".wav", max_mb=25)
+            script = build_talking_sonic_script(
+                img_b64,
+                aud_b64,
+                img_ext=img_ext,
+                aud_ext=aud_ext,
+                fps=int(params.get("fps") or 25),
+            )
+            req_gpu = str(params.get("gpu") or "").strip().upper()
+            primary_gpu = req_gpu or "L4"
+            fallbacks = () if req_gpu else ("T4",)
+            res = client.run_script(
+                script,
+                gpu=primary_gpu,
+                timeout=600.0,
+                email=email,
+                high_mem=bool(params.get("high_mem", False)),
+                fallback_gpus=fallbacks,
+            )
+            if not res.get("ok"):
+                return {"ok": False, "error": str(res.get("error") or "Colab Sonic 数字人生成失败")}
+            payload = extract_json_payload(str(res.get("output") or ""))
+            if not payload or not payload.get("video_b64"):
+                return {"ok": False, "error": "Colab Sonic 未返回 MP4 数据"}
+            used_gpu = str(res.get("gpu_used") or primary_gpu)
+            return {
+                "ok": True,
+                "videos": [f"data:video/mp4;base64,{payload['video_b64']}"],
+                "text": f"Sonic 数字人口播完成（GPU: {used_gpu}, 账号: {res.get('email') or 'auto'}）",
+            }
 
         return {"ok": False, "error": f"不支持的 Colab 异步模型: {model_id}"}
     except ValueError as exc:

@@ -11,11 +11,28 @@ class _FakeColabClient:
         self.payload = payload
         self.calls: list[dict] = []
 
-    def run_script(self, script: str, gpu: str = "", timeout: float = 180.0, email: str = ""):
-        self.calls.append({"script": script, "gpu": gpu, "timeout": timeout, "email": email})
+    def run_script(
+        self,
+        script: str,
+        gpu: str = "",
+        timeout: float = 180.0,
+        email: str = "",
+        high_mem: bool = False,
+        fallback_gpus=None,
+    ):
+        self.calls.append({
+            "script": script,
+            "gpu": gpu,
+            "timeout": timeout,
+            "email": email,
+            "high_mem": high_mem,
+            "fallback_gpus": tuple(fallback_gpus or ()),
+        })
         encoded = json.dumps(self.payload, ensure_ascii=False)
         return {
             "ok": True,
+            "gpu_used": gpu or "CPU",
+            "email": email or "paid@gmail.com",
             "output": f"running...\n{colab_studio._MARKER_START}{encoded}{colab_studio._MARKER_END}\ndone",
         }
 
@@ -39,6 +56,8 @@ class ColabStudioTests(unittest.TestCase):
             "colab/music-acestep",
             "colab/sdxl-lightning",
             "colab/ltx-video",
+            "colab/talking-infinitetalk",
+            "colab/talking-sonic",
         ):
             self.assertIn(expected, ids)
 
@@ -169,6 +188,121 @@ class ColabStudioTests(unittest.TestCase):
             cmd = client._cli_cmd()
             self.assertEqual(cmd[0], py_exe)
             self.assertIn("colab_cli.cli", cmd[-1])
+
+    def test_colab_client_pick_best_account_and_gpu_fallback(self):
+        import tempfile
+        from core.colab_client import ColabClient
+
+        with tempfile.TemporaryDirectory() as td:
+            client = ColabClient(
+                manager_dir=td,
+                workspace_dir=td,
+                emails_getter=lambda: ["free@gmail.com", "paid@gmail.com"],
+            )
+            client._save_account_token("free@gmail.com", '{"token":"' + "a" * 30 + '"}')
+            client._save_account_token("paid@gmail.com", '{"token":"' + "b" * 30 + '"}')
+            client._per_account = {
+                "free@gmail.com": {"compute_units": "0.00 CU"},
+                "paid@gmail.com": {"compute_units": "144.33 CU"},
+            }
+            # 高阶 GPU 必须自动选 CU 最高的 paid@gmail.com
+            self.assertEqual(client.pick_best_account(require_cu=True), "paid@gmail.com")
+            self.assertEqual(client.pick_best_account(require_cu=True, preferred_email="free@gmail.com"), "free@gmail.com")
+
+            # A100 503 -> L4 503 -> T4 成功，且 L4 不传 --high-mem，A100/T4 传 --high-mem
+            invoked: list[tuple[str, list[str]]] = []
+
+            def fake_run_for_account(email: str, args: list[str], timeout: float = 25.0):
+                invoked.append((email, list(args)))
+                if "A100" in args:
+                    return 1, "503 Service Unavailable"
+                if "L4" in args:
+                    return 1, "Assignment request failed; 503"
+                return 0, "OK_T4"
+
+            with mock.patch.object(client, "_run_for_account", side_effect=fake_run_for_account):
+                res = client.run_script(
+                    "print('hi')",
+                    gpu="A100",
+                    high_mem=True,
+                    fallback_gpus=("L4", "T4"),
+                )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["email"], "paid@gmail.com")
+            self.assertEqual(res["gpu_used"], "T4")
+            self.assertEqual(len(invoked), 3)
+            self.assertIn("--high-mem", invoked[0][1])  # A100 带 --high-mem
+            self.assertNotIn("--high-mem", invoked[1][1])  # L4 省略 --high-mem
+            self.assertIn("--high-mem", invoked[2][1])  # T4 带 --high-mem
+
+    def test_talking_head_models_unit_and_v1_videos_e2e(self):
+        import time
+
+        tiny_png = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nFAKEPNG").decode("ascii")
+        tiny_wav = "data:audio/wav;base64," + base64.b64encode(b"RIFF____WAVEfmt ").decode("ascii")
+
+        # 1. 参数校验：缺少参考音频返回错误
+        fake_it = _FakeColabClient({"video_b64": base64.b64encode(b"IT_MP4").decode("ascii")})
+        colab_studio.set_colab_client(fake_it)
+        bad_res = colab_studio.execute_colab_task("video", "colab/talking-infinitetalk", {"images": [tiny_png]})
+        self.assertFalse(bad_res["ok"])
+        self.assertIn("驱动音频", bad_res["error"])
+
+        # 2. InfiniteTalk 单元测试（默认 A100 + high_mem=True + fallback L4）
+        r_it = colab_studio.execute_colab_task(
+            "video",
+            "colab/talking-infinitetalk",
+            {"images": [tiny_png], "reference_audio": tiny_wav, "prompt": "natural talking"},
+        )
+        self.assertTrue(r_it["ok"])
+        self.assertTrue(r_it["videos"][0].startswith("data:video/mp4;base64,"))
+        self.assertEqual(fake_it.calls[0]["gpu"], "A100")
+        self.assertTrue(fake_it.calls[0]["high_mem"])
+        self.assertEqual(fake_it.calls[0]["fallback_gpus"], ("L4",))
+
+        # 3. Sonic 单元测试（默认 L4 + fallback T4）
+        fake_sn = _FakeColabClient({"video_b64": base64.b64encode(b"SONIC_MP4").decode("ascii")})
+        colab_studio.set_colab_client(fake_sn)
+        r_sn = colab_studio.execute_colab_task(
+            "video",
+            "colab/talking-sonic",
+            {"images": [tiny_png], "reference_audio": tiny_wav},
+        )
+        self.assertTrue(r_sn["ok"])
+        self.assertEqual(fake_sn.calls[0]["gpu"], "L4")
+        self.assertEqual(fake_sn.calls[0]["fallback_gpus"], ("T4",))
+
+        # 4. 端到端测试：通过 v1_gateway.create_task("video", ...) + get_task 完整走完 /v1/videos 链路
+        bad_req = v1_gateway.create_task(
+            "video",
+            {"model": "colab/talking-infinitetalk", "prompt": "no image"},
+            [],
+            lambda _: "",
+        )
+        self.assertEqual(bad_req["status"], 400)
+
+        created = v1_gateway.create_task(
+            "video",
+            {
+                "model": "colab/talking-sonic",
+                "image": tiny_png,
+                "reference_audio": tiny_wav,
+                "prompt": "geek talking",
+            },
+            [],
+            lambda _: "",
+        )
+        self.assertEqual(created["status"], 200)
+        tid = created["body"]["id"]
+        final_pub = None
+        for _ in range(40):
+            final_pub = v1_gateway.get_task(tid, "video")
+            if final_pub["status"] in ("succeeded", "failed"):
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(final_pub)
+        self.assertEqual(final_pub["status"], "succeeded")
+        self.assertTrue(final_pub["videos"][0].startswith("data:video/mp4;base64,"))
 
 
 if __name__ == "__main__":

@@ -848,6 +848,7 @@ def normalize_media_params(
         "reference_audio": str(payload.get("reference_audio") or payload.get("audio") or "").strip(),
         "fps": int(payload.get("fps") or 0) if str(payload.get("fps") or "").isdigit() else 0,
         "gpu": str(payload.get("gpu") or "").strip(),
+        "high_mem": bool(payload.get("high_mem", False)),
         "email": str(payload.get("email") or "").strip(),
         "lyrics": str(payload.get("lyrics") or "").strip(),
         "lora": str(payload.get("lora") or "").strip(),
