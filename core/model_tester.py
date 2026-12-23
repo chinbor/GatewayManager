@@ -16,6 +16,10 @@ from core import model_health
 from core.model_catalog import classify_model_meta
 
 
+_VIDEO_HTTP_TIMEOUT_SEC = 900
+_CHAT_HTTP_TIMEOUT_SEC = 360
+
+
 def _http_json(
     port: int,
     method: str,
@@ -221,7 +225,7 @@ def _run_model_test(
                 body["duration"] = int(duration_str)
             if images:
                 body["images"] = images
-            data = _http_json(port, "POST", "/v1/videos", headers, body, timeout=600)
+            data = _http_json(port, "POST", "/v1/videos", headers, body, timeout=_VIDEO_HTTP_TIMEOUT_SEC)
 
             video_url = data.get("video_url") or data.get("url")
             if not video_url and isinstance(data.get("data"), list) and data["data"]:
@@ -229,7 +233,7 @@ def _run_model_test(
             task_id = data.get("id") or data.get("task_id")
 
             poll_headers = {"Authorization": f"Bearer {key}"} if key else {}
-            while not video_url and task_id and (time.time() - t0) < 480:
+            while not video_url and task_id and (time.time() - t0) < _VIDEO_HTTP_TIMEOUT_SEC:
                 time.sleep(3)
                 pdata = _http_json(
                     port,
@@ -312,8 +316,9 @@ def _run_model_test(
         parts_text: list[str] = []
         reasoning_text: list[str] = []
         extra_auds: list[str] = []
+        chat_timeout = _VIDEO_HTTP_TIMEOUT_SEC if meta.get("category") == "video" else _CHAT_HTTP_TIMEOUT_SEC
         if use_stream:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=360)
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=chat_timeout)
             try:
                 conn.request("POST", "/v1/chat/completions", body=json.dumps(body).encode("utf-8"), headers=headers)
                 resp = conn.getresponse()
@@ -341,7 +346,7 @@ def _run_model_test(
             finally:
                 conn.close()
         else:
-            data = _http_json(port, "POST", "/v1/chat/completions", headers, body, timeout=360)
+            data = _http_json(port, "POST", "/v1/chat/completions", headers, body, timeout=chat_timeout)
             if data.get("error"):
                 return {"ok": False, "error": str(data["error"])}
             msg = ((data.get("choices") or [{}])[0]).get("message") or {}

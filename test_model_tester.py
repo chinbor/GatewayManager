@@ -256,6 +256,73 @@ class ModelCatalogAndTesterTests(unittest.TestCase):
         parts = captured_bodies[1]["contents"][0]["parts"]
         self.assertTrue(any(p.get("inlineData", {}).get("mimeType") == "video/mp4" for p in parts))
 
+    def test_video_requests_use_extended_timeout_aligned_with_muse_v1_6_19(self):
+        from core import v1_gateway
+
+        self.assertGreaterEqual(v1_gateway._TASK_TIMEOUT_SEC, 1080)
+
+        captured_timeouts = []
+
+        class FakeConn:
+            def __init__(self, host, port, timeout=None):
+                captured_timeouts.append((port, timeout))
+                self._port = port
+                self._lines = [
+                    b'data: {"choices":[{"delta":{"content":"[video](https://example.com/v.mp4)"}}]}\n',
+                    b"data: [DONE]\n",
+                    b"",
+                ]
+
+            def request(self, method, path, body=None, headers=None):
+                self._path = path
+
+            def getresponse(self):
+                lines = self._lines
+                port = self._port
+
+                class Resp:
+                    status = 200
+                    reason = "OK"
+
+                    def read(self):
+                        if port == 18610:
+                            return b'{"video_url":"https://example.com/muse.mp4"}'
+                        return b'{"choices":[{"message":{"content":"hi"}}]}'
+
+                    def readline(self):
+                        return lines.pop(0) if lines else b""
+
+                return Resp()
+
+            def close(self):
+                pass
+
+        services = [
+            {"id": "muse2api", "port": 18610},
+            {"id": "flow2api", "port": 8009},
+            {"id": "aistudio2api", "port": 2048},
+        ]
+        with patch("core.model_tester.http.client.HTTPConnection", FakeConn):
+            r1 = model_tester._run_model_test(
+                {"service_id": "muse2api", "model": "muse-video-2.0", "prompt": "city"},
+                services,
+                lambda _: "k",
+            )
+            r2 = model_tester._run_model_test(
+                {"service_id": "flow2api", "model": "omni-1.2-flash", "prompt": "city"},
+                services,
+                lambda _: "k",
+            )
+            r3 = model_tester._run_model_test(
+                {"service_id": "aistudio2api", "model": "gemini-3.8-flash", "prompt": "hi"},
+                services,
+                lambda _: "k",
+            )
+        self.assertTrue(r1["ok"] and r2["ok"] and r3["ok"])
+        self.assertEqual(captured_timeouts[0], (18610, 900))
+        self.assertEqual(captured_timeouts[1], (8009, 900))
+        self.assertEqual(captured_timeouts[2], (2048, 360))
+
 
 if __name__ == "__main__":
     unittest.main()

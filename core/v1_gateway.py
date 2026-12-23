@@ -70,7 +70,7 @@ def _persist_task(task: dict[str, Any]) -> None:
 # 异步任务并发上限：避免一次提交几十个任务把下游网关打爆或耗尽本机资源。
 _MAX_CONCURRENT_TASKS = int(os.environ.get("GM_V1_MAX_CONCURRENT", "4") or 4)
 # 单个任务最长处理时间；超时标记失败，防止线程被永远占住。
-_TASK_TIMEOUT_SEC = float(os.environ.get("GM_V1_TASK_TIMEOUT", "900") or 900)
+_TASK_TIMEOUT_SEC = float(os.environ.get("GM_V1_TASK_TIMEOUT", "1080") or 1080)
 _EXECUTOR = ThreadPoolExecutor(max_workers=_MAX_CONCURRENT_TASKS, thread_name_prefix="gm-v1-task")
 
 # 模型索引缓存：resolve_model 每次遍历全部网关模型会重复触发模型列表读取，
