@@ -131,8 +131,8 @@ let stateData = null;
       {
         key: 'gemini',
         title: 'Gemini',
-        subtitle: 'Google 生态 · AIStudio / Gemini / FlowMusic / Flow / Colab',
-        ids: ['aistudio2api', 'gemini2api', 'flowmusic2api', 'flow2api'],
+        subtitle: 'Google 生态 · AIStudio / Gemini / FlowMusic / Flow / Vids / Colab',
+        ids: ['aistudio2api', 'gemini2api', 'flowmusic2api', 'flow2api', 'vids2api'],
         extraRowsHtml: renderColabRow(),
         actionHtml: `<button class="btn btn-sm btn-primary" onclick="openAccountSyncModal()" title="统一导入与自动续登 Gemini 生态下 4 个网关的 Google 账号">🔑 账号托管</button>`,
       },
@@ -169,6 +169,7 @@ let stateData = null;
         gemini2api: { text: '免积分 · 文/深研/图/视频/音乐', cls: 'tag-on' },
         flowmusic2api: { text: '耗积分 · Lyria 音乐', cls: 'tag-warn' },
         flow2api: { text: '耗积分 · 高阶生图/视频/续写', cls: 'tag-warn' },
+        vids2api: { text: '免打码 · 3~15s视频/生图/TTS', cls: 'tag-on' },
         muse2api: { text: '免积分 · 文/图/视频主力', cls: 'tag-on' },
       };
       const capMeta = GW_CAP_BADGE[s.id] || { text: '内置网关', cls: 'tag-off' };

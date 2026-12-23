@@ -261,7 +261,7 @@ AUTO_ALIASES: list[dict[str, Any]] = [
         "recommended": True,
         "tags": ["智能路由", "高画质成片", "免积分优先"],
         "use_case": "自动选择当前最稳的高画质文生/图生视频模型（优先免积分节点）",
-        "targets": ["gemini-omni-1.2-flash", "muse-video-2.0", "gemini-video", "omni-1.2-flash", "veo-3.1-lite"],
+        "targets": ["gemini-omni-1.2-flash", "muse-video-2.0", "vids2api/vids-video", "gemini-video", "omni-1.2-flash", "veo-3.1-lite"],
         "protocols": ["chat_completions", "openai_videos"],
     },
     {
@@ -275,7 +275,7 @@ AUTO_ALIASES: list[dict[str, Any]] = [
         "recommended": True,
         "tags": ["智能路由", "角色一致", "多图参考", "免积分优先"],
         "use_case": "自动选择支持多图主体一致的参考生视频模型，适合连续分镜（优先免积分节点）",
-        "targets": ["gemini-omni-1.2-flash", "muse-video-2.0", "omni-1.2-flash"],
+        "targets": ["gemini-omni-1.2-flash", "muse-video-2.0", "vids2api/vids-video", "omni-1.2-flash"],
         "protocols": ["chat_completions", "openai_videos"],
     },
     {

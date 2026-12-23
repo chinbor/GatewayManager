@@ -52,6 +52,18 @@
       ]
     },
     {
+      "id": "vids2api",
+      "name": "Vids2API",
+      "repo": "TheSmallHanCat/vids2api",
+      "branch": "main",
+      "synced_sha": "5ae0ef5",
+      "watch_paths": [
+        "src/services/",
+        "src/core/",
+        "src/api/"
+      ]
+    },
+    {
       "id": "muse2api",
       "name": "Muse2API",
       "repo": "czg86389-hub/muse2api",

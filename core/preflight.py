@@ -25,6 +25,7 @@ _GATEWAY_ENTRYPOINTS: dict[str, tuple[str, ...]] = {
     "gemini2api": ("gemini-web2api.exe",),
     "flowmusic2api": ("flowmusic2api.exe",),
     "flow2api": ("main.py",),
+    "vids2api": ("main.py",),
     "muse2api": ("app.py",),
 }
 
@@ -33,6 +34,7 @@ _GATEWAY_FOLDER_NAMES: dict[str, str] = {
     "gemini2api": "Gemini2API",
     "flowmusic2api": "FlowMusic2API",
     "flow2api": "Flow2API",
+    "vids2api": "Vids2API",
     "muse2api": "muse2api",
 }
 

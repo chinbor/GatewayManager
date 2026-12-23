@@ -674,6 +674,35 @@ def _probe_aistudio2api(workspace_dir: str, now: float, google_tiers: dict[str, 
     }
 
 
+def _probe_vids2api(workspace_dir: str) -> dict[str, Any]:
+    """探测内置 Vids2API（:8687）账号池与图片/视频/语音剩余配额。"""
+    db_path = gateway_path(workspace_dir, "Vids2API", "data", "vids2api.db")
+    if not os.path.isfile(db_path):
+        return {"state": "warn", "summary": "未导入账号", "detail": "请在 Vids2API 后台（:8687/manage）导入 Google Cookie 或使用扩展同步", "total": 0}
+    try:
+        conn = sqlite3.connect(db_path, timeout=2)
+        try:
+            rows = conn.execute(
+                "SELECT email, is_active, status, quota_image_available, quota_video_available, quota_speech_available, last_error FROM accounts"
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception as e:
+        return {"state": "warn", "summary": "数据库读取异常", "detail": str(e)[:100], "total": 0}
+    if not rows:
+        return {"state": "warn", "summary": "0 个账号（待导入）", "detail": "请打开 Vids2API 后台导入 Google 账号 Cookie", "total": 0}
+    total = len(rows)
+    active = sum(1 for r in rows if int(r[1] or 0) == 1 and str(r[2] or "").lower() not in ("banned", "error", "expired"))
+    q_img = sum(int(r[3]) for r in rows if r[3] is not None)
+    q_vid = sum(int(r[4]) for r in rows if r[4] is not None)
+    q_tts = sum(int(r[5]) for r in rows if r[5] is not None)
+    quota_note = f" · 图{q_img}/视{q_vid}/音{q_tts}" if (q_img or q_vid or q_tts) else ""
+    state = "ok" if active > 0 else "err"
+    summary = f"{active}/{total} 在线{quota_note}" if active > 0 else f"0/{total} 可用"
+    detail_lines = [f"{r[0] or 'account'}: {r[2] or 'active'}" + (f" ({r[6][:40]})" if r[6] else "") for r in rows[:6]]
+    return {"state": state, "summary": summary, "detail": "\n".join(detail_lines), "total": total, "active": active}
+
+
 def _probe_gemini2api(workspace_dir: str) -> dict[str, str]:
     avail = 0
     total_acc = 0
@@ -805,6 +834,8 @@ def refresh_accounts_once(
                 account_cache[sid] = _probe_muse2api(workspace_dir, get_api_key)
             elif sid == "aistudio2api":
                 account_cache[sid] = _probe_aistudio2api(workspace_dir, now, google_tiers=google_tiers)
+            elif sid == "vids2api":
+                account_cache[sid] = _probe_vids2api(workspace_dir)
             elif sid == "gemini2api":
                 account_cache[sid] = _probe_gemini2api(workspace_dir)
         except Exception as e:

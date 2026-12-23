@@ -313,6 +313,21 @@ def _get_service_api_key(svc_id: str) -> str:
     if svc_id == "flow2api":
         t = _read_toml_simple(gateway_path(WORKSPACE_DIR, "Flow2API", "config", "setting.toml"))
         return t.get("global.api_key") or t.get("api_key", "")
+    if svc_id == "vids2api":
+        db_p = gateway_path(WORKSPACE_DIR, "Vids2API", "data", "vids2api.db")
+        if os.path.exists(db_p):
+            try:
+                conn = sqlite3.connect(db_p)
+                try:
+                    row = conn.execute("SELECT api_key FROM admin_config LIMIT 1").fetchone()
+                finally:
+                    conn.close()
+                if row and row[0]:
+                    return str(row[0]).strip()
+            except Exception:
+                pass
+        t = _read_toml_simple(gateway_path(WORKSPACE_DIR, "Vids2API", "config", "setting.toml"))
+        return t.get("global.api_key") or t.get("api_key", "han1234")
     if svc_id == "flowmusic2api":
         db_p = gateway_path(WORKSPACE_DIR, "FlowMusic2API", "data", "flowmusic2api.db")
         if os.path.exists(db_p):

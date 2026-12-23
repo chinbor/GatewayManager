@@ -30,6 +30,68 @@ def _classify_model_meta(service_id: str, model_id: str, desc: str = "") -> dict
     """
     mid = model_id.lower()
 
+    # 0. Vids2API（Google Vids 免打码生图/视频/语音网关）
+    if service_id == "vids2api":
+        if "image" in mid:
+            return {
+                "id": model_id,
+                "desc": desc or "Google Vids 免打码图像模型（支持文生图与编辑）",
+                "category": "image",
+                "category_label": "图片模型",
+                "badge": "文生图 + 编辑",
+                "modes_supported": ["文生图 (1~4张)", "图生图编辑"],
+                "supports_images": True,
+                "min_images": 0,
+                "max_images": 1,
+                "supports_aspect_ratio": True,
+                "aspect_ratios": ["1:1", "16:9", "9:16"],
+                "default_aspect_ratio": "1:1",
+                "supports_duration": False,
+                "durations": [],
+                "requires_video_id": False,
+                "protocols": ["vids_media"],
+                "default_prompt": "一只穿着宇航服的橘猫在月球表面喝咖啡，电影级柔和光影",
+            }
+        if "speech" in mid or "tts" in mid:
+            return {
+                "id": model_id,
+                "desc": desc or "Google Vids 30 声线 TTS 语音合成（英文）",
+                "category": "audio",
+                "category_label": "音频 / 语音",
+                "badge": "30 声线 TTS",
+                "modes_supported": ["英文文本转 WAV 语音"],
+                "supports_images": False,
+                "min_images": 0,
+                "max_images": 0,
+                "supports_aspect_ratio": False,
+                "aspect_ratios": [],
+                "supports_duration": False,
+                "durations": [],
+                "requires_video_id": False,
+                "protocols": ["vids_media"],
+                "default_prompt": "Hello from GatewayManager and Google Vids.",
+            }
+        return {
+            "id": model_id,
+            "desc": desc or "Google Vids 免打码视频模型（3~15秒，720p/1080p，6种模式）",
+            "category": "video",
+            "category_label": "视频模型",
+            "badge": "文/图/多参考/延长/1080p",
+            "modes_supported": ["文生视频 (text)", "图生视频 (animate)", "多素材合成 (ingredients)", "视频延长 (extend)"],
+            "supports_images": True,
+            "min_images": 0,
+            "max_images": 4,
+            "supports_aspect_ratio": True,
+            "aspect_ratios": ["16:9", "9:16"],
+            "default_aspect_ratio": "16:9",
+            "supports_duration": True,
+            "durations": ["3", "5", "8", "10", "15"],
+            "default_duration": "5",
+            "requires_video_id": False,
+            "protocols": ["vids_media"],
+            "default_prompt": "海边日落时分，镜头缓缓拉远，海浪轻拍金色沙滩，电影级自然光影",
+        }
+
     # 1. Flow2API 生图/生视频模型
     if service_id == "flow2api":
         if any(k in mid for k in ("image", "imagen", "banana", "svg", "layers", "segments")):

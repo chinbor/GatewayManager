@@ -8,6 +8,7 @@ import json
 import re
 import time
 import urllib.parse
+import uuid
 import wave
 from collections.abc import Callable
 from typing import Any
@@ -184,6 +185,139 @@ def _run_model_test(
                 "images": out_imgs,
                 "audios": [],
                 "videos": [],
+            }
+
+        if protocol == "vids_media":
+            headers = {"Content-Type": "application/json", "Idempotency-Key": uuid.uuid4().hex}
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+            poll_headers = {"Authorization": f"Bearer {key}"} if key else {}
+
+            def _fetch_vids_binary(rel_or_abs: str) -> bytes:
+                p_url = rel_or_abs
+                if p_url.startswith("http://") or p_url.startswith("https://"):
+                    p_url = urllib.parse.urlparse(p_url).path or p_url
+                conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=120)
+                try:
+                    conn.request("GET", p_url, headers=poll_headers)
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    if resp.status >= 400:
+                        raise _LocalHttpError(resp.status, resp.reason or "", raw.decode("utf-8", "replace")[:300])
+                    return raw
+                finally:
+                    conn.close()
+
+            def _strip_data_b64(u: str) -> str:
+                if u.startswith("data:") and ";base64," in u:
+                    return u.split(";base64,", 1)[1]
+                return u
+
+            if "image" in model.lower():
+                body = {"model": model, "prompt": prompt, "n": n_val, "response_format": "b64_json"}
+                if aspect_ratio in ("1:1", "16:9", "9:16"):
+                    body["aspect_ratio"] = aspect_ratio
+                data = _http_json(port, "POST", "/v1/images/generations", headers, body, timeout=300)
+                out_imgs = [
+                    it.get("url") or f"data:image/jpeg;base64,{it['b64_json']}"
+                    for it in (data.get("data") or [])
+                    if it.get("url") or it.get("b64_json")
+                ]
+                return {
+                    "ok": True,
+                    "elapsed_sec": round(time.time() - t0, 2),
+                    "text": f"Vids2API 生图完成（{len(out_imgs)} 张）",
+                    "images": out_imgs,
+                    "audios": [],
+                    "videos": [],
+                }
+
+            if "speech" in model.lower() or "tts" in model.lower():
+                conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=300)
+                try:
+                    s_body = json.dumps({"model": model, "input": prompt, "voice": voice or "Puck"}).encode("utf-8")
+                    conn.request("POST", "/v1/audio/speech", body=s_body, headers=headers)
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    if resp.status >= 400:
+                        raise _LocalHttpError(resp.status, resp.reason or "", raw.decode("utf-8", "replace")[:300])
+                    if resp.status == 200 and raw[:4] == b"RIFF":
+                        wav_b64 = base64.b64encode(raw).decode("ascii")
+                        return {
+                            "ok": True,
+                            "elapsed_sec": round(time.time() - t0, 2),
+                            "text": "Vids2API 语音合成完成",
+                            "images": [],
+                            "audios": [f"data:audio/wav;base64,{wav_b64}"],
+                            "videos": [],
+                        }
+                    # 202 异步收据轮询
+                    rec = json.loads(raw.decode("utf-8", "replace"))
+                    gid = ((rec.get("error") or {}).get("vids_receipt") or {}).get("id") or rec.get("id")
+                    while gid and (time.time() - t0) < 300:
+                        time.sleep(2)
+                        st_d = _http_json(port, "GET", f"/v1/vids/generations/{urllib.parse.quote(str(gid))}", poll_headers, timeout=15)
+                        st = str(st_d.get("status") or "").lower()
+                        if st == "completed":
+                            wav_raw = _fetch_vids_binary(f"/v1/vids/generations/{gid}/content")
+                            wav_b64 = base64.b64encode(wav_raw).decode("ascii")
+                            return {
+                                "ok": True,
+                                "elapsed_sec": round(time.time() - t0, 2),
+                                "text": "Vids2API 语音合成完成",
+                                "images": [],
+                                "audios": [f"data:audio/wav;base64,{wav_b64}"],
+                                "videos": [],
+                            }
+                        if st in ("failed", "error"):
+                            return {"ok": False, "elapsed_sec": round(time.time() - t0, 2), "error": f"Vids2API 语音失败: {st_d}"}
+                    return {"ok": False, "elapsed_sec": round(time.time() - t0, 2), "error": "Vids2API 语音合成超时"}
+                finally:
+                    conn.close()
+
+            # vids-video
+            is_portrait = aspect_ratio in ("9:16", "3:4")
+            is_1080 = "1080" in (resolution or "").lower()
+            v_size = ("1080x1920" if is_1080 else "720x1280") if is_portrait else ("1920x1080" if is_1080 else "1280x720")
+            secs = 5
+            if duration_str and duration_str.isdigit():
+                secs = max(3, min(15, int(duration_str)))
+            v_body: dict[str, Any] = {"model": model, "prompt": prompt, "seconds": secs, "size": v_size}
+            if video_media_id:
+                v_body["mode"] = "extend"
+                v_body["source_id"] = video_media_id
+            elif len(images) > 1:
+                v_body["mode"] = "ingredients"
+                v_body["images_base64"] = [_strip_data_b64(u) for u in images]
+            elif len(images) == 1:
+                v_body["mode"] = "animate"
+                v_body["image_base64"] = _strip_data_b64(images[0])
+            else:
+                v_body["mode"] = "text"
+
+            v_data = _http_json(port, "POST", "/v1/videos", headers, v_body, timeout=_VIDEO_HTTP_TIMEOUT_SEC)
+            vid_id = str(v_data.get("id") or "")
+            content_url = str(v_data.get("content_url") or "")
+            status_v = str(v_data.get("status") or "").lower()
+            while status_v != "completed" and vid_id and (time.time() - t0) < _VIDEO_HTTP_TIMEOUT_SEC:
+                if status_v in ("failed", "error", "cancelled"):
+                    return {"ok": False, "elapsed_sec": round(time.time() - t0, 2), "error": f"Vids2API 视频失败: {v_data}"}
+                time.sleep(3)
+                v_data = _http_json(port, "GET", f"/v1/videos/{urllib.parse.quote(vid_id)}", poll_headers, timeout=15)
+                status_v = str(v_data.get("status") or "").lower()
+                content_url = str(v_data.get("content_url") or content_url)
+            if status_v != "completed" or not content_url:
+                return {"ok": False, "elapsed_sec": round(time.time() - t0, 2), "error": f"Vids2API 视频未完成: {v_data}"}
+            mp4_bytes = _fetch_vids_binary(content_url)
+            mp4_b64 = base64.b64encode(mp4_bytes).decode("ascii")
+            return {
+                "ok": True,
+                "elapsed_sec": round(time.time() - t0, 2),
+                "text": f"Vids2API 视频生成完成（{secs}s · {v_size}）",
+                "images": [],
+                "audios": [],
+                "videos": [f"data:video/mp4;base64,{mp4_b64}"],
+                "video_media_id": vid_id,
             }
 
         if protocol == "openai_images":

@@ -65,6 +65,22 @@
     "default_test_model": "gemini-3.1-flash-image"
   },
   {
+    "id": "vids2api",
+    "name": "Vids2API",
+    "desc": "Google Vids 免打码生图/视频/TTS网关",
+    "port": 8687,
+    "folder": "gateways\\Vids2API",
+    "admin_url": "http://127.0.0.1:8687/manage",
+    "start_target": "gateways\\Vids2API\\启动网关.ps1",
+    "stop_target": "gateways\\Vids2API\\停止网关.ps1",
+    "shortcut_name": "Vids2API.lnk",
+    "log_files": [
+      "gateways\\Vids2API\\service.stderr.log",
+      "gateways\\Vids2API\\service.stdout.log"
+    ],
+    "default_test_model": "vids-image"
+  },
+  {
     "id": "muse2api",
     "name": "Muse2API",
     "desc": "Muse AI 生图/视频/对话网关",
