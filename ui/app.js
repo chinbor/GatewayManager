@@ -68,12 +68,8 @@ let stateData = null;
     const logBtn = document.getElementById('btnTrimLogs');
     if (logBtn) logBtn.textContent = `🧹 日志 (${d.total_log_mb || 0}M)`;
 
-    const kpiOnlineEl = document.getElementById('kpiOnline');
-    if (kpiOnlineEl) kpiOnlineEl.textContent = `${d.running_count} / ${d.total_count} 网关在线`;
     const kpiMemEl = document.getElementById('kpiMem');
     if (kpiMemEl) kpiMemEl.textContent = `${totalMem} MB`;
-    const kpiAccEl = document.getElementById('kpiAccounts');
-    if (kpiAccEl) kpiAccEl.textContent = `${okServices} / ${d.total_count} 网关凭证健康`;
     const obBanner = document.getElementById('onboardingBanner');
     if (obBanner && !window._onboardingForcePreview) {
       let dismissed = false;
@@ -94,51 +90,48 @@ let stateData = null;
         ? `守护开启 · 自愈 ${d.total_watchdog_restarts || 0} 次`
         : '崩溃自愈已关闭';
     }
-    const kpiAutoEl = document.getElementById('kpiAutostart');
-    if (kpiAutoEl) kpiAutoEl.textContent = `开机自启：${d.autostart_count || 0} / ${d.total_count} 个网关已开启`;
     const kpiModelsEl = document.getElementById('kpiModels');
     if (kpiModelsEl) {
       kpiModelsEl.textContent = d.model_total > 0 ? `${d.model_total} 个可用` : '统计中...';
     }
-    const cats = d.models_by_category || {};
-    const catSummary = Object.keys(cats).length
-      ? `文${cats.text || 0}/图${cats.image || 0}/视${cats.video || 0}/音${(cats.music || 0) + (cats.audio || 0)}`
-      : '文/图/视频/音乐';
-    const kpiLogEl = document.getElementById('kpiLogSize');
-    if (kpiLogEl) kpiLogEl.textContent = `${catSummary} · 日志共 ${d.total_log_mb || 0} MB`;
     const lastRefEl = document.getElementById('lastRefreshTime');
     if (lastRefEl) lastRefEl.textContent = `更新于 ${d.timestamp || ''}`;
 
-    // 主表格按体系分组渲染：Gemini (AIStudio / Gemini / FlowMusic / Flow / Colab) 与 Muse (Muse2API)
+    // 主表格（极简 5 列：服务 / 状态 / 账号与额度 / 自启 / 操作）
     const renderColabRow = () => {
       const cState = colab.state || 'off';
-      const cTagCls = cState === 'ok' ? 'tag-on' : (cState === 'warn' ? 'tag-warn' : 'tag-off');
-      const runTag = !colab.installed
-        ? `<span class="tag tag-off"><span class="dot dot-off"></span>未安装</span>`
+      const cDot = cState === 'ok' ? 'dot-on' : (cState === 'warn' ? 'dot-warn' : 'dot-off');
+      const runHtml = !colab.installed
+        ? `<span class="status-inline off"><span class="dot dot-off"></span>未安装</span>`
         : (colab.active_sessions > 0
-            ? `<span class="tag tag-on"><span class="dot dot-on"></span>${colab.active_sessions} 个GPU会话</span>`
-            : `<span class="tag tag-off"><span class="dot dot-off"></span>空闲 · 0消耗</span>`);
+            ? `<span class="status-inline ok"><span class="dot dot-on"></span>${colab.active_sessions} 个GPU会话</span>`
+            : `<span class="status-inline off"><span class="dot dot-off"></span>空闲<span class="status-sub">· 0消耗</span></span>`);
       const cTitle = escapeHtml([colab.summary || '', colab.detail || ''].filter(Boolean).join('\n'));
       return `
         <tr>
-          <td style="padding-left:22px;">
-            <div class="svc-name">Google Colab</div>
-            <div class="svc-desc">云端 GPU/TPU 算力 (按需跑模型)</div>
+          <td style="padding-left:24px;">
+            <div class="svc-title-row">
+              <span class="svc-name">Google Colab</span>
+              <span class="svc-port-chip">CLI</span>
+            </div>
+            <div class="svc-desc">按需云端 CPU / T4 / A100 开源算力（13 个模型）</div>
           </td>
-          <td><span class="port-badge">CLI</span></td>
-          <td>${runTag}</td>
-          <td><span class="tag tag-ellipsis ${cTagCls}" title="${cTitle}">${escapeHtml(colab.summary || '未授权')}</span></td>
-          <td><div class="ver-box"><span class="tag tag-off">按需 GPU · 开源算力</span></div></td>
-          <td><span style="font-size:11px;color:#94a3b8;">按需启停</span></td>
+          <td>${runHtml}</td>
           <td>
-            <div class="row-actions">
+            <span class="acc-text ${cState === 'warn' ? 'warn' : ''}" title="${cTitle}">
+              <span class="dot ${cDot}"></span>${escapeHtml(colab.summary || '未授权')}
+            </span>
+          </td>
+          <td><span style="font-size:11.5px;color:#94a3b8;">按需</span></td>
+          <td style="text-align:right;">
+            <div class="row-actions" style="justify-content:flex-end;">
               ${!colab.installed
-                ? `<button class="btn btn-sm btn-success" onclick="installColabCli(this)">⬇ 一键安装</button>`
+                ? `<button class="btn btn-sm btn-primary" onclick="installColabCli(this)">⬇ 一键安装</button>`
                 : (colab.authenticated
                     ? `<button class="btn btn-sm" onclick="refreshColabQuick()">刷新</button>`
-                    : `<button class="btn btn-sm btn-success" onclick="triggerColabLogin()">登录</button>`)
+                    : `<button class="btn btn-sm btn-primary" onclick="triggerColabLogin()">授权</button>`)
               }
-              <button class="btn btn-sm btn-primary" onclick="openColabModal()">⚡ 算力台</button>
+              <button class="btn btn-sm" onclick="openColabModal()">⚡ 算力台</button>
               ${colab.active_sessions > 0 ? `<button class="btn btn-sm btn-danger" onclick="stopAllColabSessions()">释放</button>` : ''}
             </div>
           </td>
@@ -149,79 +142,73 @@ let stateData = null;
     const SERVICE_GROUPS = [
       {
         key: 'gemini',
-        title: 'Gemini',
-        subtitle: 'Google 生态 · AIStudio / Gemini / FlowMusic / Flow / Vids / Colab',
+        title: 'Google 生态',
+        subtitle: 'AIStudio / Gemini / FlowMusic / Flow / Vids / Colab',
         ids: ['aistudio2api', 'gemini2api', 'flowmusic2api', 'flow2api', 'vids2api'],
         extraRowsHtml: renderColabRow(),
-        actionHtml: '',
       },
       {
         key: 'muse',
-        title: 'Muse',
-        subtitle: 'Muse AI 生态 · 独立账号与密钥',
+        title: 'Muse AI',
+        subtitle: '独立账号与密钥',
         ids: ['muse2api'],
         extraRowsHtml: '',
-        actionHtml: '',
       },
     ];
+
+    const GW_CAP_DESC = {
+      aistudio2api: '免积分 · 文/图/视频/音乐/TTS',
+      gemini2api: '免积分 · 文/深研/图/视频/音乐',
+      flowmusic2api: '耗积分 · Lyria 音乐',
+      flow2api: '耗积分 · 高阶生图/视频/续写',
+      vids2api: '免打码 · 3~15s视频/生图/TTS',
+      muse2api: '免积分 · 文/图/视频主力',
+    };
 
     const svcMap = Object.fromEntries(svcs.map(s => [s.id, s]));
     const renderServiceRow = (s) => {
       const isRun = s.running;
-      const wdTag = s.watchdog_restarts ? ` · 自愈${s.watchdog_restarts}次` : '';
+      const wdTag = s.watchdog_restarts ? ` · 自愈${s.watchdog_restarts}` : '';
       let runHtml = '';
       if (s.pending) {
-        runHtml = `<span class="tag tag-warn"><span class="dot dot-warn"></span>${s.pending}</span>`;
+        runHtml = `<span class="status-inline warn"><span class="dot dot-warn"></span>${escapeHtml(s.pending)}</span>`;
       } else if (isRun) {
-        runHtml = `<span class="tag tag-on"><span class="dot dot-on"></span>运行中 · ${s.mem_mb}M${wdTag}</span>`;
+        runHtml = `<span class="status-inline ok"><span class="dot dot-on"></span>运行中<span class="status-sub">· ${s.mem_mb}M${wdTag}</span></span>`;
       } else {
-        runHtml = `<span class="tag tag-off"><span class="dot dot-off"></span>已停止${wdTag}</span>`;
+        runHtml = `<span class="status-inline off"><span class="dot dot-off"></span>已停止${wdTag}</span>`;
       }
 
       const acc = s.account || {};
-      const accCls = acc.state === 'ok' ? 'tag-on' : (acc.state === 'warn' ? 'tag-warn' : (acc.state === 'err' ? 'tag-err' : 'tag-off'));
+      const accDot = acc.state === 'ok' ? 'dot-on' : (acc.state === 'warn' ? 'dot-warn' : (acc.state === 'err' ? 'dot-err' : 'dot-off'));
+      const accCls = acc.state === 'warn' ? 'warn' : (acc.state === 'err' ? 'err' : '');
       const accTitle = escapeHtml([acc.summary || '', acc.detail || ''].filter(Boolean).join('\n'));
-      const accHtml = `<span class="tag tag-ellipsis ${accCls}" title="${accTitle}">${escapeHtml(acc.summary || '-')}</span>`;
-
-      const GW_CAP_BADGE = {
-        aistudio2api: { text: '免积分 · 文/图/视频/音乐/TTS', cls: 'tag-on' },
-        gemini2api: { text: '免积分 · 文/深研/图/视频/音乐', cls: 'tag-on' },
-        flowmusic2api: { text: '耗积分 · Lyria 音乐', cls: 'tag-warn' },
-        flow2api: { text: '耗积分 · 高阶生图/视频/续写', cls: 'tag-warn' },
-        vids2api: { text: '免打码 · 3~15s视频/生图/TTS', cls: 'tag-on' },
-        muse2api: { text: '免积分 · 文/图/视频主力', cls: 'tag-on' },
-      };
-      const capMeta = GW_CAP_BADGE[s.id] || { text: '内置网关', cls: 'tag-off' };
-
-      const pidTxt = s.pid ? `<span class="pid-txt">#${s.pid}</span>` : '';
+      const accHtml = `<span class="acc-text ${accCls}" title="${accTitle}"><span class="dot ${accDot}"></span>${escapeHtml(acc.summary || '-')}</span>`;
+      const capText = GW_CAP_DESC[s.id] || s.desc || '';
 
       return `
         <tr>
-          <td style="padding-left:22px;">
-            <div class="svc-name">${s.name}</div>
-            <div class="svc-desc">${s.desc}</div>
+          <td style="padding-left:24px;">
+            <div class="svc-title-row">
+              <span class="svc-name">${s.name}</span>
+              <span class="svc-port-chip" title="${s.pid ? 'PID #' + s.pid : '未运行'}">:${s.port}</span>
+            </div>
+            <div class="svc-desc">${escapeHtml(capText)}</div>
           </td>
-          <td><span class="port-badge">:${s.port}</span>${pidTxt}</td>
           <td>${runHtml}</td>
           <td>${accHtml}</td>
           <td>
-            <div class="ver-box">
-              <span class="tag ${capMeta.cls}">${capMeta.text}</span>
-            </div>
-          </td>
-          <td>
             <div class="switch ${s.autostart ? 'on' : ''}" onclick="toggleAutostart('${s.id}', ${!s.autostart})"></div>
           </td>
-          <td>
-            <div class="row-actions">
-              ${isRun
-                ? `<button class="btn btn-sm btn-danger" onclick="ctrlService('${s.id}', 'stop')">停止</button>
-                   <button class="btn btn-sm" onclick="ctrlService('${s.id}', 'restart')">重启</button>`
-                : `<button class="btn btn-sm btn-success" onclick="ctrlService('${s.id}', 'start')">启动</button>`
-              }
+          <td style="text-align:right;">
+            <div class="row-actions" style="justify-content:flex-end;">
+              <button class="btn btn-sm" onclick="openTestModal('${s.id}', '${s.name}')">测试</button>
               <button class="btn btn-sm" onclick="openUrl('${s.admin_url}')">后台</button>
-              <button class="btn btn-sm btn-primary" onclick="openTestModal('${s.id}', '${s.name}')">测试</button>
-              <button class="btn btn-sm" onclick="selectLogTab('${s.id}')">日志</button>
+              <button class="btn btn-sm" onclick="selectLogTab('${s.id}', true)">日志</button>
+              ${isRun
+                ? `<button class="btn btn-sm btn-icon" onclick="ctrlService('${s.id}', 'restart')" title="重启 ${s.name}">↻</button>
+                   <button class="btn btn-sm btn-icon danger" onclick="ctrlService('${s.id}', 'stop')" title="停止 ${s.name}">⏹</button>`
+                : `<button class="btn btn-sm btn-icon" onclick="ctrlService('${s.id}', 'start')" title="启动 ${s.name}">▶</button>`
+              }
             </div>
           </td>
         </tr>
@@ -237,52 +224,18 @@ let stateData = null;
       const arrow = isCollapsed ? '▸' : '▾';
       const headerRow = `
         <tr style="background:#f8fafc;">
-          <td colspan="7" style="padding:8px 14px;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-              <div onclick="toggleGroupCollapse('${g.key}')" style="display:flex;align-items:center;gap:8px;cursor:pointer;user-select:none;" title="点击折叠或展开 ${g.title} 分组">
-                <span style="font-size:13px;color:#475569;width:12px;display:inline-block;">${arrow}</span>
-                <span style="font-weight:700;font-size:13px;color:#0f172a;">${g.title}</span>
-                <span style="font-size:11px;color:#64748b;">${g.subtitle}</span>
-                <span style="font-size:11px;color:#0f766e;background:#f0fdfa;border:1px solid #ccfbf1;padding:1px 7px;border-radius:999px;">${runCnt}/${groupSvcs.length} 在线</span>
-              </div>
-              <div style="display:flex;align-items:center;gap:6px;">${g.actionHtml}</div>
+          <td colspan="5" style="padding:7px 16px;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;">
+            <div onclick="toggleGroupCollapse('${g.key}')" style="display:flex;align-items:center;gap:8px;cursor:pointer;user-select:none;" title="点击折叠或展开 ${g.title}">
+              <span style="font-size:12px;color:#64748b;width:12px;display:inline-block;">${arrow}</span>
+              <span style="font-weight:600;font-size:12.5px;color:#0f172a;">${g.title}</span>
+              <span style="font-size:11.5px;color:#94a3b8;">${g.subtitle}</span>
+              <span style="margin-left:auto;font-size:11.5px;color:#64748b;">${runCnt}/${groupSvcs.length} 在线</span>
             </div>
           </td>
         </tr>
       `;
       if (isCollapsed) return headerRow;
       return headerRow + groupSvcs.map(renderServiceRow).join('') + (g.extraRowsHtml || '');
-    }).join('');
-
-    // 右下栏（已精简移除，仅在旧布局存在时兼容渲染）
-    const inspector = document.getElementById('inspectorList');
-    if (inspector) inspector.innerHTML = SERVICE_GROUPS.map(g => {
-      const groupSvcs = g.ids.map(id => svcMap[id]).filter(Boolean);
-      if (!groupSvcs.length) return '';
-      const grpHead = `
-        <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 2px 2px;font-size:11px;font-weight:700;color:#475569;letter-spacing:0.3px;">
-          <span>${g.title} 生态</span>
-          ${g.key === 'gemini' ? `<a href="javascript:void(0)" onclick="openAccountSyncModal()" style="color:#2563eb;text-decoration:none;font-weight:600;">🔑 账号托管</a>` : ''}
-        </div>
-      `;
-      const itemsHtml = groupSvcs.map(s => {
-        const acc = s.account || {};
-        const dotCls = acc.state === 'ok' ? 'dot-on' : (acc.state === 'warn' ? 'dot-warn' : 'dot-err');
-        return `
-          <div class="acc-item">
-            <div class="acc-item-left">
-              <div class="acc-item-title">
-                <span class="dot ${dotCls}"></span>
-                <span>${s.name}</span>
-                <span style="color:#64748b;font-weight:500;">(${acc.summary || '-'})</span>
-              </div>
-              <div class="acc-item-emails" title="${escapeHtml(acc.detail || '')}">${escapeHtml(acc.detail || '暂无账号明细')}</div>
-            </div>
-            <button class="btn btn-sm" onclick="openTestModal('${s.id}', '${s.name}')">⚡ 测模型</button>
-          </div>
-        `;
-      }).join('');
-      return grpHead + itemsHtml;
     }).join('');
   }
 
@@ -295,12 +248,22 @@ let stateData = null;
     } catch (e) {}
   }
 
-  async function selectLogTab(id) {
+  function toggleLogDrawer(forceOpen) {
+    const drawer = document.getElementById('logDrawer');
+    const btn = document.getElementById('btnToggleLogDrawer');
+    if (!drawer) return;
+    const willOpen = typeof forceOpen === 'boolean' ? forceOpen : drawer.classList.contains('collapsed');
+    drawer.classList.toggle('collapsed', !willOpen);
+    if (btn) btn.textContent = willOpen ? '▼ 收起' : '▲ 展开';
+  }
+
+  async function selectLogTab(id, autoOpen = false) {
     currentLogServiceId = id;
     const tabs = document.querySelectorAll('#logTabs .log-tab');
     tabs.forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.sid === id);
     });
+    if (autoOpen) toggleLogDrawer(true);
     await refreshEmbeddedLog();
   }
 

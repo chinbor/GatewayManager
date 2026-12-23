@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>2Api 网关与服务管家</title>
-<link rel="stylesheet" href="/style.css?v=20261223slim" />
+<link rel="stylesheet" href="/style.css?v=20261223pro" />
 </head>
 <body>
 
@@ -18,9 +18,9 @@
       <span class="tray-hint">（× 最小化到托盘）</span>
     </div>
 
-    <div class="top-actions" style="margin-left:auto;">
-      <button class="btn" id="btnAccountSyncTop" onclick="openAccountSyncModal()" style="border-color:#a7f3d0;background:#ecfdf5;color:#047857;font-weight:600;" title="一处统一登录 Google 账号并低风险自动同步到 5 个 Google 系网关">🔑 账号托管</button>
-      <button class="btn" id="btnV1Gateway" onclick="openV1Gateway()" style="border-color:#93c5fd;background:#eff6ff;color:#1d4ed8;font-weight:600;" title="查看聚合网关的接入地址、API Key、可用端点与模型清单">🔌 聚合网关</button>
+    <div class="top-actions">
+      <button class="btn" id="btnAccountSyncTop" onclick="openAccountSyncModal()" title="一处统一登录 Google 账号并低风险自动同步到 5 个 Google 系网关">🔑 账号托管</button>
+      <button class="btn btn-primary" id="btnV1Gateway" onclick="openV1Gateway()" title="查看聚合网关的接入地址、API Key、可用端点与模型清单">🔌 聚合网关</button>
       <button class="btn" id="btnAlertSettings" onclick="openAlertSettingsModal()" title="配置代理、开机自启、崩溃自愈、后台密码与预警阈值">⚙ 设置</button>
       <button class="btn" id="btnPreflight" onclick="openPreflightModal()" title="检查内置 Python 运行时、全部网关文件、Chrome、代理与端口状态">🧪 自检</button>
       <div class="ops-menu-wrap" id="opsMenuWrap">
@@ -30,7 +30,7 @@
           <button class="btn btn-sm" id="btnInspect" onclick="closeOpsMenu();inspectAccounts()" title="主动向各网关及上游验证 Cookie/Token 是否过期或限流">🔍 过期巡检</button>
           <button class="btn btn-sm" id="btnHealthSweep" onclick="closeOpsMenu();toggleHealthSweep()" title="按 6 秒间隔低速串行测试各运行中网关的代表模型，更新模型健康状态">🩺 低速体检</button>
           <button class="btn btn-sm" id="btnTrimLogs" onclick="closeOpsMenu();trimLogs()" title="单文件超 20MB 自动轮转，点击立即清理大日志">🧹 日志 (0M)</button>
-          <button class="btn btn-sm" onclick="closeOpsMenu();toggleOnboardingPreview()" title="在当前窗口切换显示或隐藏 3 步新手引导条">👋 新手引导</button>
+          <button class="btn btn-sm" onclick="closeOpsMenu();toggleOnboardingPreview()" title="在当前窗口切换显示或隐藏 4 步新手引导条">👋 新手引导</button>
         </div>
       </div>
     </div>
@@ -43,11 +43,11 @@
         <strong>👋 欢迎使用 2Api 网关管家：</strong>把你的 <b>Google AI（5大网关）+ Muse AI + Colab 算力</b> 聚合成 1 个本机 OpenAI 兼容接口（<code>http://127.0.0.1:18999/v1</code>），直接接入任意 AI 客户端、IDE 或视频工作台。
       </div>
       <div class="onboarding-steps">
-        <button class="onboarding-step" onclick="openAlertSettingsModal()" title="仅访问 Google 系服务与 Colab 需要科学上网代理；海外或已开 TUN 模式留空直连">① 配代理（⚙ 设置 · 仅 Google 需要）</button>
+        <button class="onboarding-step" onclick="openAlertSettingsModal()" title="Google 系网关、Muse AI 与 Colab 均需科学上网代理；海外或已开 TUN 模式留空直连">① 配代理（⚙ 设置 · 科学上网）</button>
         <span style="color:#93c5fd;">→</span>
         <button class="onboarding-step" onclick="openAccountSyncModal()" title="一处登录 Google 账号，自动同步 AIStudio / Gemini / Flow / FlowMusic / Vids 全部 5 个网关">② 登 Google（🔑 账号托管 · 1次同步5网关）</button>
         <span style="color:#93c5fd;">→</span>
-        <button class="onboarding-step" onclick="openUrl('http://127.0.0.1:18610/')" title="Muse AI 使用独立账号，国内直连无需代理；点此打开 Muse2API 后台登录">③ 登 Muse（🌐 打开 Muse 后台 · 可选）</button>
+        <button class="onboarding-step" onclick="openUrl('http://127.0.0.1:18610/')" title="Muse AI 使用独立账号（同样需科学上网）；点此打开 Muse2API 后台登录">③ 登 Muse（🌐 打开 Muse 后台 · 可选）</button>
         <span style="color:#93c5fd;">→</span>
         <button class="onboarding-step" onclick="openV1Gateway()" title="复制 Base URL 与 API Key，粘贴到任意支持 OpenAI 接口的软件即可使用">④ 拿接入地址（🔌 聚合网关）</button>
       </div>
@@ -67,46 +67,45 @@
     <span style="margin-left:auto;font-size:11.5px;color:var(--muted-2);" id="lastRefreshTime">--:--:--</span>
   </div>
 
-  <!-- 3. 中部：5 大 2API 网关控制主表（自适应无横向滚动） -->
+  <!-- 3. 中部：极简 5 列网关主表（信息零丢失，视野清爽呼吸感拉满） -->
   <div class="table-card">
     <table>
       <thead>
         <tr>
-          <th>网关服务</th>
-          <th>端口 / PID</th>
-          <th>运行状态</th>
-          <th>登录态 / 过期监控</th>
-          <th>能力 / 路由</th>
-          <th>开机自启</th>
-          <th>快捷操作</th>
+          <th>服务</th>
+          <th>状态</th>
+          <th>账号与额度</th>
+          <th>自启</th>
+          <th style="text-align:right;">操作</th>
         </tr>
       </thead>
       <tbody id="tbody"></tbody>
     </table>
   </div>
 
-  <!-- 4. 底部：全宽实时日志终端（移除与主表重复的右下角凭证明细栏） -->
-  <div class="bottom-grid single-col">
-    <div class="panel-card">
-      <div class="panel-head">
-        <div class="panel-title">
-          <span>📋 实时网关日志控制台</span>
-          <div class="log-tabs" id="logTabs">
-            <button class="log-tab" data-sid="aistudio2api" onclick="selectLogTab('aistudio2api')">AIStudio</button>
-            <button class="log-tab" data-sid="gemini2api" onclick="selectLogTab('gemini2api')">Gemini</button>
-            <button class="log-tab" data-sid="flowmusic2api" onclick="selectLogTab('flowmusic2api')">FlowMusic</button>
-            <button class="log-tab active" data-sid="flow2api" onclick="selectLogTab('flow2api')">Flow</button>
-            <button class="log-tab" data-sid="vids2api" onclick="selectLogTab('vids2api')">Vids</button>
-            <button class="log-tab" data-sid="muse2api" onclick="selectLogTab('muse2api')">Muse</button>
-            <span style="width:1px;height:14px;background:#cbd5e1;margin:0 2px;"></span>
-            <button class="log-tab" data-sid="manager" onclick="selectLogTab('manager')">管家</button>
-          </div>
-        </div>
-        <div style="display:flex;align-items:center;gap:6px;">
-          <button class="btn btn-sm" onclick="copyEmbeddedLog()" title="复制当前显示的日志">📋</button>
-          <button class="btn btn-sm" onclick="refreshEmbeddedLog()">🔄 刷新</button>
+  <!-- 4. 底部：可折叠实时日志抽屉（默认收起成 1 行干净底栏，点击任意「日志」自动展开） -->
+  <div class="log-drawer collapsed" id="logDrawer">
+    <div class="panel-head" style="cursor:pointer;user-select:none;" onclick="toggleLogDrawer()">
+      <div class="panel-title">
+        <span>📋 实时日志</span>
+        <div class="log-tabs" id="logTabs" onclick="event.stopPropagation()">
+          <button class="log-tab" data-sid="aistudio2api" onclick="selectLogTab('aistudio2api', true)">AIStudio</button>
+          <button class="log-tab" data-sid="gemini2api" onclick="selectLogTab('gemini2api', true)">Gemini</button>
+          <button class="log-tab" data-sid="flowmusic2api" onclick="selectLogTab('flowmusic2api', true)">FlowMusic</button>
+          <button class="log-tab active" data-sid="flow2api" onclick="selectLogTab('flow2api', true)">Flow</button>
+          <button class="log-tab" data-sid="vids2api" onclick="selectLogTab('vids2api', true)">Vids</button>
+          <button class="log-tab" data-sid="muse2api" onclick="selectLogTab('muse2api', true)">Muse</button>
+          <span style="width:1px;height:14px;background:#cbd5e1;margin:0 2px;"></span>
+          <button class="log-tab" data-sid="manager" onclick="selectLogTab('manager', true)">管家</button>
         </div>
       </div>
+      <div style="display:flex;align-items:center;gap:6px;" onclick="event.stopPropagation()">
+        <button class="btn btn-sm" onclick="copyEmbeddedLog()" title="复制当前显示的日志">📋</button>
+        <button class="btn btn-sm" onclick="refreshEmbeddedLog()">🔄</button>
+        <button class="btn btn-sm" id="btnToggleLogDrawer" onclick="toggleLogDrawer()">▲ 展开</button>
+      </div>
+    </div>
+    <div class="log-drawer-body">
       <div class="log-filter-bar">
         <input type="text" id="logFilterInput" placeholder="过滤关键字（如 429 / error / model）..." oninput="renderFilteredLog()" />
         <label class="log-opt"><input type="checkbox" id="logErrorsOnly" onchange="renderFilteredLog()"> 仅看异常</label>
@@ -509,7 +508,7 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
           <button class="btn btn-sm" type="button" id="btnDetectProxy" onclick="detectLocalProxy()">🔍 自动探测</button>
         </div>
         <div style="font-size:11.5px;color:#64748b;line-height:1.45;">
-          仅用于访问 Google 系网关（AIStudio / Gemini / Flow / Vids）与 Colab；如果你在海外、或代理软件已开 TUN 全局模式，留空直连即可（Muse AI 国内直连不走代理）。
+          用于访问 Google 系网关（AIStudio / Gemini / Flow / Vids）、Muse AI 与 Colab；如果你在海外、或代理软件已开 TUN 全局模式，留空直连即可。
         </div>
         <input type="text" id="cfgProxyUrl" placeholder="例如 http://127.0.0.1:7897（Clash Verge / Mihomo / v2rayN 等）" style="width:100%;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;box-sizing:border-box;font-family:monospace;font-size:12px;">
         <div id="proxyDetectHint" style="font-size:11.5px;color:#64748b;display:none;"></div>
@@ -554,6 +553,6 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
   </div>
 </div>
 
-<script src="/app.js?v=20261223slim2"></script>
+<script src="/app.js?v=20261223pro"></script>
 </body>
 </html>

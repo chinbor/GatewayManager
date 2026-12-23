@@ -46,7 +46,7 @@
 Download `GatewayManager-<version>-windows-amd64.zip` from [GitHub Releases](https://github.com/chinbor/GatewayManager/releases), extract it to a short path (e.g. `D:\GatewayManager`), and launch `GatewayManager.exe`.
 
 **4-Step Onboarding after Launch:**
-1. **Proxy (`⚙ Settings` → Auto-Detect)**: Only needed if your network requires an HTTP proxy (Clash/v2rayN) to reach Google services & Colab; leave blank for direct connection. Muse AI connects directly without proxy.
+1. **Proxy (`⚙ Settings` → Auto-Detect)**: Configure your local HTTP proxy (Clash/v2rayN) if your network requires a proxy to reach Google services, Muse AI & Colab; leave blank for direct connection.
 2. **Google Accounts (`🔑 Account Sync`)**: Sign in once in the isolated Chrome profile and click Sync — automatically provisions all 5 Google gateways (`AIStudio`, `Gemini`, `Flow`, `FlowMusic`, `Vids`) with low-risk auto-keepalive.
 3. **Muse AI (Optional)**: Click **Admin** on the `Muse2API` row (`http://127.0.0.1:18610/`) to sign in with your Muse account.
 4. **Connect Clients (`🔌 V1 Gateway`)**: Copy the Base URL (`http://127.0.0.1:18999/v1`) and Bearer API Key into any OpenAI-compatible app, IDE, or video studio.
