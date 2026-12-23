@@ -30,6 +30,23 @@ $stdout = Join-Path $PSScriptRoot 'service.stdout.log'
 $stderr = Join-Path $PSScriptRoot 'service.stderr.log'
 $pidFile = Join-Path $PSScriptRoot 'service.pid'
 
+# Windows 中文路径下 curl_cffi(libcurl) 无法直接打开含中文路径的 certifi/cacert.pem (curl error 77)
+# 自动复制到纯 ASCII 路径 C:\Users\Public\GatewayManager\cacert.pem 并注入 CURL_CA_BUNDLE
+try {
+    $certSrc = (& $python -c "import certifi; print(certifi.where())" 2>$null | Select-Object -First 1).Trim()
+    if ($certSrc -and (Test-Path $certSrc)) {
+        $asciiDir = Join-Path $env:PUBLIC 'GatewayManager'
+        New-Item -ItemType Directory -Path $asciiDir -Force | Out-Null
+        $asciiCa = Join-Path $asciiDir 'cacert.pem'
+        if (-not (Test-Path $asciiCa) -or ((Get-Item $certSrc).Length -ne (Get-Item $asciiCa).Length)) {
+            Copy-Item -Path $certSrc -Destination $asciiCa -Force
+        }
+        $env:CURL_CA_BUNDLE = $asciiCa
+        $env:SSL_CERT_FILE = $asciiCa
+        $env:REQUESTS_CA_BUNDLE = $asciiCa
+    }
+} catch { }
+
 $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
 

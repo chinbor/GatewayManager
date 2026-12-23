@@ -1159,6 +1159,26 @@ class AccountSyncManager:
         except Exception:
             return False
 
+    def _is_vids2api_account_healthy(self, email: str) -> bool:
+        """检查 Vids2API 数据库中该账号是否处于活跃且 ready（内置 HTTP Keepalive 保活正常），避免无故浏览器覆盖触发风控。"""
+        db_p = gateway_path(self.workspace_dir, "Vids2API", "data", "vids2api.db")
+        if not os.path.isfile(db_p):
+            return False
+        try:
+            conn = sqlite3.connect(db_p, timeout=2)
+            try:
+                row = conn.execute(
+                    "SELECT is_active, status FROM accounts WHERE LOWER(email) = ? LIMIT 1",
+                    (email.strip().lower(),),
+                ).fetchone()
+                if not row:
+                    return False
+                return bool(row[0]) and str(row[1] or "").strip().lower() == "ready"
+            finally:
+                conn.close()
+        except Exception:
+            return False
+
     def _push_to_vids2api(
         self,
         email: str,
@@ -1205,12 +1225,28 @@ class AccountSyncManager:
         cookies_json = json.dumps(google_cookies, ensure_ascii=False)
 
         # 1. 查询已有账号列表，若已存在则走 replace-cookies 无感续登
+        # 若 Vids2API 刚重启导致缓存的 admin_token 返回 401，通过本机免密代理 :18993 触发自动重登并刷新 token 后重试
         existing_id: int | None = None
         existing_active = True
         try:
-            req_list = urllib.request.Request("http://127.0.0.1:8687/api/accounts", headers=headers, method="GET")
-            with opener.open(req_list, timeout=10) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            def _fetch_vids_accounts() -> dict[str, Any]:
+                req_list = urllib.request.Request("http://127.0.0.1:8687/api/accounts", headers=headers, method="GET")
+                with opener.open(req_list, timeout=10) as resp:
+                    return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+            try:
+                data = _fetch_vids_accounts()
+            except urllib.error.HTTPError as e:
+                if e.code != 401:
+                    raise
+                try:
+                    with opener.open(urllib.request.Request("http://127.0.0.1:18993/api/accounts", method="GET"), timeout=10) as resp:
+                        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                    fresh_token = self.admin_token_getter("vids2api") if self.admin_token_getter else ""
+                    if fresh_token:
+                        headers["Authorization"] = f"Bearer {fresh_token}"
+                except Exception:
+                    raise e
             for item in (data.get("data") or []):
                 if str(item.get("email") or "").strip().lower() == email.lower():
                     existing_id = int(item["id"])
@@ -1353,6 +1389,15 @@ class AccountSyncManager:
                 elif self._is_flowmusic_account_healthy(key):
                     results.append("FlowMusic2API: 后台协议保活正常（跳过浏览器覆盖防冲突）")
                     sync_fm = False
+
+            # Vids2API 低风险防封处理：
+            # Vids2API 内置纯 HTTP Keepalive 自动轮换并持久化 Cookie（不开 Chrome、不触风控）。
+            # 未打开人工登录窗口的普通同步时，若后台该账号已处于 ready 健康态，直接跳过浏览器覆盖，避免会话冲突与额外风控。
+            # 仅当首次导入或后台真正掉线触发 auto_heal 时，才走受 60 分钟冷却保护的无头续签。
+            if sync_vids and not alive and not is_auto_heal:
+                if self._is_vids2api_account_healthy(key):
+                    results.append("Vids2API: 后台 HTTP 保活正常（跳过浏览器覆盖防冲突）")
+                    sync_vids = False
 
             cookies: list[dict[str, Any]] | None = None
             has_profile = os.path.isdir(pdir) and bool(os.listdir(pdir))

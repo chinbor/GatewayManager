@@ -841,14 +841,20 @@ class VidsClient:
         if response.status_code != 200:
             raise VidsProtocolError("editor", response.status_code)
         flags = parse_flags(response.text)
-        model_chunk = (
-            parse_model_chunk(response.text) if MODEL_CHUNK_PATTERN.search(response.text) else None
-        )
-        document_session_id = (
-            parse_document_session(response.text, model_chunk["revision"])
-            if model_chunk is not None and DOCUMENT_SESSION_PATTERN.search(response.text)
-            else None
-        )
+        try:
+            model_chunk = (
+                parse_model_chunk(response.text) if MODEL_CHUNK_PATTERN.search(response.text) else None
+            )
+        except ValueError:
+            model_chunk = None
+        try:
+            document_session_id = (
+                parse_document_session(response.text, model_chunk["revision"])
+                if model_chunk is not None and DOCUMENT_SESSION_PATTERN.search(response.text)
+                else None
+            )
+        except ValueError:
+            document_session_id = None
         domain = flags.get("docs-gaopd", "")
         if isinstance(domain, str) and "://" not in domain:
             domain = "https://" + domain

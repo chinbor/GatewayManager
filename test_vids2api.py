@@ -248,5 +248,29 @@ class Vids2ApiIntegrationTests(unittest.TestCase):
             self.assertTrue(any("/api/accounts/7/enable" in u for _, u in calls))
 
 
+    def test_is_vids2api_account_healthy(self):
+        from core.account_sync import AccountSyncManager
+        with tempfile.TemporaryDirectory() as td:
+            db_dir = os.path.join(td, "GatewayManager", "gateways", "Vids2API", "data")
+            os.makedirs(db_dir, exist_ok=True)
+            db_path = os.path.join(db_dir, "vids2api.db")
+            conn = sqlite3.connect(db_path)
+            try:
+                conn.execute(
+                    "CREATE TABLE accounts (id INTEGER PRIMARY KEY, email TEXT, is_active INTEGER, status TEXT)"
+                )
+                conn.execute("INSERT INTO accounts VALUES (1, 'ok@gmail.com', 1, 'ready')")
+                conn.execute("INSERT INTO accounts VALUES (2, 'bad@gmail.com', 1, 'expired')")
+                conn.execute("INSERT INTO accounts VALUES (3, 'off@gmail.com', 0, 'ready')")
+                conn.commit()
+            finally:
+                conn.close()
+            mgr = AccountSyncManager(os.path.join(td, "GatewayManager"), td, "", lambda svc: "")
+            self.assertTrue(mgr._is_vids2api_account_healthy("ok@gmail.com"))
+            self.assertFalse(mgr._is_vids2api_account_healthy("bad@gmail.com"))
+            self.assertFalse(mgr._is_vids2api_account_healthy("off@gmail.com"))
+            self.assertFalse(mgr._is_vids2api_account_healthy("missing@gmail.com"))
+
+
 if __name__ == "__main__":
     unittest.main()
