@@ -704,8 +704,18 @@ def _probe_vids2api(workspace_dir: str) -> dict[str, Any]:
     quota_note = f" · 图{q_img}/视{q_vid}/音{q_tts}" if (q_img or q_vid or q_tts) else ""
     state = "ok" if active > 0 else "err"
     summary = f"{active}/{total} 在线{quota_note}" if active > 0 else f"0/{total} 可用"
+    per_account: dict[str, dict[str, str]] = {}
+    for r in rows:
+        em = str(r[0] or "").strip().lower()
+        if not em:
+            continue
+        is_ok = int(r[1] or 0) == 1 and str(r[2] or "").lower() not in ("banned", "error", "expired")
+        per_account[em] = {
+            "state": "ok" if is_ok else "err",
+            "label": "正常" if is_ok else (str(r[2] or "异常")),
+        }
     detail_lines = [f"{r[0] or 'account'}: {r[2] or 'active'}" + (f" ({r[6][:40]})" if r[6] else "") for r in rows[:6]]
-    return {"state": state, "summary": summary, "detail": "\n".join(detail_lines), "total": total, "active": active, "bad_emails": bad_emails}
+    return {"state": state, "summary": summary, "detail": "\n".join(detail_lines), "total": total, "active": active, "bad_emails": bad_emails, "per_account": per_account}
 
 
 def _probe_gemini2api(workspace_dir: str) -> dict[str, str]:

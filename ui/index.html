@@ -360,7 +360,7 @@
 <div class="overlay" id="accountSyncModal" onclick="if(event.target===this)closeModal('accountSyncModal')">
   <div class="modal" style="max-width:760px;">
     <div class="modal-head">
-      <span>🔑 Google 四合一账号托管中心</span>
+      <span>🔑 Google 五合一账号托管中心</span>
       <div style="display:flex;align-items:center;gap:6px;">
         <button class="btn btn-sm btn-primary" id="btnSyncAllAccounts" onclick="runSyncAllAccounts()">🔄 全部同步</button>
         <button class="btn btn-sm" onclick="closeModal('accountSyncModal')">关闭</button>
@@ -368,9 +368,9 @@
     </div>
     <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
       <div style="font-size:12px;color:#475569;line-height:1.65;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:5px;">
-        <div><strong>1 处管理 4 个 Google 网关：</strong>① 添加邮箱 → ② 点「🌐 登录」在独立 Chrome 登一次（登完可关）→ ③ 点「🔄 同步」一键导入勾选的所有网关。</div>
-        <div><strong>智能双轨保活：</strong>AIStudio / Gemini 优先调用原生 Chrome 400 天长期导入（未命中自动回退独立环境 Cookie）；Flow / FlowMusic 由独立环境免扩展同步，失效时自动后台无窗续登。</div>
-        <div style="font-size:11px;color:#64748b;">🛡️ <strong>防风控保护</strong>：多号严格隔离独立环境；平时零后台打扰，自动续登仅在 Flow/FlowMusic 失效时触发（绝不覆写 AIStudio/Gemini 正常凭证，单号 60 分钟冷却，多号错峰）。</div>
+        <div><strong>1 处管理 5 个 Google 网关：</strong>① 添加邮箱 → ② 点「🌐 登录」在独立 Chrome 登一次（登完可关）→ ③ 点「🔄 同步」一键导入勾选的所有网关。</div>
+        <div><strong>智能双轨保活：</strong>AIStudio / Gemini 优先调用原生 Chrome 400 天长期导入（未命中自动回退独立环境 Cookie）；Flow / FlowMusic / Vids 由独立环境免扩展同步，失效时自动后台无窗续登。</div>
+        <div style="font-size:11px;color:#64748b;">🛡️ <strong>防风控保护</strong>：多号严格隔离独立环境；平时零后台打扰，自动续登仅在 Flow/FlowMusic/Vids 失效时触发（绝不覆写 AIStudio/Gemini 正常凭证，单号 60 分钟冷却，多号错峰）。</div>
       </div>
 
       <div style="display:grid;grid-template-columns:1.2fr 1fr auto;gap:8px;align-items:end;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;">
@@ -388,6 +388,7 @@
           <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="asNewGemini" checked> Gemini2API</label>
           <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="asNewFlow2" checked> Flow2API</label>
           <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="asNewFlowMusic" checked> FlowMusic2API</label>
+          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="asNewVids" checked> Vids2API</label>
           <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:#0f766e;"><input type="checkbox" id="asNewAutoHeal" checked> 失效后台自动续登</label>
         </div>
       </div>
@@ -539,6 +540,6 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
   </div>
 </div>
 
-<script src="/app.js"></script>
+<script src="/app.js?v=20261223vids"></script>
 </body>
 </html>

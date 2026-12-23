@@ -1392,6 +1392,7 @@ curl ${base}/images/tasks/<任务id> \\
         ['gemini2api', 'Gemini', a.sync_gemini2api],
         ['flow2api', 'Flow2API', a.sync_flow2api],
         ['flowmusic2api', 'FlowMusic', a.sync_flowmusic2api],
+        ['vids2api', 'Vids2API', a.sync_vids2api !== false],
       ];
       const gws = a.gateways || {};
       const gwPillsHtml = gwList.map(([sid, label, enabled]) => {
@@ -1424,6 +1425,7 @@ curl ${base}/images/tasks/<任务id> \\
             <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_gemini2api ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_gemini2api', this.checked)"> Gemini2API</label>
             <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_flow2api ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_flow2api', this.checked)"> Flow2API</label>
             <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_flowmusic2api ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_flowmusic2api', this.checked)"> FlowMusic2API</label>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_vids2api !== false ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_vids2api', this.checked)"> Vids2API</label>
             <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:#0f766e;"><input type="checkbox" ${a.auto_heal ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'auto_heal', this.checked)"> 失效后台自动续登</label>
             ${a.proxy_url ? `<span style="color:#64748b;">代理: ${escapeHtml(a.proxy_url)}</span>` : ''}
           </div>
@@ -1472,6 +1474,7 @@ curl ${base}/images/tasks/<任务id> \\
       sync_gemini2api: document.getElementById('asNewGemini').checked,
       sync_flow2api: document.getElementById('asNewFlow2').checked,
       sync_flowmusic2api: document.getElementById('asNewFlowMusic').checked,
+      sync_vids2api: document.getElementById('asNewVids') ? document.getElementById('asNewVids').checked : true,
       auto_heal: document.getElementById('asNewAutoHeal').checked,
     });
     toast(d.message || (d.ok ? '已添加' : '添加失败'), d.ok);

@@ -498,6 +498,7 @@ class AccountSyncManager:
             ("gemini2api", "sync_gemini2api"),
             ("flow2api", "sync_flow2api"),
             ("flowmusic2api", "sync_flowmusic2api"),
+            ("vids2api", "sync_vids2api"),
         )
         gateways: dict[str, dict[str, str]] = {}
         checked_states: list[str] = []
