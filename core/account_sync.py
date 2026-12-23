@@ -31,7 +31,9 @@ from typing import Any
 
 from core.config import gateway_path
 
-AUTO_HEAL_COOLDOWN_SEC = 3600  # 单账号自动急救冷却 60 分钟
+AUTO_HEAL_COOLDOWN_SEC = 3600  # 单账号自动急救基础冷却 60 分钟
+AUTO_HEAL_BACKOFF_SECS = (3600, 21600, 86400)  # 连续失败指数退避：1h -> 6h -> 24h
+AUTO_HEAL_MAX_CONSECUTIVE_FAILURES = 3  # 同一目标连续自动急救失败达上限后熔断暂停，需人工重登恢复
 FLOW_URL = "https://flow.google.com/projects"
 FLOWMUSIC_URL = "https://www.flowmusic.app/"
 VIDS_URL = "https://docs.google.com/videos/u/0/"
@@ -597,6 +599,7 @@ class AccountSyncManager:
                     "last_status": str(acc.get("last_status") or "idle"),
                     "last_message": str(acc.get("last_message") or ""),
                     "cooldown_left_min": (cd_left + 59) // 60 if cd_left > 0 else 0,
+                    "heal_paused_targets": list(acc.get("heal_paused_targets") or []),
                     "gateways": gateways,
                     "live_status": live_status,
                 })
@@ -763,6 +766,133 @@ class AccountSyncManager:
             return False, f"Flow2API 失败({e.code}): {err_body}"
         except Exception as e:
             return False, f"Flow2API 请求异常: {e}"
+
+    def _is_cached_gateway_account_healthy(self, service_id: str, email: str) -> bool:
+        """基于 _ACCOUNT_CACHE 实时探测结果判断 AIStudio2API / Gemini2API 账号是否健康且未临期。"""
+        if not self.account_cache_getter:
+            return False
+        try:
+            cache = self.account_cache_getter() or {}
+            svc = cache.get(service_id) or {}
+            per_acc = svc.get("per_account")
+            if not isinstance(per_acc, dict):
+                return False
+            entry = per_acc.get(email.strip().lower())
+            return isinstance(entry, dict) and str(entry.get("state") or "").lower() == "ok"
+        except Exception:
+            return False
+
+    def _is_flow2api_account_healthy(self, email: str) -> bool:
+        """检查 Flow2API 数据库中该账号是否在线、未封禁、AT 未过期且最近刷新正常。"""
+        f2_db = gateway_path(self.workspace_dir, "Flow2API", "data", "flow.db")
+        if not os.path.isfile(f2_db):
+            return False
+        try:
+            conn = sqlite3.connect(f2_db, timeout=3)
+            try:
+                conn.row_factory = sqlite3.Row
+                cols = {c[1] for c in conn.execute("PRAGMA table_info(tokens)").fetchall()}
+                ref_col = "last_st_refresh_result" if "last_st_refresh_result" in cols else "'' AS last_st_refresh_result"
+                ban_col = "ban_reason" if "ban_reason" in cols else "'' AS ban_reason"
+                row = conn.execute(
+                    f"SELECT is_active, at, at_expires, {ref_col}, {ban_col} FROM tokens WHERE LOWER(email) = ? LIMIT 1",
+                    (email.strip().lower(),),
+                ).fetchone()
+            finally:
+                conn.close()
+            if not row or not row["is_active"]:
+                return False
+            if str(row["ban_reason"] or "").strip():
+                return False
+            if not str(row["at"] or "").strip():
+                return False
+            ref_res = str(row["last_st_refresh_result"] or "").strip().lower()
+            if ref_res and ("success" not in ref_res) and (ref_res != "ok"):
+                return False
+            raw_exp = str(row["at_expires"] or "").strip()
+            if not raw_exp:
+                return False
+            from datetime import UTC, datetime
+            s_clean = re.sub(r"\s*\+0000\s*UTC$", "+00:00", raw_exp)
+            if s_clean.endswith("Z"):
+                s_clean = s_clean[:-1] + "+00:00"
+            s_clean = re.sub(r"\.(\d{6})\d+", r".\1", s_clean)
+            dt = datetime.fromisoformat(s_clean)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return dt.timestamp() > time.time() + 60
+        except Exception:
+            return False
+
+    def _try_flow2api_protocol_refresh(self, email: str) -> tuple[bool, str]:
+        """优先调用 Flow2API 自带纯 HTTP 协议刷新（POST /api/tokens/{id}/refresh-at），避免无故拉起 Chrome。"""
+        admin_token = self.admin_token_getter("flow2api") if self.admin_token_getter else ""
+        if not admin_token:
+            return False, "Flow2API: 无法获取管理员 Token"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {admin_token}",
+        }
+        tid: int | None = None
+        try:
+            def _fetch_tokens() -> Any:
+                req_list = urllib.request.Request("http://127.0.0.1:8009/api/tokens", headers=headers, method="GET")
+                with opener.open(req_list, timeout=10) as resp:
+                    return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+            try:
+                rows = _fetch_tokens()
+            except urllib.error.HTTPError as e:
+                if e.code != 401:
+                    raise
+                with opener.open(urllib.request.Request("http://127.0.0.1:18991/api/tokens", method="GET"), timeout=10) as resp:
+                    rows = json.loads(resp.read().decode("utf-8", errors="replace"))
+                fresh = self.admin_token_getter("flow2api") if self.admin_token_getter else ""
+                if fresh:
+                    headers["Authorization"] = f"Bearer {fresh}"
+            items = rows.get("tokens") if isinstance(rows, dict) else rows
+            if isinstance(items, list):
+                for item in items:
+                    if str(item.get("email") or "").strip().lower() == email.strip().lower():
+                        tid = int(item["id"])
+                        break
+        except Exception as e:
+            return False, f"Flow2API 查询账号失败: {e}"
+        if tid is None:
+            return False, "Flow2API: 账号尚未导入"
+        try:
+            req_ref = urllib.request.Request(
+                f"http://127.0.0.1:8009/api/tokens/{tid}/refresh-at",
+                data=b"{}",
+                headers=headers,
+                method="POST",
+            )
+            with opener.open(req_ref, timeout=30) as resp:
+                body_txt = resp.read().decode("utf-8", errors="replace")
+            try:
+                res_obj = json.loads(body_txt) if body_txt.strip() else {}
+            except Exception:
+                res_obj = {}
+            if isinstance(res_obj, dict) and (res_obj.get("error") or res_obj.get("success") is False):
+                return False, f"Flow2API 协议续签失败: {res_obj.get('error') or res_obj.get('message') or body_txt[:120]}"
+            try:
+                req_cr = urllib.request.Request(
+                    f"http://127.0.0.1:8009/api/tokens/{tid}/refresh-credits",
+                    data=b"{}",
+                    headers=headers,
+                    method="POST",
+                )
+                with opener.open(req_cr, timeout=15):
+                    pass
+            except Exception:
+                pass
+            return True, f"Flow2API: 后台协议续签成功 ({email})"
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="replace")[:160]
+            return False, f"Flow2API 协议续签失败({e.code}): {err_body}"
+        except Exception as e:
+            return False, f"Flow2API 协议续签异常: {e}"
 
     def _is_flowmusic_account_healthy(self, email: str) -> bool:
         """检查 FlowMusic2API 数据库中该账号是否在线、AT 未过期且最近刷新正常。"""
@@ -1376,10 +1506,26 @@ class AccountSyncManager:
             results: list[str] = []
             all_ok = True
 
-            # FlowMusic2API 防冲突处理：
-            # Supabase refresh_token 为单次旋转，FlowMusic2API 后台已持最新 token；
-            # 若此时无头打开 flowmusic.app，页面脚本会拿旧 refresh_token 刷新失败并触发 signOut 清空浏览器 Cookie。
-            # 因此：未打开人工登录窗口时，自动急救优先走后台协议刷新；手动同步时若后台已健康则跳过浏览器覆盖。
+            # 1) 全 5 个 Google 系网关低风险防冲突处理（未打开人工登录窗口时生效）：
+            #    - 常规同步（not is_auto_heal）：后台已健康的网关直接跳过覆盖，既不冲掉后台已轮换的新凭证，也尽量 0 次启动 Chrome。
+            #    - 自动急救（is_auto_heal）：Flow2API / FlowMusic2API 优先走后台纯 HTTP 协议刷新，失败再兜底无头 Chrome。
+            if sync_ai and not alive and not is_auto_heal:
+                if self._is_cached_gateway_account_healthy("aistudio2api", key):
+                    results.append("AIStudio2API: 后台长期凭证正常（跳过覆盖防冲突）")
+                    sync_ai = False
+            if sync_gm and not alive and not is_auto_heal:
+                if self._is_cached_gateway_account_healthy("gemini2api", key):
+                    results.append("Gemini2API: 后台长期凭证正常（跳过覆盖防冲突）")
+                    sync_gm = False
+            if sync_f2 and not alive:
+                if is_auto_heal:
+                    ok_f2_proto, msg_f2_proto = self._try_flow2api_protocol_refresh(key)
+                    if ok_f2_proto:
+                        results.append(msg_f2_proto)
+                        sync_f2 = False
+                elif self._is_flow2api_account_healthy(key):
+                    results.append("Flow2API: 后台协议保活正常（跳过浏览器覆盖防冲突）")
+                    sync_f2 = False
             if sync_fm and not alive:
                 if is_auto_heal:
                     ok_proto, msg_proto = self._try_flowmusic_protocol_refresh(key)
@@ -1389,11 +1535,6 @@ class AccountSyncManager:
                 elif self._is_flowmusic_account_healthy(key):
                     results.append("FlowMusic2API: 后台协议保活正常（跳过浏览器覆盖防冲突）")
                     sync_fm = False
-
-            # Vids2API 低风险防封处理：
-            # Vids2API 内置纯 HTTP Keepalive 自动轮换并持久化 Cookie（不开 Chrome、不触风控）。
-            # 未打开人工登录窗口的普通同步时，若后台该账号已处于 ready 健康态，直接跳过浏览器覆盖，避免会话冲突与额外风控。
-            # 仅当首次导入或后台真正掉线触发 auto_heal 时，才走受 60 分钟冷却保护的无头续签。
             if sync_vids and not alive and not is_auto_heal:
                 if self._is_vids2api_account_healthy(key):
                     results.append("Vids2API: 后台 HTTP 保活正常（跳过浏览器覆盖防冲突）")
@@ -1401,7 +1542,13 @@ class AccountSyncManager:
 
             cookies: list[dict[str, Any]] | None = None
             has_profile = os.path.isdir(pdir) and bool(os.listdir(pdir))
-            need_profile_cookies = sync_f2 or sync_fm or sync_vids or alive or ((sync_ai or sync_gm) and has_profile and not is_auto_heal)
+            need_profile_cookies = (
+                sync_f2
+                or sync_fm
+                or sync_vids
+                or (alive and (sync_ai or sync_gm))
+                or ((sync_ai or sync_gm) and has_profile and not is_auto_heal)
+            )
             temp_proc: subprocess.Popen[Any] | None = None
             headless_port = 0
             vids_editor_url = ""
@@ -1521,7 +1668,8 @@ class AccountSyncManager:
                 "ok" if all_ok else "warn",
                 summary,
                 set_cooldown=is_auto_heal,
-                targets=planned_targets if is_auto_heal else None,
+                targets=planned_targets,
+                is_auto_heal=is_auto_heal,
             )
             if is_auto_heal:
                 self._emit_event(
@@ -1542,26 +1690,59 @@ class AccountSyncManager:
         message: str,
         set_cooldown: bool = False,
         targets: list[str] | None = None,
+        is_auto_heal: bool = False,
     ) -> None:
         now = int(time.time())
+        paused_notice: list[str] = []
         with self._lock:
             acc = self._find(email)
             if acc:
                 acc["last_sync_at"] = now
                 acc["last_status"] = status
                 acc["last_message"] = message[:260]
+                fail_map = acc.get("heal_failures")
+                if not isinstance(fail_map, dict):
+                    fail_map = {}
+                paused_set = set(acc.get("heal_paused_targets") or [])
+
+                if status == "ok":
+                    # 无论自动急救还是人工同步成功，均清零对应目标的连续失败计数与熔断暂停状态
+                    for t in (targets or list(fail_map.keys())):
+                        fail_map.pop(t, None)
+                        paused_set.discard(t)
+                elif is_auto_heal and targets:
+                    for t in targets:
+                        cnt = int(fail_map.get(t) or 0) + 1
+                        fail_map[t] = cnt
+                        if cnt >= AUTO_HEAL_MAX_CONSECUTIVE_FAILURES:
+                            paused_set.add(t)
+                            paused_notice.append(t)
+
+                acc["heal_failures"] = fail_map
+                acc["heal_paused_targets"] = sorted(paused_set)
+
                 if set_cooldown:
-                    until = now + AUTO_HEAL_COOLDOWN_SEC
+                    cd_map = acc.get("cooldowns")
+                    if not isinstance(cd_map, dict):
+                        cd_map = {}
                     if targets:
-                        cd_map = acc.get("cooldowns")
-                        if not isinstance(cd_map, dict):
-                            cd_map = {}
                         for t in targets:
-                            cd_map[t] = until
+                            if status == "ok":
+                                backoff = AUTO_HEAL_COOLDOWN_SEC
+                            else:
+                                cnt = max(1, int(fail_map.get(t) or 1))
+                                idx = min(cnt - 1, len(AUTO_HEAL_BACKOFF_SECS) - 1)
+                                backoff = AUTO_HEAL_BACKOFF_SECS[idx]
+                            cd_map[t] = now + backoff
                         acc["cooldowns"] = cd_map
                     else:
-                        acc["cooldown_until"] = until
+                        acc["cooldown_until"] = now + AUTO_HEAL_COOLDOWN_SEC
                 self._save()
+        if paused_notice:
+            self._emit_event(
+                f"{email} ({','.join(paused_notice)}) 连续自动续登失败 {AUTO_HEAL_MAX_CONSECUTIVE_FAILURES} 次，已熔断暂停自动续登防风控，请点「🌐 登录」人工重新认证",
+                "WARN",
+            )
 
     def sync_all_accounts(self) -> tuple[bool, str]:
         """手动一键串行错峰同步所有已建独立环境的账号（防风控串行，账号间随机间隔 5~10 秒）。"""
@@ -1616,30 +1797,31 @@ class AccountSyncManager:
                 has_profile = os.path.isdir(pdir) and bool(os.listdir(pdir))
 
                 targets: set[str] = set()
+                paused_targets = set(acc.get("heal_paused_targets") or [])
                 f2_bad_set = bad_map.get("flow2api") or set()
                 fm_bad_set = bad_map.get("flowmusic2api") or set()
                 ai_bad_set = bad_map.get("aistudio2api") or set()
                 gm_bad_set = bad_map.get("gemini2api") or set()
                 vids_bad_set = bad_map.get("vids2api") or set()
 
-                if has_profile and acc.get("sync_flow2api", True):
+                if has_profile and acc.get("sync_flow2api", True) and "flow2api" not in paused_targets:
                     if (em in f2_bad_set) or (flow2api_bad and not f2_bad_set):
                         if self._get_target_cooldown_until(acc, "flow2api") <= now:
                             targets.add("flow2api")
-                if has_profile and acc.get("sync_vids2api", True) and em in vids_bad_set:
+                if has_profile and acc.get("sync_vids2api", True) and em in vids_bad_set and "vids2api" not in paused_targets:
                     if self._get_target_cooldown_until(acc, "vids2api") <= now:
                         targets.add("vids2api")
-                if acc.get("sync_flowmusic2api", True):
+                if acc.get("sync_flowmusic2api", True) and "flowmusic2api" not in paused_targets:
                     # FlowMusic2API 优先走后台协议刷新，即使未建 Profile 也可尝试协议续签；
                     # 兼容旧单测：仅在未传 bad_emails_by_service 且走旧标志触发时仍要求 has_profile
                     fm_eligible = has_profile or (em in fm_bad_set)
                     if fm_eligible and ((em in fm_bad_set) or (flowmusic_bad and not fm_bad_set)):
                         if self._get_target_cooldown_until(acc, "flowmusic2api") <= now:
                             targets.add("flowmusic2api")
-                if acc.get("sync_aistudio2api", True) and em in ai_bad_set:
+                if acc.get("sync_aistudio2api", True) and em in ai_bad_set and "aistudio2api" not in paused_targets:
                     if self._get_target_cooldown_until(acc, "aistudio2api") <= now:
                         targets.add("aistudio2api")
-                if acc.get("sync_gemini2api", True) and em in gm_bad_set:
+                if acc.get("sync_gemini2api", True) and em in gm_bad_set and "gemini2api" not in paused_targets:
                     if self._get_target_cooldown_until(acc, "gemini2api") <= now:
                         targets.add("gemini2api")
 

@@ -183,6 +183,75 @@ class TestAccountSyncAutoHeal(unittest.TestCase):
             self.assertTrue(done.wait(timeout=3.0))
         self.assertEqual(calls, [("a@gmail.com", {"flowmusic2api"})])
 
+    def test_manual_sync_skips_all_five_healthy_gateways_zero_chrome(self) -> None:
+        # 5 个 Google 系网关均处于健康态时，常规手动同步必须全部跳过覆盖，且 0 次启动 Chrome
+        self.mgr.account_cache_getter = lambda: {
+            "aistudio2api": {"state": "ok", "per_account": {"a@gmail.com": {"state": "ok", "label": "剩390天"}}},
+            "gemini2api": {"state": "ok", "per_account": {"a@gmail.com": {"state": "ok", "label": "剩400天"}}},
+        }
+        with (
+            patch.object(account_sync, "find_system_chrome", return_value="chrome.exe"),
+            patch.object(self.mgr, "_is_flow2api_account_healthy", return_value=True),
+            patch.object(self.mgr, "_is_flowmusic_account_healthy", return_value=True),
+            patch.object(self.mgr, "_is_vids2api_account_healthy", return_value=True),
+            patch.object(account_sync.subprocess, "Popen") as mock_popen,
+        ):
+            ok, msg = self.mgr.sync_account("a@gmail.com", is_auto_heal=False)
+            self.assertTrue(ok)
+            self.assertIn("AIStudio2API: 后台长期凭证正常", msg)
+            self.assertIn("Gemini2API: 后台长期凭证正常", msg)
+            self.assertIn("Flow2API: 后台协议保活正常", msg)
+            self.assertIn("FlowMusic2API: 后台协议保活正常", msg)
+            self.assertIn("Vids2API: 后台 HTTP 保活正常", msg)
+            mock_popen.assert_not_called()
+
+    def test_flow2api_auto_heal_prefers_protocol_refresh_without_chrome(self) -> None:
+        with (
+            patch.object(account_sync, "find_system_chrome", return_value="chrome.exe"),
+            patch.object(self.mgr, "_try_flow2api_protocol_refresh", return_value=(True, "Flow2API: 后台协议续签成功 (a@gmail.com)")) as mock_proto,
+            patch.object(account_sync.subprocess, "Popen") as mock_popen,
+        ):
+            ok, msg = self.mgr.sync_account("a@gmail.com", is_auto_heal=True, only_targets={"flow2api"})
+            self.assertTrue(ok)
+            self.assertIn("协议续签成功", msg)
+            mock_proto.assert_called_once_with("a@gmail.com")
+            mock_popen.assert_not_called()
+
+    def test_auto_heal_backoff_and_circuit_breaker_after_3_failures(self) -> None:
+        # 第 1 次失败：退避 1h；第 2 次：退避 6h；第 3 次：熔断暂停
+        t0 = int(time.time())
+        self.mgr._record_result("a@gmail.com", "warn", "fail 1", set_cooldown=True, targets=["flow2api"], is_auto_heal=True)
+        acc = self.mgr._find("a@gmail.com")
+        self.assertEqual(acc["heal_failures"]["flow2api"], 1)
+        self.assertGreaterEqual(acc["cooldowns"]["flow2api"] - t0, 3500)
+        self.assertLessEqual(acc["cooldowns"]["flow2api"] - t0, 3700)
+        self.assertEqual(acc["heal_paused_targets"], [])
+
+        self.mgr._record_result("a@gmail.com", "warn", "fail 2", set_cooldown=True, targets=["flow2api"], is_auto_heal=True)
+        acc = self.mgr._find("a@gmail.com")
+        self.assertEqual(acc["heal_failures"]["flow2api"], 2)
+        self.assertGreaterEqual(acc["cooldowns"]["flow2api"] - t0, 21000)
+
+        self.mgr._record_result("a@gmail.com", "warn", "fail 3", set_cooldown=True, targets=["flow2api"], is_auto_heal=True)
+        acc = self.mgr._find("a@gmail.com")
+        self.assertIn("flow2api", acc["heal_paused_targets"])
+        # 即使手动把冷却清零，熔断暂停中的 flow2api 也绝不会再被自动触发
+        acc["cooldowns"]["flow2api"] = 0
+        called: list[str] = []
+        with patch.object(self.mgr, "sync_account", side_effect=lambda em, is_auto_heal=False, only_targets=None: (called.append(em) or (True, "ok"))):
+            self.mgr.trigger_auto_heal_if_needed(
+                flow2api_bad=True,
+                bad_emails_by_service={"flow2api": ["a@gmail.com"]},
+            )
+            time.sleep(0.1)
+        self.assertEqual(called, [])
+
+        # 人工同步成功后，失败计数与熔断暂停自动清零恢复
+        self.mgr._record_result("a@gmail.com", "ok", "manual ok", set_cooldown=False, targets=["flow2api"], is_auto_heal=False)
+        acc = self.mgr._find("a@gmail.com")
+        self.assertNotIn("flow2api", acc.get("heal_paused_targets") or [])
+        self.assertNotIn("flow2api", acc.get("heal_failures") or {})
+
 
 if __name__ == "__main__":
     unittest.main()

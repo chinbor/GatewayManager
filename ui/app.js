@@ -1357,6 +1357,10 @@ curl ${base}/images/tasks/<任务id> \\
       const jsEm = JSON.stringify(a.email).replace(/"/g, '&quot;');
       const syncTime = a.last_sync_at ? new Date(a.last_sync_at * 1000).toLocaleString() : '从未同步';
       const cdTag = a.cooldown_left_min > 0 ? `<span style="font-size:11px;color:#64748b;background:#f1f5f9;padding:1px 6px;border-radius:999px;">防风控冷却 ${a.cooldown_left_min}m</span>` : '';
+      const pausedList = Array.isArray(a.heal_paused_targets) ? a.heal_paused_targets : [];
+      const pausedTag = pausedList.length > 0
+        ? `<span style="font-size:11px;color:#b91c1c;background:#fef2f2;border:1px solid #fecaca;padding:1px 6px;border-radius:999px;" title="连续自动续登失败已熔断暂停，请点「🌐 登录」人工重新认证">⚠️ 需人工重登: ${escapeHtml(pausedList.join(','))}</span>`
+        : '';
       const profTag = a.profile_ready
         ? `<span style="font-size:11px;color:#0f766e;background:#f0fdfa;border:1px solid #ccfbf1;padding:1px 6px;border-radius:999px;">✅ 支持后台无窗续登</span>`
         : `<span style="font-size:11px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;padding:1px 6px;border-radius:999px;">⚠️ 需先登录一次</span>`;
@@ -1409,7 +1413,7 @@ curl ${base}/images/tasks/<任务id> \\
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <strong style="font-size:13px;">${em}</strong>
-              ${tierTag}${liveTag}${profTag}${openTag}${cdTag}
+              ${tierTag}${liveTag}${profTag}${openTag}${cdTag}${pausedTag}
             </div>
             <div style="display:flex;align-items:center;gap:6px;">
               <button class="btn btn-sm" onclick="openSyncLogin(${jsEm})">🌐 登录</button>
