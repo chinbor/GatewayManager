@@ -36,15 +36,21 @@
     </div>
   </div>
 
-  <!-- 新手首次 3 步快速上手引导条（检测到已有健康网关凭证后自动收起） -->
+  <!-- 新手首次 4 步快速上手引导条（检测到已有健康网关凭证后自动收起；可在「🛠 运维 -> 👋 新手引导」随时预览） -->
   <div class="onboarding-banner" id="onboardingBanner">
-    <div class="onboarding-steps">
-      <strong>👋 首次使用 3 步上手：</strong>
-      <button class="onboarding-step" onclick="openAlertSettingsModal()">① 检查代理（⚙ 设置）</button>
-      <span style="color:#93c5fd;">→</span>
-      <button class="onboarding-step" onclick="openAccountSyncModal()">② 登录 Google 账号（🔑 账号托管）</button>
-      <span style="color:#93c5fd;">→</span>
-      <button class="onboarding-step" onclick="openV1Gateway()">③ 复制 API 地址与 Key（🔌 聚合网关）</button>
+    <div style="display:flex;flex-direction:column;gap:6px;flex:1;min-width:280px;">
+      <div style="font-size:12px;color:#1e3a8a;">
+        <strong>👋 欢迎使用 2Api 网关管家：</strong>把你的 <b>Google AI（5大网关）+ Muse AI + Colab 算力</b> 聚合成 1 个本机 OpenAI 兼容接口（<code>http://127.0.0.1:18999/v1</code>），直接接入任意 AI 客户端、IDE 或视频工作台。
+      </div>
+      <div class="onboarding-steps">
+        <button class="onboarding-step" onclick="openAlertSettingsModal()" title="仅访问 Google 系服务与 Colab 需要科学上网代理；海外或已开 TUN 模式留空直连">① 配代理（⚙ 设置 · 仅 Google 需要）</button>
+        <span style="color:#93c5fd;">→</span>
+        <button class="onboarding-step" onclick="openAccountSyncModal()" title="一处登录 Google 账号，自动同步 AIStudio / Gemini / Flow / FlowMusic / Vids 全部 5 个网关">② 登 Google（🔑 账号托管 · 1次同步5网关）</button>
+        <span style="color:#93c5fd;">→</span>
+        <button class="onboarding-step" onclick="openUrl('http://127.0.0.1:18610/')" title="Muse AI 使用独立账号，国内直连无需代理；点此打开 Muse2API 后台登录">③ 登 Muse（🌐 打开 Muse 后台 · 可选）</button>
+        <span style="color:#93c5fd;">→</span>
+        <button class="onboarding-step" onclick="openV1Gateway()" title="复制 Base URL 与 API Key，粘贴到任意支持 OpenAI 接口的软件即可使用">④ 拿接入地址（🔌 聚合网关）</button>
+      </div>
     </div>
     <button class="btn btn-sm" onclick="dismissOnboardingBanner()" title="暂时隐藏此引导条">✕ 隐藏</button>
   </div>
@@ -499,10 +505,13 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
 
       <div style="display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:#334155;">
         <div style="display:flex;align-items:center;justify-content:space-between;">
-          <span>本地代理地址（留空表示直连）</span>
+          <span><strong>科学上网代理地址</strong>（留空表示直连）</span>
           <button class="btn btn-sm" type="button" id="btnDetectProxy" onclick="detectLocalProxy()">🔍 自动探测</button>
         </div>
-        <input type="text" id="cfgProxyUrl" placeholder="例如 http://127.0.0.1:7897（留空直连）" style="width:100%;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;box-sizing:border-box;font-family:monospace;font-size:12px;">
+        <div style="font-size:11.5px;color:#64748b;line-height:1.45;">
+          仅用于访问 Google 系网关（AIStudio / Gemini / Flow / Vids）与 Colab；如果你在海外、或代理软件已开 TUN 全局模式，留空直连即可（Muse AI 国内直连不走代理）。
+        </div>
+        <input type="text" id="cfgProxyUrl" placeholder="例如 http://127.0.0.1:7897（Clash Verge / Mihomo / v2rayN 等）" style="width:100%;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;box-sizing:border-box;font-family:monospace;font-size:12px;">
         <div id="proxyDetectHint" style="font-size:11.5px;color:#64748b;display:none;"></div>
       </div>
       <label style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:#334155;">

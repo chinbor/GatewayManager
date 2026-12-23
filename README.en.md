@@ -10,7 +10,7 @@
 
 ## Preview
 
-| Main Dashboard (5 Gateways + Colab GPU + Live Logs) | Unified `/v1` Gateway Monitor |
+| Main Dashboard (6 Gateways + Colab GPU + Live Logs) | Unified `/v1` Gateway Monitor |
 | :---: | :---: |
 | ![Dashboard](docs/images/dashboard.png) | ![V1 Gateway](docs/images/v1-gateway.png) |
 
@@ -19,9 +19,9 @@
 ## Core Features
 
 - **All-in-One Local Gateway Orchestrator**
-  - Built-in sources for 5 multimodal 2API gateways under `gateways/` (`AIStudio2API`, `Gemini2API`, `FlowMusic2API`, `Flow2API`, `muse2api`) with strict `.gitignore` separation of runtime credentials and databases.
+  - Built-in sources for **6 multimodal 2API gateways** under `gateways/` (`AIStudio2API`, `Gemini2API`, `FlowMusic2API`, `Flow2API`, `Vids2API`, `muse2api`) with strict `.gitignore` separation of runtime credentials and databases.
   - Prebuilt Windows Release bundles an **embedded Python 3.12 runtime** + compiled Go binaries for zero-dependency unzip-and-run setup.
-  - Process watchdog auto-heal, automatic log rotation, **one-click Preflight Self-Check (`🧪 自检`)**, **UI-configurable proxy with port auto-detection** (`7897 / 7890 / 10808 / 10809`), native `pywebview` desktop window, and `--no-window` silent tray mode.
+  - Process watchdog auto-heal, automatic log rotation, **one-click Preflight Self-Check (`🧪 自检`)**, **UI-configurable HTTP proxy with port auto-detection** (`7897 / 7890 / 10808 / 10809`), and **5-in-1 low-risk Google account sync** (skips healthy gateways to prevent cookie conflicts, protocol-first refresh, 3-failure circuit breaker).
 - **OpenAI-Compatible Multimodal `/v1/*` Aggregator**
   - Unified endpoints for streaming chat & tool calls, image generation/editing, text/image/reference video generation & video extend, AI music, TTS, ASR, and **Colab open-source voice cloning (`F5-TTS`)**.
   - Automatic media normalization: fetches external image/audio URLs into standard `data:<mime>;base64,...` (opt-out via `response_format="url"`) and transcodes M4A/MP4 audio to standard MP3 via `ffmpeg`.
@@ -30,9 +30,10 @@
   - **`auto/*` semantic aliases**: `auto/chat-best`, `auto/chat-fast`, `auto/image-best`, `auto/video-best`, `auto/video-ref`, `auto/music-best`, `auto/tts-best` — free-tier gateways first, credit-consuming gateways as fallback.
   - **3-class error governance**: automatically classifies upstream failures into *deprecated / 404* (auto-hidden with 7-day reprobe), *subscription tier required / 403* (dynamic visibility based on online Pro/Ultra accounts), and *transient / 429 / 5xx* (3–5 min in-memory circuit breaker).
   - **Account tier sync**: synchronizes real Google subscription tiers (`Free / Plus / Pro / Ultra`) across mixed account pools so standard tasks prefer Free accounts while preserving paid credits.
-- **On-Demand Colab CPU/GPU Studio Workbench (11 `/v1` Virtual Models)**
-  - **Free CPU (0 CU)**: `colab/video-to-gif` (high-quality palettegen GIF), `colab/kokoro-tts` (82M ultra-fast TTS), `colab/whisper-srt` (timestamped SRT subtitles), `colab/stem-split` (Demucs vocals/accompaniment separation).
-  - **Budget T4 GPU**: `colab/voice-clone` (F5-TTS), `colab/music-acestep` (full vocal songs with lyrics), `colab/sdxl-lightning` (4-step 1024px images + LoRA), `colab/ltx-video` (2B fast storyboard video), `colab/upscale-rife` (1080p upscale + interpolation), `colab/foley` (MMAudio video-to-SFX), `colab/rmbg` (transparent PNG matting).
+- **On-Demand Colab CPU/GPU Studio Workbench (13 `/v1` Virtual Models)**
+  - **Free CPU (0 CU)**: `colab/video-to-gif`, `colab/kokoro-tts`, `colab/whisper-srt`, `colab/stem-split`.
+  - **Budget T4 GPU (instant 3s boot)**: `colab/voice-clone` (F5-TTS), `colab/talking-sonic` (Sonic + `spandrel` RealESRGAN 2x upscale), `colab/music-acestep`, `colab/sdxl-lightning`, `colab/ltx-video`, `colab/upscale-rife` (`spandrel` RealESRGAN_x2plus), `colab/foley` (MMAudio), `colab/rmbg`.
+  - **High-Tier A100 (reuses online web session)**: `colab/talking-minimax-h3` (ComfyUI v3 + MiniMax-H3 `int8_convrot`, with a 1-click Colab web notebook launcher in the UI).
   - Multi-account OAuth isolation, Compute Unit (CU) monitoring, 12 one-click preset templates, and an **Auto-Stop Guard** to release idle GPU sessions automatically.
 - **Zero-Dependency Local MCP Server (`mcp_server.py`)**
   - Pure Python stdlib JSON-RPC 2.0 over stdio for Claude Code, Codex, Cursor, T3 Code, and Antigravity.
@@ -42,7 +43,13 @@
 ## Quick Start
 
 ### Option 1: Prebuilt Windows Release (Recommended)
-Download `GatewayManager-<version>-windows-amd64.zip` from [GitHub Releases](https://github.com/chinbor/GatewayManager/releases), extract it, and run `GatewayManager.exe`.
+Download `GatewayManager-<version>-windows-amd64.zip` from [GitHub Releases](https://github.com/chinbor/GatewayManager/releases), extract it to a short path (e.g. `D:\GatewayManager`), and launch `GatewayManager.exe`.
+
+**4-Step Onboarding after Launch:**
+1. **Proxy (`⚙ Settings` → Auto-Detect)**: Only needed if your network requires an HTTP proxy (Clash/v2rayN) to reach Google services & Colab; leave blank for direct connection. Muse AI connects directly without proxy.
+2. **Google Accounts (`🔑 Account Sync`)**: Sign in once in the isolated Chrome profile and click Sync — automatically provisions all 5 Google gateways (`AIStudio`, `Gemini`, `Flow`, `FlowMusic`, `Vids`) with low-risk auto-keepalive.
+3. **Muse AI (Optional)**: Click **Admin** on the `Muse2API` row (`http://127.0.0.1:18610/`) to sign in with your Muse account.
+4. **Connect Clients (`🔌 V1 Gateway`)**: Copy the Base URL (`http://127.0.0.1:18999/v1`) and Bearer API Key into any OpenAI-compatible app, IDE, or video studio.
 
 ### Option 2: Run from Source
 
