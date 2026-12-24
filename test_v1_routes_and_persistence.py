@@ -235,6 +235,47 @@ class V1RoutesAndPersistenceTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_e2e_flow_content_policy_400_does_not_circuit_break_or_hide_model(self):
+        """端到端验证：Flow2API 返回 HTTP 400 内容策略拒绝后，模型不熔断、不隐藏，后续正常请求仍可成功。"""
+        from core import model_health
+
+        services = [{"id": "flow2api", "port": 8009}]
+        fake_models = [{"id": "nano-banana-3", "category": "image", "desc": "NB3"}]
+        call_count = {"n": 0}
+
+        def fake_execute(service_id, model, prompt, *args, **kwargs):
+            call_count["n"] += 1
+            if call_count["n"] == 1:
+                return {
+                    "ok": False,
+                    "status": 400,
+                    "error": "HTTP 400: PUBLIC_ERROR_UNSAFE_GENERATION (content_policy_violation)",
+                }
+            return {"ok": True, "images": ["data:image/png;base64,iVBORw0KGgo="], "videos": [], "audios": [], "text": ""}
+
+        lifecycle_file = str(Path(self.temp.name) / "e2e_policy_lifecycle.json")
+        with (
+            patch.object(model_health, "LIFECYCLE_PATH", lifecycle_file),
+            patch.object(v1_gateway, "resolve_model_candidates", return_value=[("flow2api", "nano-banana-3", fake_models[0])]),
+            patch.object(v1_gateway, "_execute", side_effect=fake_execute),
+        ):
+            r1 = v1_gateway.images_generations(
+                {"model": "nano-banana-3", "prompt": "blocked prompt"},
+                services,
+                lambda _: "k",
+            )
+            self.assertEqual(r1["status"], 502)
+            self.assertFalse(model_health.is_circuit_open("flow2api", "nano-banana-3"))
+            self.assertEqual(model_health.read_lifecycle(), {})
+
+            r2 = v1_gateway.images_generations(
+                {"model": "nano-banana-3", "prompt": "a cute cat"},
+                services,
+                lambda _: "k",
+            )
+            self.assertEqual(r2["status"], 200)
+            self.assertEqual(len(r2["body"]["data"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

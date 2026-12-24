@@ -46,6 +46,20 @@ _REQUIRES_PRO_PATTERNS = (
     '账号等级不足',
 )
 
+_CLIENT_POLICY_PATTERNS = (
+    'content_policy',
+    'policy_violation',
+    'unsafe_generation',
+    'public_error_unsafe',
+    'prohibited_content',
+    'prominent_people',
+    'safety filter',
+    'blocked by safety',
+    '内容审核',
+    '内容安全',
+    '策略拒绝',
+)
+
 _TRANSIENT_PATTERNS = (
     'rate limit',
     'resource_exhausted',
@@ -77,6 +91,8 @@ def classify_error(status: int, error_text: str) -> str:
         return 'deprecated'
     if status == 404 and any(k in low for k in ('model', 'not found', 'unknown', 'unsupported')):
         return 'deprecated'
+    if status == 400 and any(p in low for p in _CLIENT_POLICY_PATTERNS):
+        return 'other'
     if any(p in low for p in _REQUIRES_PRO_PATTERNS):
         return 'requires_pro'
     if status == 403 and any(k in low for k in ('access', 'denied', 'permission', 'entitlement', 'tier', 'subscription', 'forbidden')):

@@ -121,6 +121,23 @@ class ModelHealthTests(unittest.TestCase):
             lc = model_health.read_lifecycle()
             self.assertEqual(lc['flow2api/veo-3.1-fast']['state'], 'auto_disabled')
 
+    def test_classify_error_400_content_policy_does_not_trip_circuit(self):
+        for msg in (
+            'PUBLIC_ERROR_UNSAFE_GENERATION: blocked by safety filter',
+            '{"error":{"code":"content_policy_violation","message":"quota safety check failed"}}',
+            '请求因内容审核策略拒绝，请修改提示词',
+        ):
+            self.assertEqual(model_health.classify_error(400, msg), 'other')
+
+        lifecycle_file = str(Path(self.temp.name) / 'lifecycle_policy.json')
+        with patch.object(model_health, 'LIFECYCLE_PATH', lifecycle_file):
+            res = model_health.observe_outcome(
+                'flow2api', 'nano-banana-3', False, 400, 'PUBLIC_ERROR_UNSAFE_GENERATION'
+            )
+            self.assertEqual(res.get('action'), 'ignored')
+            self.assertFalse(model_health.is_circuit_open('flow2api', 'nano-banana-3'))
+            self.assertEqual(model_health.read_lifecycle(), {})
+
 
 if __name__ == '__main__':
     unittest.main()

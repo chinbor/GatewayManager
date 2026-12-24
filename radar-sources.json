@@ -9,7 +9,7 @@
       "name": "AIStudio2API",
       "repo": "Mag1cFall/AIStudio2API",
       "branch": "main",
-      "synced_sha": "e0f1c3a",
+      "synced_sha": "af8df1b",
       "watch_paths": [
         "internal/",
         "api/",
@@ -44,7 +44,7 @@
       "name": "Flow2API",
       "repo": "TheSmallHanCat/flow2api",
       "branch": "main",
-      "synced_sha": "d3cf8d3",
+      "synced_sha": "ebb4eb6",
       "watch_paths": [
         "src/services/",
         "src/core/",
@@ -68,7 +68,7 @@
       "name": "Muse2API",
       "repo": "czg86389-hub/muse2api",
       "branch": "main",
-      "synced_sha": "8cf30a5",
+      "synced_sha": "0da513d",
       "watch_paths": [
         "app/",
         "src/",
