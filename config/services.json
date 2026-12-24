@@ -92,5 +92,21 @@
     "shortcut_name": "Muse2API.lnk",
     "log_glob": "gateways\\muse2api\\data\\logs\\*.log",
     "default_test_model": "muse-image"
+  },
+  {
+    "id": "grok2api",
+    "name": "Grok2API",
+    "desc": "Grok Web/Build/Console 独立账号网关",
+    "port": 8010,
+    "folder": "gateways\\Grok2API",
+    "admin_url": "http://127.0.0.1:8010/",
+    "start_target": "gateways\\Grok2API\\启动网关.ps1",
+    "stop_target": "gateways\\Grok2API\\停止网关.ps1",
+    "shortcut_name": "Grok2API.lnk",
+    "log_files": [
+      "gateways\\Grok2API\\data\\server.log",
+      "gateways\\Grok2API\\data\\error.log"
+    ],
+    "default_test_model": "Web/grok-chat-fast"
   }
 ]

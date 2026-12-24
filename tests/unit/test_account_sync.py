@@ -151,6 +151,39 @@ class TestAccountSyncAutoHeal(unittest.TestCase):
         self.assertEqual(float(acc.get("cooldown_until") or 0), 0.0)
         self.assertFalse(acc.get("cooldowns"))
 
+    def test_find_profile_browser_reads_debug_port_and_ignores_child_processes(self) -> None:
+        profile = os.path.join(self.ws_dir, "profile-a")
+        lines = [
+            f'"chrome.exe" --type=renderer --user-data-dir="{profile}" --remote-debugging-port=9222',
+            f'"chrome.exe" "--user-data-dir={profile}" --remote-debugging-port=9333 --no-first-run',
+        ]
+        running, port = account_sync.find_profile_browser(profile, command_lines=lines)
+        self.assertTrue(running)
+        self.assertEqual(port, 9333)
+
+        running, port = account_sync.find_profile_browser(
+            profile,
+            command_lines=[f'"chrome.exe" --user-data-dir="{profile}" --no-first-run'],
+        )
+        self.assertTrue(running)
+        self.assertEqual(port, 0)
+
+    def test_flowmusic_protocol_refresh_requires_account_to_become_healthy(self) -> None:
+        self.mgr.admin_token_getter = lambda sid: "tok"
+
+        def fake_open(sid, path, headers, opener, method="GET", data=None, timeout=15.0):
+            if path == "/api/tokens":
+                return json.dumps([{"id": 3, "email": "a@gmail.com"}]).encode("utf-8")
+            return b'{"success": true}'
+
+        with (
+            patch.object(self.mgr, "_open_with_admin_proxy_retry", side_effect=fake_open),
+            patch.object(self.mgr, "_is_flowmusic_account_healthy", return_value=False),
+        ):
+            ok, msg = self.mgr._try_flowmusic_protocol_refresh("a@gmail.com")
+        self.assertFalse(ok)
+        self.assertIn("仍未恢复", msg)
+
     def test_flowmusic_auto_heal_prefers_protocol_refresh_without_chrome(self) -> None:
         with (
             patch.object(account_sync, "find_system_chrome", return_value="chrome.exe"),
@@ -253,11 +286,59 @@ class TestAccountSyncAutoHeal(unittest.TestCase):
         self.assertNotIn("flow2api", acc.get("heal_paused_targets") or [])
         self.assertNotIn("flow2api", acc.get("heal_failures") or {})
 
+    def test_flowmusic_sync_retries_headed_offscreen_when_headless_misses_session(self) -> None:
+        headed_cookies = [
+            {"name": "sb-sb-auth-token.0", "value": "demo", "domain": "www.flowmusic.app", "path": "/"},
+        ]
+        with (
+            patch.object(account_sync, "find_system_chrome", return_value="chrome.exe"),
+            patch.object(self.mgr, "_is_headed_alive", return_value=(False, 0)),
+            patch.object(self.mgr, "_is_flowmusic_account_healthy", return_value=False),
+            patch.object(account_sync, "find_profile_browser", return_value=(False, 0)),
+            patch.object(account_sync.subprocess, "Popen") as mock_popen,
+            patch.object(account_sync, "_wait_cdp_ws_url", return_value="ws://127.0.0.1:9999/dev"),
+            patch.object(account_sync, "_wait_flowmusic_session_cookies", return_value=[]),
+            patch.object(account_sync, "_cdp_close_browser"),
+            patch.object(account_sync.time, "sleep"),
+            patch.object(account_sync, "_collect_flowmusic_cookies_headed_offscreen", return_value=headed_cookies) as mock_headed,
+            patch.object(self.mgr, "_push_to_flowmusic2api", return_value=(True, "FlowMusic2API: 已更新并刷新")) as mock_push,
+        ):
+            mock_proc = MagicMock()
+            mock_proc.poll.return_value = None
+            mock_popen.return_value = mock_proc
+            ok, msg = self.mgr.sync_account("a@gmail.com", is_auto_heal=False, only_targets={"flowmusic2api"})
+        self.assertTrue(ok)
+        self.assertIn("已更新", msg)
+        mock_headed.assert_called_once()
+        self.assertTrue(mock_push.call_args.args[1])
+
+    def test_sync_reuses_running_profile_browser_instead_of_launching_another(self) -> None:
+        fake_cookies = [
+            {"name": "sb-sb-auth-token.0", "value": "demo", "domain": "www.flowmusic.app", "path": "/"},
+        ]
+        with (
+            patch.object(account_sync, "find_system_chrome", return_value="chrome.exe"),
+            patch.object(self.mgr, "_is_headed_alive", return_value=(False, 0)),
+            patch.object(self.mgr, "_try_flowmusic_protocol_refresh", return_value=(False, "already used")),
+            patch.object(account_sync, "find_profile_browser", return_value=(True, 9444)),
+            patch.object(account_sync, "_is_cdp_port_ready", return_value=True),
+            patch.object(account_sync, "_cdp_collect_cookies", return_value=fake_cookies) as mock_collect,
+            patch.object(account_sync.subprocess, "Popen") as mock_popen,
+            patch.object(self.mgr, "_push_to_flowmusic2api", return_value=(True, "FlowMusic2API: 已更新并刷新")) as mock_push,
+        ):
+            ok, msg = self.mgr.sync_account("a@gmail.com", is_auto_heal=True, only_targets={"flowmusic2api"})
+        self.assertTrue(ok)
+        self.assertIn("已更新", msg)
+        mock_collect.assert_called_once_with(9444)
+        mock_popen.assert_not_called()
+        mock_push.assert_called_once()
+
     def test_aistudio_auto_heal_collects_profile_cookies(self) -> None:
         fake_cookies = [{"name": "SID", "value": "v", "domain": ".google.com", "path": "/"}]
         with (
             patch.object(account_sync, "find_system_chrome", return_value="chrome.exe"),
             patch.object(self.mgr, "_is_headed_alive", return_value=(False, 0)),
+            patch.object(account_sync, "find_profile_browser", return_value=(False, 0)),
             patch.object(account_sync.subprocess, "Popen") as mock_popen,
             patch.object(account_sync, "_wait_cdp_ws_url", return_value="ws://127.0.0.1:9999/dev"),
             patch.object(account_sync, "_cdp_collect_cookies", return_value=fake_cookies),

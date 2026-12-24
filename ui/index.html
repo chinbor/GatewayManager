@@ -7,9 +7,9 @@
 <script>
 (function(){try{var t=localStorage.getItem('prismgate_theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t);}}catch(e){}})();
 </script>
-<link rel="stylesheet" href="/style.css?v=20261224b2" />
+<link rel="stylesheet" href="/style.css?v=20261224unify" />
 <link rel="stylesheet" href="/history.css?v=20261224hist" />
-<link rel="stylesheet" href="/access.css?v=20261224access" />
+<link rel="stylesheet" href="/access.css?v=20261224unify" />
 <link rel="stylesheet" href="/model_details.css?v=20261224models" />
 </head>
 <body>
@@ -38,7 +38,7 @@
     </div>
 
     <div class="top-actions">
-      <button class="btn" id="btnAccountSyncTop" type="button" onclick="openAccountSyncModal()" title="一处统一登录 Google 账号并低风险自动同步到 5 个 Google 系网关">
+      <button class="btn" id="btnAccountSyncTop" type="button" onclick="openAccountSyncModal()" title="统一管理 Google 五网关账号与 Grok 多账号托管">
         <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3L22 7l-3-3"/></svg>
         <span>账号托管</span>
       </button>
@@ -87,17 +87,17 @@
   <!-- 新手首次 4 步快速上手引导条（检测到已有健康网关凭证后自动收起；可在「🛠 运维 -> 👋 新手引导」随时预览） -->
   <div class="onboarding-banner" id="onboardingBanner">
     <div style="display:flex;flex-direction:column;gap:6px;flex:1;min-width:280px;">
-      <div style="font-size:12px;color:#1e3a8a;">
-        <strong>👋 欢迎使用 PrismGate（棱镜网关）：</strong>把你的 <b>Google AI（5大网关）+ Muse AI + Colab 算力</b> 聚合成 1 个本机 OpenAI 兼容接口（<code>http://127.0.0.1:18999/v1</code>），直接接入任意 AI 客户端、IDE 或视频工作台。
+      <div class="onboarding-copy">
+        <strong>欢迎使用 PrismGate（棱镜网关）：</strong>把你的 <b>Google AI（5大网关）+ Muse AI + Colab 算力</b> 聚合成 1 个本机 OpenAI 兼容接口（<code>http://127.0.0.1:18999/v1</code>），直接接入任意 AI 客户端、IDE 或视频工作台。
       </div>
       <div class="onboarding-steps">
-        <button class="onboarding-step" onclick="openAlertSettingsModal()" title="Google 系网关、Muse AI 与 Colab 均需科学上网代理；海外或已开 TUN 模式留空直连">① 配代理（⚙ 设置 · 科学上网）</button>
-        <span style="color:#93c5fd;">→</span>
-        <button class="onboarding-step" onclick="openAccountSyncModal()" title="一处登录 Google 账号，自动同步 AIStudio / Gemini / Flow / FlowMusic / Vids 全部 5 个网关">② 登 Google（🔑 账号托管 · 1次同步5网关）</button>
-        <span style="color:#93c5fd;">→</span>
-        <button class="onboarding-step" onclick="openUrl('http://127.0.0.1:18610/')" title="Muse AI 使用独立账号（同样需科学上网）；点此打开 Muse2API 后台登录">③ 登 Muse（🌐 打开 Muse 后台 · 可选）</button>
-        <span style="color:#93c5fd;">→</span>
-        <button class="onboarding-step" onclick="openV1Gateway()" title="复制 Base URL 与 API Key，粘贴到任意支持 OpenAI 接口的软件即可使用">④ 拿接入地址（🔌 聚合网关）</button>
+        <button class="onboarding-step" onclick="openAlertSettingsModal()" title="Google 系网关、Muse AI 与 Colab 均需科学上网代理；海外或已开 TUN 模式留空直连">① 配代理（设置 · 科学上网）</button>
+        <span class="onboarding-arrow">→</span>
+        <button class="onboarding-step" onclick="openAccountSyncModal()" title="一处登录 Google 账号，自动同步 AIStudio / Gemini / Flow / FlowMusic / Vids 全部 5 个网关">② 登 Google（账号托管 · 1次同步5网关）</button>
+        <span class="onboarding-arrow">→</span>
+        <button class="onboarding-step" onclick="openUrl('http://127.0.0.1:18610/')" title="Muse AI 使用独立账号（同样需科学上网）；点此打开 Muse2API 后台登录">③ 登 Muse（打开 Muse 后台 · 可选）</button>
+        <span class="onboarding-arrow">→</span>
+        <button class="onboarding-step" onclick="openV1Gateway()" title="复制 Base URL 与 API Key，粘贴到任意支持 OpenAI 接口的软件即可使用">④ 拿接入地址（聚合网关）</button>
       </div>
     </div>
     <button class="btn btn-sm" onclick="dismissOnboardingBanner()" title="暂时隐藏此引导条">✕ 隐藏</button>
@@ -150,6 +150,7 @@
           <button class="log-tab active" type="button" role="tab" aria-selected="true" data-sid="flow2api" onclick="selectLogTab('flow2api', true)">Flow</button>
           <button class="log-tab" type="button" role="tab" aria-selected="false" data-sid="vids2api" onclick="selectLogTab('vids2api', true)">Vids</button>
           <button class="log-tab" type="button" role="tab" aria-selected="false" data-sid="muse2api" onclick="selectLogTab('muse2api', true)">Muse</button>
+          <button class="log-tab" type="button" role="tab" aria-selected="false" data-sid="grok2api" onclick="selectLogTab('grok2api', true)">Grok</button>
           <span class="log-tab-sep" aria-hidden="true"></span>
           <button class="log-tab" type="button" role="tab" aria-selected="false" data-sid="manager" onclick="selectLogTab('manager', true)">管家</button>
         </div>
@@ -162,7 +163,7 @@
     </div>
     <div class="log-drawer-body" id="logDrawerBody">
       <div class="log-filter-bar">
-        <input type="text" id="logFilterInput" placeholder="过滤关键字（如 429 / error / model）..." oninput="renderFilteredLog()" />
+        <input class="ui-search" type="search" id="logFilterInput" placeholder="过滤关键字（如 429 / error / model）..." oninput="renderFilteredLog()" />
         <label class="log-opt"><input type="checkbox" id="logErrorsOnly" onchange="renderFilteredLog()"> 仅看异常</label>
         <label class="log-opt"><input type="checkbox" id="logAutoScroll" checked> 自动滚动</label>
       </div>
@@ -183,11 +184,11 @@
 
       <div class="form-grid">
         <div>
-          <label style="display:block;font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">选择模型</label>
+          <label class="ui-label">选择模型</label>
           <select id="testModelSelect" onchange="onModelChange()"></select>
         </div>
         <div>
-          <label style="display:block;font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">调用协议</label>
+          <label class="ui-label">调用协议</label>
           <select id="testProtocolSelect"></select>
         </div>
       </div>
@@ -197,7 +198,7 @@
         <div class="form-grid" id="dynamicParamsGrid"></div>
 
         <div id="refImagesSection" style="display:none;margin-top:8px;">
-          <label style="display:block;font-size:12px;font-weight:600;color:#334155;margin-bottom:5px;" id="refImagesLabel">
+          <label class="ui-label" id="refImagesLabel">
             参考图 / 首尾帧图片（可留空纯文生，也可上传或 Ctrl+V 粘贴图片）
           </label>
           <div class="img-upload-strip">
@@ -218,7 +219,7 @@
 
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <span style="font-size:11.5px;color:var(--muted);" id="modelHintText"></span>
-        <button class="btn btn-primary" id="btnRunTest" onclick="runModelTest()">🚀 发送测试请求</button>
+        <button class="btn btn-primary" id="btnRunTest" onclick="runModelTest()">发送测试请求</button>
       </div>
       <div class="test-result" id="testResult">选择分类与模型后点击「发送测试请求」验证该网关生成能力。</div>
     </div>
@@ -231,9 +232,9 @@
 <div class="overlay" id="v1Overlay" onclick="if(event.target===this)closeV1Gateway()">
   <div class="modal v1-modal" role="dialog" aria-modal="true" aria-labelledby="v1ModalTitle">
     <div class="modal-head">
-      <span class="modal-title" id="v1ModalTitle" tabindex="-1">🔌 聚合网关</span>
+      <span class="modal-title" id="v1ModalTitle" tabindex="-1">聚合网关</span>
       <div class="v1-head-actions">
-        <button class="btn btn-sm" type="button" onclick="regenV1Key()">🔄 重新生成 Key</button>
+        <button class="btn btn-sm" type="button" onclick="regenV1Key()">重新生成 Key</button>
         <button class="btn btn-sm" type="button" onclick="closeV1Gateway()">✕ 关闭</button>
       </div>
     </div>
@@ -265,7 +266,7 @@
             <div class="v1-cred-label">API Key</div>
             <code class="v1-cred-val" id="v1ApiKey" data-masked="true">—</code>
             <div class="v1-cred-actions">
-              <button class="btn btn-sm" id="btnToggleV1Key" type="button" aria-pressed="false" aria-label="显示或隐藏 API Key" onclick="toggleV1KeyReveal()" disabled>👁 显示</button>
+              <button class="btn btn-sm" id="btnToggleV1Key" type="button" aria-pressed="false" aria-label="显示或隐藏 API Key" onclick="toggleV1KeyReveal()" disabled>显示</button>
               <button class="btn btn-sm v1-cred-copy" id="btnCopyV1ApiKey" type="button" onclick="copyV1Field('v1ApiKey')" disabled>复制</button>
             </div>
           </div>
@@ -296,8 +297,8 @@
       <div class="v1-panel" id="v1PanelModels" role="tabpanel">
         <div class="v1-model-bar" style="flex-direction:column;align-items:stretch;gap:8px;">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <input type="text" id="v1ModelSearch" placeholder="搜索模型名 / 用途 / 标签 / 网关…" oninput="renderV1Models()" style="flex:1;min-width:180px;">
-            <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#334155;cursor:pointer;white-space:nowrap;user-select:none;">
+            <input class="ui-search" type="search" id="v1ModelSearch" placeholder="搜索模型名 / 用途 / 标签 / 网关…" oninput="renderV1Models()" style="flex:1;">
+            <label class="ui-check">
               <input type="checkbox" id="v1OnlyRecommended" checked onchange="renderV1Models()">
               <span>✨ 仅看主力推荐 (S/A &amp; auto/*)</span>
             </label>
@@ -320,7 +321,7 @@
             <span class="v1-chip">活跃任务 <b id="v1StatActive">0</b></span>
           </div>
           <div class="v1-mon-actions">
-            <button class="btn btn-sm" id="btnRefreshV1Monitor" type="button" onclick="refreshV1Monitor({ manual: true })">🔄 刷新</button>
+            <button class="btn btn-sm" id="btnRefreshV1Monitor" type="button" onclick="refreshV1Monitor({ manual: true })">刷新</button>
             <button class="btn btn-sm" id="btnResetV1Stats" type="button" onclick="resetV1Stats()">🧹 清零统计</button>
           </div>
         </div>
@@ -355,11 +356,11 @@
           <div class="v1-mon-list v1-mon-call-list" id="v1RecentCalls"></div>
         </div>
       </div>
-      <details class="v1-ops-drawer" style="margin-top:12px;border:1px solid var(--border,rgba(148,163,184,.28));border-radius:10px;padding:10px 12px;">
-        <summary style="cursor:pointer;font-size:12px;font-weight:600;" onclick="setTimeout(function(){if(window.opsLoadKeys)window.opsLoadKeys();},50)">高级工具：路由预检 / 30天统计 / 子 API Key / 诊断包</summary>
+      <details class="v1-ops-drawer ui-collapse" style="margin-top:12px;">
+        <summary onclick="setTimeout(function(){if(window.opsLoadKeys)window.opsLoadKeys();},50)">高级工具：路由预检 / 30天统计 / 子 API Key / 诊断包</summary>
         <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px;">
-          <input type="text" id="opsRouteModel" value="auto/image-best" placeholder="模型或别名" style="height:30px;padding:0 8px;border:1px solid var(--border,#cbd5e1);border-radius:6px;font-size:12px;width:150px;">
-          <select id="opsRouteStrategy" style="height:30px;padding:0 6px;border:1px solid var(--border,#cbd5e1);border-radius:6px;font-size:12px;">
+          <input class="ui-field ui-field-sm" type="text" id="opsRouteModel" value="auto/image-best" placeholder="模型或别名" style="width:150px;">
+          <select class="ui-select ui-select-sm" id="opsRouteStrategy">
             <option value="balanced">均衡模式</option>
             <option value="free">免费优先</option>
             <option value="fast">速度优先</option>
@@ -375,8 +376,8 @@
         <div id="opsOutput" style="margin-top:8px;font-size:12px;line-height:1.5;word-break:break-all;"></div>
         <div style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(148,163,184,.2);">
           <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px;">
-            <input type="text" id="opsKeyName" placeholder="子 Key 名称（如 PrismCanvas）" style="height:28px;padding:0 8px;border:1px solid var(--border,#cbd5e1);border-radius:6px;font-size:12px;width:180px;">
-            <input type="text" id="opsKeyClient" placeholder="绑定 client_id（可选）" style="height:28px;padding:0 8px;border:1px solid var(--border,#cbd5e1);border-radius:6px;font-size:12px;width:150px;">
+            <input class="ui-field ui-field-sm" type="text" id="opsKeyName" placeholder="子 Key 名称（如 PrismCanvas）" style="width:180px;">
+            <input class="ui-field ui-field-sm" type="text" id="opsKeyClient" placeholder="绑定 client_id（可选）" style="width:150px;">
             <button class="btn btn-sm" type="button" onclick="opsCreateKey()">创建子 Key</button>
             <button class="btn btn-sm" type="button" onclick="opsLoadKeys()">刷新</button>
           </div>
@@ -391,98 +392,189 @@
 <div class="overlay" id="adminAuthModal" onclick="if(event.target===this)closeModal('adminAuthModal')">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="adminAuthTitle" style="max-width:640px;">
     <div class="modal-head">
-      <span class="modal-title" id="adminAuthTitle" tabindex="-1">🔐 后台密码与免登录设置</span>
+      <span class="modal-title" id="adminAuthTitle" tabindex="-1">后台密码与免登录设置</span>
       <button class="btn btn-sm" type="button" onclick="closeModal('adminAuthModal')">关闭</button>
     </div>
     <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
-      <div style="font-size:12px;color:#475569;line-height:1.65;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:4px;">
+      <div class="ui-note">
         <div><strong>为什么分成三种免登录方式？</strong></div>
         <div>• <strong>AIStudio / Gemini</strong>：原生支持「本机免登录」，仅放行本机访问，打开即用。</div>
         <div>• <strong>Flow2API / FlowMusic2API</strong>：后台强制登录（且 Flow2API 重启会掉登录），开启下方「免密进后台」后，从管家点「后台」会自动静默登录直达主界面。</div>
         <div>• <strong>Muse2API</strong>：无账号密码，后台与 API 共用独立密钥，浏览器记住后长期有效。</div>
+        <div>• <strong>Grok2API</strong> 使用下方统一用户名和密码。开启免登录后，进入「账号托管 → Grok 多账号」即可管理。订阅账号和 API 密钥保持独立。</div>
       </div>
 
       <div>
-        <div style="font-size:12px;font-weight:600;color:#334155;margin-bottom:6px;">当前 6 个网关后台状态</div>
+        <div class="ui-label">当前 7 个网关后台状态</div>
         <div id="adminAuthStatusList" style="display:flex;flex-direction:column;gap:6px;font-size:12px;"></div>
       </div>
 
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
         <div>
-          <label style="display:block;font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">统一后台用户名</label>
-          <input type="text" id="aaUsername" placeholder="admin" style="width:100%;height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;">
+          <label class="ui-label">统一后台用户名</label>
+          <input class="ui-field" type="text" id="aaUsername" placeholder="admin">
         </div>
         <div>
-          <label style="display:block;font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">统一新密码（留空不修改）</label>
-          <input type="password" id="aaPassword" placeholder="留空表示保持当前密码不变" autocomplete="new-password" style="width:100%;height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;">
+          <label class="ui-label">统一新密码（留空不修改）</label>
+          <input class="ui-field" type="password" id="aaPassword" placeholder="留空表示保持当前密码不变" autocomplete="new-password">
         </div>
       </div>
 
-      <div style="display:flex;flex-direction:column;gap:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;">
+      <div class="ui-panel" style="display:flex;flex-direction:column;gap:8px;">
         <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-size:13px;">
-          <span><strong>AIStudio2API / Gemini2API 本机免登录</strong><span style="display:block;font-size:11px;color:#64748b;">写入 ADMIN_AUTH_ENABLED=false，本机 127.0.0.1 免输密码且自动拒绝外部访问</span></span>
+          <span><strong>AIStudio2API / Gemini2API 本机免登录</strong><span class="ui-muted" style="display:block;font-size:11px;">写入 ADMIN_AUTH_ENABLED=false，本机 127.0.0.1 免输密码且自动拒绝外部访问</span></span>
           <input type="checkbox" id="aaLocalNoAuth" style="width:16px;height:16px;cursor:pointer;">
         </label>
-        <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-size:13px;border-top:1px solid #e2e8f0;padding-top:8px;">
-          <span><strong>Flow2API / FlowMusic2API 管家一键免密进后台</strong><span style="display:block;font-size:11px;color:#64748b;">点击「后台」走本机代理自动静默登录，服务重启后自动无感续签</span></span>
+        <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-size:13px;border-top:1px solid var(--border);padding-top:8px;">
+          <span><strong>本机免登录</strong><span class="ui-muted" style="display:block;font-size:11px;">适用于 Flow2API、FlowMusic2API、Vids2API 后台和 Grok 多账号托管面板</span></span>
           <input type="checkbox" id="aaAutoLogin" style="width:16px;height:16px;cursor:pointer;">
         </label>
       </div>
 
-      <div style="border-top:1px solid #e2e8f0;padding-top:10px;">
-        <label style="display:block;font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">
+      <div style="border-top:1px solid var(--border);padding-top:10px;">
+        <label class="ui-label">
           Muse2API 独立密钥（MUSE2API_KEY，选填）
-          <span id="aaMuseHint" style="font-weight:400;color:#64748b;margin-left:6px;"></span>
+          <span id="aaMuseHint" class="ui-muted" style="font-weight:400;margin-left:6px;"></span>
         </label>
-        <input type="password" id="aaMuseKey" placeholder="留空保持不变；注意此密钥同时用于 Muse2API 后台与 /v1 API" autocomplete="new-password" style="width:100%;height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;">
+        <input class="ui-field" type="password" id="aaMuseKey" placeholder="留空保持不变；注意此密钥同时用于 Muse2API 后台与 /v1 API" autocomplete="new-password">
+      </div>
+      <div id="aaGrokRecovery" hidden>
+        <label for="aaGrokCurrent">若曾在 Grok2API 单独改密，请输入当前后台密码以同步统一凭据</label>
+        <input type="password" id="aaGrokCurrent" autocomplete="off" placeholder="仅本次同步使用，通常留空">
       </div>
 
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
         <button class="btn" onclick="closeModal('adminAuthModal')">取消</button>
-        <button class="btn btn-primary" id="btnSaveAdminAuth" onclick="saveAdminAuth()">💾 保存并同步到各网关</button>
+        <button class="btn btn-primary" id="btnSaveAdminAuth" onclick="saveAdminAuth()">保存并同步到各网关</button>
       </div>
     </div>
   </div>
 </div>
 
-<!-- 弹窗：Google 四合一账号托管中心 -->
+<!-- 弹窗：账号托管中心（Google 五合一 + Grok 多账号并列） -->
 <div class="overlay" id="accountSyncModal" onclick="if(event.target===this)closeModal('accountSyncModal')">
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="accountSyncTitle" style="max-width:760px;">
+  <div class="modal host-modal" role="dialog" aria-modal="true" aria-labelledby="accountSyncTitle">
     <div class="modal-head">
-      <span class="modal-title" id="accountSyncTitle" tabindex="-1">🔑 Google 五合一账号托管中心</span>
-      <div style="display:flex;align-items:center;gap:6px;">
-        <button class="btn btn-sm btn-primary" type="button" id="btnSyncAllAccounts" onclick="runSyncAllAccounts()">🔄 全部同步</button>
+      <span class="modal-title" id="accountSyncTitle" tabindex="-1">账号托管中心</span>
+      <div class="ui-row">
+        <button class="btn btn-sm btn-primary" type="button" id="btnSyncAllAccounts" onclick="runSyncAllAccounts()">全部同步</button>
         <button class="btn btn-sm" type="button" onclick="closeModal('accountSyncModal')">关闭</button>
       </div>
     </div>
-    <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
-      <div style="font-size:12px;color:#475569;line-height:1.65;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:5px;">
-        <div><strong>1 处管理 5 个 Google 网关：</strong>① 添加邮箱 → ② 点「🌐 登录」在独立 Chrome 登一次（登完可关）→ ③ 点「🔄 同步」一键导入勾选的所有网关。</div>
-        <div><strong>智能双轨保活：</strong>AIStudio / Gemini 优先调用原生 Chrome 400 天长期导入（未命中自动回退独立环境 Cookie）；Flow / FlowMusic / Vids 由独立环境免扩展同步，失效时自动后台无窗续登。</div>
-        <div style="font-size:11px;color:#64748b;">🛡️ <strong>防风控保护</strong>：多号严格隔离独立环境；平时零后台打扰，自动续登仅在 Flow/FlowMusic/Vids 失效时触发（绝不覆写 AIStudio/Gemini 正常凭证，单号 60 分钟冷却，多号错峰）。</div>
+    <div class="modal-body ui-stack">
+      <div class="account-host-tabs" id="accountHostTabs" role="tablist" aria-label="账号托管渠道">
+        <button class="account-host-tab active" type="button" role="tab" id="accountTabGoogle" aria-selected="true" aria-controls="googleAccountPanel" data-account-tab="google">Google 五合一</button>
+        <button class="account-host-tab" type="button" role="tab" id="accountTabGrok" aria-selected="false" aria-controls="grokAccountPanel" data-account-tab="grok">Grok 多账号</button>
       </div>
 
-      <div style="display:grid;grid-template-columns:1.2fr 1fr auto;gap:8px;align-items:end;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;">
-        <div>
-          <label style="display:block;font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">添加 Google 账号邮箱</label>
-          <input type="email" id="asNewEmail" placeholder="example@gmail.com" style="width:100%;height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;">
-        </div>
-        <div>
-          <label style="display:block;font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">单号专用代理（可选，留空走默认）</label>
-          <input type="text" id="asNewProxy" placeholder="http://127.0.0.1:7897" style="width:100%;height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;">
-        </div>
-        <button class="btn btn-primary" style="height:34px;" onclick="addSyncAccount()">➕ 添加账号</button>
-        <div style="grid-column:1 / -1;display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:#334155;padding-top:2px;">
-          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="asNewAIStudio" checked> AIStudio2API</label>
-          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="asNewGemini" checked> Gemini2API</label>
-          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="asNewFlow2" checked> Flow2API</label>
-          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="asNewFlowMusic" checked> FlowMusic2API</label>
-          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="asNewVids" checked> Vids2API</label>
-          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:#0f766e;"><input type="checkbox" id="asNewAutoHeal" checked> 失效后台自动续登</label>
+      <div id="googleAccountPanel" role="tabpanel" aria-labelledby="accountTabGoogle">
+        <div class="ui-stack">
+          <details class="ui-collapse">
+            <summary>Google 五合一怎么用</summary>
+            <div class="ui-note host-help">
+              <div><strong>1 处管理 5 个 Google 网关：</strong>① 添加邮箱 → ② 点「登录」在独立 Chrome 登一次（登完可关）→ ③ 点「同步」导入勾选的网关。</div>
+              <div>AIStudio / Gemini 优先走本机 Chrome 长期导入；Flow / FlowMusic / Vids 用独立环境同步，失效时自动续登。</div>
+              <div class="ui-muted">多号隔离独立环境。自动续登只在 Flow / FlowMusic / Vids 失效时触发，单号 60 分钟冷却。</div>
+            </div>
+          </details>
+
+          <div class="ui-panel host-add">
+            <div class="host-add-head">
+              <strong>添加 Google 账号</strong>
+              <button class="btn btn-sm btn-primary" type="button" onclick="addSyncAccount()">添加账号</button>
+            </div>
+            <div class="host-add-grid">
+              <div>
+                <label class="ui-label" for="asNewEmail">账号邮箱</label>
+                <input class="ui-field" type="email" id="asNewEmail" placeholder="example@gmail.com">
+              </div>
+              <div>
+                <label class="ui-label" for="asNewProxy">单号专用代理（可选，留空走默认）</label>
+                <input class="ui-field" type="text" id="asNewProxy" placeholder="http://127.0.0.1:7897">
+              </div>
+            </div>
+            <div class="ui-row host-checks">
+              <label class="ui-check"><input type="checkbox" id="asNewAIStudio" checked> AIStudio2API</label>
+              <label class="ui-check"><input type="checkbox" id="asNewGemini" checked> Gemini2API</label>
+              <label class="ui-check"><input type="checkbox" id="asNewFlow2" checked> Flow2API</label>
+              <label class="ui-check"><input type="checkbox" id="asNewFlowMusic" checked> FlowMusic2API</label>
+              <label class="ui-check"><input type="checkbox" id="asNewVids" checked> Vids2API</label>
+              <label class="ui-check"><input type="checkbox" id="asNewAutoHeal" checked> 失效后台自动续登</label>
+            </div>
+          </div>
+
+          <div id="accountSyncList" class="host-acc-list"></div>
         </div>
       </div>
 
-      <div id="accountSyncList" style="display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto;"></div>
+      <div id="grokAccountPanel" role="tabpanel" aria-labelledby="accountTabGrok" hidden>
+        <div class="ui-stack">
+          <details class="ui-collapse">
+            <summary>Grok 多账号怎么用</summary>
+            <div class="ui-note host-help">
+              <div><strong>一个 Grok 账号同时用于 Web 和 Build。</strong>点「添加账号」后，先在独立浏览器登录 Web，窗口会保持打开并接着出现 Build 授权页。</div>
+              <div>已登录账号显示「重新登录」，只有会话失效时才需要再登。每个账号使用自己的独立浏览器环境。</div>
+            </div>
+          </details>
+
+          <div class="ui-panel" id="grokLoadingBox" hidden>
+            <div class="ui-muted">正在加载 Grok 账号…</div>
+          </div>
+
+          <div class="ui-panel" id="grokLoginBox">
+            <div class="ui-muted" id="grokLoginHint">正在使用 PrismGate 统一凭据进入 Grok 托管…</div>
+            <div class="grok-acc-login-fail" id="grokLoginFail" hidden>
+              <div class="ui-muted" id="grokLoginFailText">统一登录未完成。请到「设置 → 管理后台密码」检查凭据后重试。</div>
+              <div class="ui-row">
+                <button class="btn btn-primary" type="button" id="btnGrokRetryLogin" data-pg-grok-action="retry-login">重试统一登录</button>
+                <button class="btn" type="button" id="btnGrokOpenAuthSettings" data-pg-grok-action="open-auth-settings">打开统一设置</button>
+              </div>
+              <details class="ui-collapse">
+                <summary>统一登录不可用时手动输入密码</summary>
+                <label class="ui-label" for="grokAdminPassword">本机管理员密码</label>
+                <div class="ui-row">
+                  <input class="ui-field" type="password" id="grokAdminPassword" autocomplete="current-password" placeholder="仅在统一登录失败时使用" />
+                  <button class="btn btn-primary" type="button" id="btnGrokLogin" data-pg-grok-action="login">登录</button>
+                </div>
+              </details>
+            </div>
+          </div>
+
+          <div class="ui-stack" id="grokAuthedBox" hidden>
+            <div class="ui-panel host-toolbar">
+              <span class="ui-muted" id="grokSessionLabel">已使用统一凭据进入</span>
+              <div class="ui-row">
+                <button class="btn btn-sm" type="button" id="btnGrokReload" data-pg-grok-action="reload">刷新列表</button>
+                <button class="btn btn-sm" type="button" id="btnGrokLogout" data-pg-grok-action="logout" title="退出本次托管面板会话，账号登录状态保持不变">退出面板</button>
+              </div>
+            </div>
+            <div class="ui-panel host-toolbar" id="grokChannelBar">
+              <span id="grokChannelLabel">当前渠道：Web</span>
+              <button class="btn btn-sm btn-primary" type="button" id="btnGrokEnableBuild" data-pg-grok-action="enable-build">开启 Build 目录</button>
+            </div>
+
+            <div class="ui-panel host-add">
+              <div class="host-add-head">
+                <strong>添加 Grok 账号</strong>
+                <button class="btn btn-sm btn-primary" type="button" id="btnGrokWebLogin" data-pg-grok-action="web-login-start">添加账号</button>
+              </div>
+              <div class="ui-muted">每个账号一份独立浏览器环境。先完成 Web 登录，窗口会保持打开并继续 Build 授权。</div>
+              <div class="grok-device-box" id="grokWebLoginBox" hidden>
+                <div class="ui-muted" id="grokWebLoginStatus">请在该账号的独立浏览器中完成登录，完成后会自动接入。</div>
+                <button class="btn btn-sm" type="button" id="btnGrokWebLoginCancel" data-pg-grok-action="web-login-cancel">取消登录</button>
+              </div>
+              <div class="grok-device-box" id="grokDeviceBox" hidden>
+                <div class="grok-device-code-row">短码 <code id="grokDeviceCode">--------</code></div>
+                <div class="grok-device-link-row"><a id="grokDeviceLink" href="#" target="_blank" rel="noopener">打开官方验证页</a></div>
+                <div class="ui-muted" id="grokDeviceStatus">等待你在官方页面完成 Build 授权…</div>
+                <button class="btn btn-sm" type="button" id="btnGrokDeviceCancel" data-pg-grok-action="device-cancel">取消 Build 授权</button>
+              </div>
+            </div>
+
+            <div id="grokAccountList" class="host-acc-list"></div>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </div>
@@ -491,22 +583,22 @@
 <div class="overlay" id="colabModal" onclick="if(event.target===this)closeModal('colabModal')">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="colabModalTitle" style="max-width:760px;">
     <div class="modal-head">
-      <span class="modal-title" id="colabModalTitle" tabindex="-1">⚡ Google Colab 云端 GPU 算力台</span>
+      <span class="modal-title" id="colabModalTitle" tabindex="-1">Google Colab 云端 GPU 算力台</span>
       <div style="display:flex;align-items:center;gap:6px;">
-        <a class="btn btn-sm" href="https://colab.research.google.com/github/chinbor/PrismGate/blob/main/notebooks/MiniMax_H3_A100.ipynb" target="_blank" rel="noopener" style="text-decoration:none;" title="受 colab-cli 老接口限制，点此在 Google Colab 网页端一键载入 MiniMax-H3 A100 Notebook；连上后本地网关会自动复用该 A100">📓 A100 Notebook</a>
-        <button class="btn btn-sm" type="button" onclick="refreshColabModal(true)">🔄 刷新额度</button>
+        <a class="btn btn-sm" href="https://colab.research.google.com/github/chinbor/PrismGate/blob/main/notebooks/MiniMax_H3_A100.ipynb" target="_blank" rel="noopener" style="text-decoration:none;" title="受 colab-cli 老接口限制，点此在 Google Colab 网页端一键载入 MiniMax-H3 A100 Notebook；连上后本地网关会自动复用该 A100">A100 Notebook</a>
+        <button class="btn btn-sm" type="button" onclick="refreshColabModal(true)">刷新额度</button>
         <button class="btn btn-sm" type="button" onclick="closeModal('colabModal')">关闭</button>
       </div>
     </div>
     <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
-      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:8px 12px;">
+      <div class="ui-panel ui-row" style="justify-content:space-between;">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;">
           <strong style="white-space:nowrap;">当前账号：</strong>
-          <select id="colabAccountSelect" onchange="onColabAccountChange()" style="height:30px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;background:#fff;min-width:220px;"></select>
-          <span id="colabModalSummary" style="color:#475569;font-size:12px;">读取中...</span>
+          <select class="ui-select ui-select-sm" id="colabAccountSelect" onchange="onColabAccountChange()" style="min-width:220px;"></select>
+          <span id="colabModalSummary" class="ui-muted" style="font-size:12px;">读取中...</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <button class="btn btn-sm btn-primary" onclick="triggerColabLogin()">🌐 授权当前账号</button>
+          <button class="btn btn-sm btn-primary" onclick="triggerColabLogin()">授权当前账号</button>
           <button class="btn btn-sm btn-danger" onclick="stopAllColabSessions()" title="立即停止当前账号所有活跃 GPU/TPU 会话，避免空转消耗计算单元">⏹ 释放会话</button>
           <button class="btn btn-sm" onclick="logoutColab()">移除授权</button>
         </div>
@@ -517,77 +609,77 @@
           <strong>完成 Google OAuth 授权：</strong>已在浏览器打开授权页（如未弹出，<a id="colabAuthLink" href="#" target="_blank" style="color:#2563eb;text-decoration:underline;font-weight:600;">点此手动打开</a>）。在页面点「允许」后，复制显示的授权码粘贴到下方：
         </div>
         <div style="display:flex;gap:8px;">
-          <input type="text" id="colabAuthCodeInput" placeholder="粘贴 Google 显示的授权码（如 4/0A...）" style="flex:1;height:34px;padding:0 10px;border:1px solid #93c5fd;border-radius:8px;font-size:13px;background:#fff;">
+          <input class="ui-field" type="text" id="colabAuthCodeInput" placeholder="粘贴 Google 显示的授权码（如 4/0A...）" style="flex:1;">
           <button class="btn btn-primary" style="height:34px;" id="btnSubmitColabCode" onclick="submitColabAuthCode()">✅ 提交授权码</button>
         </div>
       </div>
 
       <!-- 紧凑单行中文状态条 + 可折叠原始终端输出，释放更多空间给脚本区 -->
       <div style="display:flex;flex-direction:column;gap:6px;">
-        <div id="colabCompactMetrics" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:7px 10px;color:#334155;">
+        <div id="colabCompactMetrics" class="ui-panel ui-row" style="font-size:12px;padding:7px 10px;">
           <span>💎 余额：<strong id="colabMetricCu">--</strong></span>
-          <span style="color:#cbd5e1;">|</span>
+          <span class="ui-muted">|</span>
           <span>⏱ 消耗速率：<strong id="colabMetricRate">0.00/hr</strong></span>
-          <span style="color:#cbd5e1;">|</span>
+          <span class="ui-muted">|</span>
           <span>🖥️ 活跃会话：<strong id="colabMetricSess">0</strong></span>
-          <span style="margin-left:auto;font-size:11.5px;color:#64748b;">T4 / CPU 3 秒秒开 · 跑完自动停表</span>
+          <span class="ui-muted" style="margin-left:auto;font-size:11.5px;">T4 / CPU 3 秒秒开 · 跑完自动停表</span>
         </div>
-        <details style="font-size:11.5px;color:#64748b;">
-          <summary style="cursor:pointer;user-select:none;">查看原始终端输出 (colab usage / sessions)</summary>
+        <details class="ui-collapse">
+          <summary>查看原始终端输出 (colab usage / sessions)</summary>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px;">
-            <pre id="colabUsageOut" style="margin:0;padding:8px 10px;background:#0f172a;color:#e2e8f0;border-radius:8px;font-size:11px;min-height:60px;max-height:120px;overflow:auto;white-space:pre-wrap;">暂无数据，请先授权并刷新</pre>
-            <pre id="colabSessionsOut" style="margin:0;padding:8px 10px;background:#0f172a;color:#e2e8f0;border-radius:8px;font-size:11px;min-height:60px;max-height:120px;overflow:auto;white-space:pre-wrap;">无活跃会话</pre>
+            <pre class="ui-pre" id="colabUsageOut">暂无数据，请先授权并刷新</pre>
+            <pre class="ui-pre" id="colabSessionsOut">无活跃会话</pre>
           </div>
         </details>
       </div>
 
-      <div style="border-top:1px solid #e2e8f0;padding-top:10px;display:flex;flex-direction:column;gap:8px;">
+      <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <strong style="font-size:12.5px;color:#0f172a;white-space:nowrap;">按需跑脚本（跑完自动销毁 VM 停表）</strong>
+          <strong style="font-size:12.5px;white-space:nowrap;">按需跑脚本（跑完自动销毁 VM 停表）</strong>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:nowrap;">
-            <label for="colabGpuSelect" style="font-size:12px;color:#475569;white-space:nowrap;">加速器：</label>
-            <select id="colabGpuSelect" onchange="onColabGpuChange()" style="height:30px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;">
+            <label class="ui-muted" for="colabGpuSelect" style="font-size:12px;white-space:nowrap;">加速器：</label>
+            <select class="ui-select ui-select-sm" id="colabGpuSelect" onchange="onColabGpuChange()">
               <option value="T4">GPU T4（推荐 · 3秒秒开）</option>
               <option value="CPU">仅 CPU（免费 · 0 CU）</option>
               <option value="L4">GPU L4（CLI 易 503）</option>
               <option value="A100">GPU A100（需网页连后复用）</option>
               <option value="H100">GPU H100（需网页连后复用）</option>
             </select>
-            <button class="btn btn-sm btn-primary" style="white-space:nowrap;" id="btnRunColabScript" onclick="runColabScript()">🚀 运行脚本</button>
+            <button class="btn btn-sm btn-primary" style="white-space:nowrap;" id="btnRunColabScript" onclick="runColabScript()">运行脚本</button>
           </div>
         </div>
-        <div id="colabGpuHint" style="display:none;font-size:11.5px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:6px 10px;">
-          ⚠️ 受 google-colab-cli 老接口限制，直接新建 A100 / L4 易报 503；建议点右上角「📓 A100 Notebook」在 Colab 网页端连好后，本地网关会自动复用该在线会话。
+        <div id="colabGpuHint" class="ui-note" hidden>
+          受 google-colab-cli 老接口限制，直接新建 A100 / L4 易报 503；建议点右上角「A100 Notebook」在 Colab 网页端连好后，本地网关会自动复用该在线会话。
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <span style="font-size:11.5px;color:#64748b;white-space:nowrap;">快捷场景模板：</span>
-          <button class="btn btn-sm" onclick="applyColabPreset('gpu_check')">🖥️ GPU体检</button>
-          <button class="btn btn-sm" onclick="applyColabPreset('video_to_gif')">🎞️ 视频转GIF(CPU)</button>
-          <button class="btn btn-sm" onclick="applyColabPreset('kokoro_tts')">🗣️ 极速旁白(CPU)</button>
-          <button class="btn btn-sm" onclick="applyColabPreset('whisper_srt')">📝 字级字幕(CPU)</button>
-          <button class="btn btn-sm" onclick="applyColabPreset('stem_split')">🎵 人声分离(CPU)</button>
-          <button class="btn btn-sm" onclick="applyColabPreset('voice_clone')">🎙️ 语音克隆(T4)</button>
-          <button class="btn btn-sm" onclick="applyColabPreset('talking_sonic')">🎬 Sonic+超分(T4)</button>
-          <button class="btn btn-sm" onclick="applyColabPreset('talking_minimax_h3')">🌟 MiniMax-H3(A100)</button>
-          <button class="btn btn-sm" onclick="applyColabPreset('music_acestep')">🎶 唱词音乐(T4)</button>
-          <button class="btn btn-sm" onclick="applyColabPreset('sdxl_lightning')">⚡ 4步生图(T4)</button>
-          <button class="btn btn-sm" onclick="applyColabPreset('ltx_video')">🎥 极速视频(T4)</button>
-          <button class="btn btn-sm" onclick="applyColabPreset('upscale_rife')">✨ AI真超分(T4)</button>
-          <button class="btn btn-sm" onclick="applyColabPreset('foley_sfx')">🔊 画面拟音(T4)</button>
-          <button class="btn btn-sm" onclick="applyColabPreset('rmbg')">✂️ 智能抠图(T4)</button>
+          <span class="ui-muted" style="font-size:11.5px;white-space:nowrap;">快捷场景模板：</span>
+          <button class="btn btn-sm" onclick="applyColabPreset('gpu_check')">GPU体检</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('video_to_gif')">视频转GIF(CPU)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('kokoro_tts')">极速旁白(CPU)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('whisper_srt')">字级字幕(CPU)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('stem_split')">人声分离(CPU)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('voice_clone')">语音克隆(T4)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('talking_sonic')">Sonic+超分(T4)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('talking_minimax_h3')">MiniMax-H3(A100)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('music_acestep')">唱词音乐(T4)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('sdxl_lightning')">4步生图(T4)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('ltx_video')">极速视频(T4)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('upscale_rife')">AI真超分(T4)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('foley_sfx')">画面拟音(T4)</button>
+          <button class="btn btn-sm" onclick="applyColabPreset('rmbg')">智能抠图(T4)</button>
         </div>
-        <div id="colabPresetModelBar" style="display:none;align-items:center;gap:8px;font-size:11.5px;color:#334155;background:#f1f5f9;border-radius:7px;padding:5px 10px;">
+        <div id="colabPresetModelBar" class="ui-panel ui-row" style="display:none;font-size:11.5px;padding:5px 10px;">
           <span>对应统一 API 模型：</span>
-          <code id="colabPresetModelId" style="font-weight:600;color:#1d4ed8;"></code>
-          <span id="colabPresetEndpoint" style="color:#64748b;"></span>
+          <code id="colabPresetModelId" style="font-weight:600;color:var(--primary);"></code>
+          <span id="colabPresetEndpoint" class="ui-muted"></span>
           <button class="btn btn-sm" style="margin-left:auto;padding:1px 8px;font-size:11px;" onclick="copyV1Field('colabPresetModelId')">📋 复制模型名</button>
         </div>
-        <textarea id="colabScriptInput" rows="7" style="width:100%;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font-family:ui-monospace,Consolas,monospace;font-size:12px;resize:vertical;">import subprocess, torch
+        <textarea id="colabScriptInput" rows="7" style="width:100%;font-family:ui-monospace,Consolas,monospace;font-size:12px;">import subprocess, torch
 print("CUDA available:", torch.cuda.is_available())
 if torch.cuda.is_available():
     print("GPU:", torch.cuda.get_device_name(0))
 print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv"]).decode())</textarea>
-        <pre id="colabRunOut" style="margin:0;padding:8px 10px;background:#0f172a;color:#a7f3d0;border-radius:8px;font-size:11.5px;max-height:160px;overflow:auto;white-space:pre-wrap;display:none;"></pre>
+        <pre class="ui-pre" id="colabRunOut" style="max-height:160px;display:none;"></pre>
       </div>
     </div>
   </div>
@@ -597,60 +689,60 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
 <div class="overlay" id="alertSettingsModal" onclick="if(event.target===this)closeModal('alertSettingsModal')">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="alertSettingsTitle" style="max-width:500px;">
     <div class="modal-head">
-      <span class="modal-title" id="alertSettingsTitle" tabindex="-1">⚙ 系统与预警设置</span>
+      <span class="modal-title" id="alertSettingsTitle" tabindex="-1">系统与预警设置</span>
       <button class="btn btn-sm" type="button" onclick="closeModal('alertSettingsModal')">关闭</button>
     </div>
     <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
       <!-- 系统守护与开机自启（原生 button role="switch" 支持完整键盘交互） -->
-      <div style="display:flex;flex-direction:column;gap:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:#334155;">
+      <div class="ui-panel" style="display:flex;flex-direction:column;gap:8px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;">
           <span id="lblSwWatchdog">崩溃自愈守护（网关意外退出 4 秒内自动拉起）</span>
           <button type="button" class="switch on" id="swWatchdog" role="switch" aria-checked="true" aria-labelledby="lblSwWatchdog" onclick="toggleWatchdog()"></button>
         </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:#334155;">
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;">
           <span id="lblSwAllAutostart">全部网关随管家自动启动</span>
           <button type="button" class="switch" id="swAllAutostart" role="switch" aria-checked="false" aria-labelledby="lblSwAllAutostart" onclick="toggleAllAutostart()"></button>
         </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:#334155;">
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;">
           <span id="lblSwMgrAutostart">管家加入 Windows 开机自启</span>
           <button type="button" class="switch" id="swMgrAutostart" role="switch" aria-checked="false" aria-labelledby="lblSwMgrAutostart" onclick="toggleManagerAutostart()"></button>
         </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #e2e8f0;padding-top:8px;font-size:12.5px;color:#334155;">
-          <span>6 个网关统一后台密码与本机免密登录</span>
-          <button class="btn btn-sm" type="button" onclick="openAdminAuthModal()">🔐 管理后台密码</button>
+        <div style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--border);padding-top:8px;font-size:12.5px;">
+          <span>7 个网关统一后台密码与本机免密登录</span>
+          <button class="btn btn-sm" type="button" onclick="openAdminAuthModal()">管理后台密码</button>
         </div>
       </div>
 
-      <div id="cfgProxyFieldWrap" style="display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:#334155;">
+      <div id="cfgProxyFieldWrap" style="display:flex;flex-direction:column;gap:6px;font-size:12.5px;">
         <div style="display:flex;align-items:center;justify-content:space-between;">
           <label for="cfgProxyUrl"><strong>科学上网代理地址</strong>（留空表示直连）</label>
-          <button class="btn btn-sm" type="button" id="btnDetectProxy" onclick="detectLocalProxy()">🔍 自动探测</button>
+          <button class="btn btn-sm" type="button" id="btnDetectProxy" onclick="detectLocalProxy()">自动探测</button>
         </div>
-        <div style="font-size:12px;color:#475569;line-height:1.45;">
+        <div class="ui-muted" style="font-size:12px;line-height:1.45;">
           用于访问 Google 系网关（AIStudio / Gemini / Flow / Vids）、Muse AI 与 Colab；如果你在海外、或代理软件已开 TUN 全局模式，留空直连即可。
         </div>
-        <input type="text" id="cfgProxyUrl" placeholder="例如 http://127.0.0.1:7897（Clash Verge / Mihomo / v2rayN 等）" style="width:100%;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;box-sizing:border-box;font-family:monospace;font-size:12px;">
-        <div id="proxyDetectHint" style="font-size:12px;color:#475569;display:none;"></div>
+        <input class="ui-field" type="text" id="cfgProxyUrl" placeholder="例如 http://127.0.0.1:7897（Clash Verge / Mihomo / v2rayN 等）" style="font-family:monospace;font-size:12px;">
+        <div id="proxyDetectHint" class="ui-muted" style="font-size:12px;display:none;"></div>
       </div>
-      <label style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:#334155;">
+      <label style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;">
         <span>开启桌面托盘预警通知</span>
         <input type="checkbox" id="cfgNotifyEnabled" checked>
       </label>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;color:#334155;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;">
         <label for="cfgLowCreditWarn">Flow / Music 低积分预警阈值（0 为关闭）</label>
-        <input type="number" id="cfgLowCreditWarn" min="0" step="50" style="width:96px;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;">
+        <input class="ui-field ui-field-sm" type="number" id="cfgLowCreditWarn" min="0" step="50" style="width:96px;">
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;color:#334155;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;">
         <label for="cfgCookieExpireDays">Cookie 临期提醒天数（0 为关闭）</label>
-        <input type="number" id="cfgCookieExpireDays" min="0" max="90" step="1" style="width:96px;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;">
+        <input class="ui-field ui-field-sm" type="number" id="cfgCookieExpireDays" min="0" max="90" step="1" style="width:96px;">
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;color:#334155;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;">
         <label for="cfgColabIdleStop">Colab 空闲自动释放防烧 CU（分钟，0 为关闭）</label>
-        <input type="number" id="cfgColabIdleStop" min="0" max="360" step="5" style="width:96px;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;">
+        <input class="ui-field ui-field-sm" type="number" id="cfgColabIdleStop" min="0" max="360" step="5" style="width:96px;">
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
         <button class="btn btn-sm" type="button" onclick="closeModal('alertSettingsModal')">取消</button>
-        <button class="btn btn-sm btn-primary" type="button" id="btnSaveAlertSettings" onclick="saveAlertSettings()">💾 保存设置</button>
+        <button class="btn btn-sm btn-primary" type="button" id="btnSaveAlertSettings" onclick="saveAlertSettings()">保存设置</button>
       </div>
     </div>
   </div>
@@ -660,14 +752,14 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
 <div class="overlay" id="preflightModal" onclick="if(event.target===this)closeModal('preflightModal')">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="preflightTitle" style="max-width:560px;">
     <div class="modal-head">
-      <span class="modal-title" id="preflightTitle" tabindex="-1">🧪 运行环境自检</span>
+      <span class="modal-title" id="preflightTitle" tabindex="-1">运行环境自检</span>
       <div style="display:flex;gap:6px;">
-        <button class="btn btn-sm" type="button" onclick="refreshPreflight()">🔄 重新检测</button>
+        <button class="btn btn-sm" type="button" onclick="refreshPreflight()">重新检测</button>
         <button class="btn btn-sm" type="button" onclick="closeModal('preflightModal')">关闭</button>
       </div>
     </div>
     <div class="modal-body" id="preflightBody" style="display:flex;flex-direction:column;gap:10px;font-size:12.5px;">
-      <div style="color:#475569;">正在检测运行环境...</div>
+      <div class="ui-muted">正在检测运行环境...</div>
     </div>
   </div>
 </div>
@@ -717,10 +809,10 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
   </div>
 </div>
 
-<script src="/app.js?v=20261224b2"></script>
-<script src="/history.js?v=20261224hist"></script>
-<script src="/access.js?v=20261224access"></script>
-<script src="/model_details.js?v=20261224models"></script>
+<script src="/app.js?v=20261224unify"></script>
+<script src="/history.js?v=20261224unify"></script>
+<script src="/access.js?v=20261224finish"></script>
+<script src="/model_details.js?v=20261224unify"></script>
 <script src="/ops.js?v=20261224ops"></script>
 </body>
 </html>

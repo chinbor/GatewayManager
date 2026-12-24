@@ -10,9 +10,9 @@
 
 | 维度 | 当前数量 | 口径与事实源 |
 | :--- | :---: | :--- |
-| 内置 2API 网关总数 | **6** | 来自 `config/services.json`（含 5 个 Google 账号托管服务 + 1 个独立账号服务） |
+| 内置 2API 网关总数 | **7** | 来自 `config/services.json`（含 5 个 Google 账号托管服务 + 2 个独立账号服务） |
 | Google 账号托管服务 | **5** | 来自 `core/account_sync.py`：`AIStudio2API`、`Gemini2API`、`FlowMusic2API`、`Flow2API`、`Vids2API` |
-| 独立账号服务 | **1** | 非 Google 账号体系：`Muse2API` |
+| 独立账号服务 | **2** | 非 Google 账号体系：`Muse2API`、`Grok2API` |
 | 本机免密管理代理 | **3** | 来自 `core/admin_auth.py`：`flowmusic2api` (`:18992`)、`flow2api` (`:18991`)、`vids2api` (`:18993`) |
 | Colab 开源算力虚拟模型（`colab/*`） | **13** | 来自 `core/colab_studio.py`（分层：CPU 4 / T4 8 / A100 1）；已包含在 `GET /v1/models` 目录中，统计模型总数时不再重复相加 |
 | 智能路由别名（`auto/*`） | **7** | 来自 `core/v1_gateway.py`；首页「模型」计数会排除路由别名，单独计作「自动路由」 |
@@ -20,7 +20,7 @@
 
 ## 1. 内置 2API 网关服务（`config/services.json`）
 
-当前共内置 **6** 个本地 2API 网关服务，其中 **5** 个由 Google 账号托管统一续登同步，**1** 个使用独立账号体系。
+当前共内置 **7** 个本地 2API 网关服务，其中 **5** 个由 Google 账号托管统一续登同步，**2** 个使用独立账号体系。
 
 | ID | 名称 | 端口 | 账号体系 | 运行时 | 免密代理 | 默认体检模型 | 源码目录 | 说明 |
 | :--- | :--- | :---: | :--- | :---: | :---: | :--- | :--- | :--- |
@@ -30,6 +30,7 @@
 | `flow2api` | Flow2API | `:8009` | Google 账号托管 | Python | `:18991` | `gemini-3.1-flash-image` | `gateways/Flow2API` | Google Flow 生图/视频网关 |
 | `vids2api` | Vids2API | `:8687` | Google 账号托管 | Python | `:18993` | `vids-image` | `gateways/Vids2API` | Google Vids 免打码生图/视频/TTS网关 |
 | `muse2api` | Muse2API | `:18610` | 独立账号 | Python | — | `muse-image` | `gateways/muse2api` | Muse AI 生图/视频/对话网关 |
+| `grok2api` | Grok2API | `:8010` | 独立账号 | Go | — | `Web/grok-chat-fast` | `gateways/Grok2API` | Grok Web/Build/Console 独立账号网关 |
 
 ## 2. Colab 开源算力虚拟模型（`core/colab_studio.py`）
 

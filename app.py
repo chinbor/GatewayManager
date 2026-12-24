@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
 """
 2Api 网关与服务管家 (GatewayManager)
-专注管理本地 5 个 2API 网关服务：
+专注管理本地 7 个 2API 网关服务：
 - AIStudio2API (:2048)
 - Gemini2API (:8007)
 - FlowMusic2API (:8008)
 - Flow2API (:8009)
+- Vids2API (:8687)
 - Muse2API (:18610)
+- Grok2API (:8010)
 """
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from core.config import APP_DIR
+from core.grok_admin_http import GrokAdminSessions
 from core import layout
 
 if __name__ == "__main__":
@@ -87,7 +90,7 @@ _SETTINGS: dict[str, Any] = {
     "v1_api_key": "",
     # 异步任务并发上限（运行时可通过面板修改）
     "v1_max_concurrent": 4,
-    # 5 个网关后台统一凭据与免登录设置
+    # 网关后台统一凭据与免登录设置
     "admin_auth": {
         "username": "admin",
         "password": "",
@@ -353,6 +356,10 @@ def _get_service_api_key(svc_id: str) -> str:
         return t.get("auth.api_key") or t.get("api_key", "flowmusic2api")
     if svc_id == "muse2api":
         return _read_kv_env(r"gateways\muse2api").get("MUSE2API_KEY", "")
+    if svc_id == "grok2api":
+        from core.grok_adapter import api_key as grok_api_key
+
+        return grok_api_key()
     if svc_id in ("aistudio2api", "gemini2api"):
         folder = r"gateways\AIStudio2API" if svc_id == "aistudio2api" else r"gateways\Gemini2API"
         kv = _read_kv_env(folder)
@@ -706,9 +713,25 @@ def _is_proxy_reachable(proxy_url: str, timeout: float = 0.6) -> bool:
         return False
 
 
+def _sync_started_grok(last_pid):
+    pid = (_RUNTIME_CACHE.get("grok2api") or {}).get("pid")
+    if not pid or pid == last_pid:
+        return pid
+    # 启动脚本先使用初始凭据创建 Web 客户端密钥，再同步统一凭据。
+    if not os.path.isfile(gateway_path(WORKSPACE_DIR, "Grok2API", "data", "prismgate.key")):
+        return None
+    try:
+        if admin_auth.sync_grok_admin(WORKSPACE_DIR, _SETTINGS.get("admin_auth") or {}):
+            _GROK_SESSIONS.invalidate_all()
+    except (ValueError, sqlite3.Error, OSError):
+        log_manager.append_event("Grok2API 后台凭据未同步，请检查管理后台密码设置", "Grok2API")
+    return pid
+
+
 def _background_monitor_loop() -> None:
     log_manager.append_event("PrismGate 后台监控线程启动")
     _refresh_runtime_once()
+    last_grok_pid = _sync_started_grok(None)
     _suppress_wails_tray_icons()
     last_wails_pids = tuple((_RUNTIME_CACHE.get(sid) or {}).get("pid") for sid in ("aistudio2api", "gemini2api"))
     _refresh_accounts_once()
@@ -720,6 +743,7 @@ def _background_monitor_loop() -> None:
     while not _FORCE_EXIT:
         time.sleep(2.0)
         _refresh_runtime_once()
+        last_grok_pid = _sync_started_grok(last_grok_pid)
         cur_wails_pids = tuple((_RUNTIME_CACHE.get(sid) or {}).get("pid") for sid in ("aistudio2api", "gemini2api"))
         if cur_wails_pids != last_wails_pids and any(cur_wails_pids):
             _suppress_wails_tray_icons()
@@ -768,6 +792,15 @@ def _background_monitor_loop() -> None:
                     flowmusic_bad=fm_running and fm_acc.get("state") in ("warn", "err"),
                     bad_emails_by_service=bad_emails_by_service,
                 )
+        if tick % 30 == 0:
+            grok_running = bool((_RUNTIME_CACHE.get("grok2api") or {}).get("running"))
+            if grok_running:
+                try:
+                    from core.grok_auto_heal import heal_if_needed
+
+                    heal_if_needed(_grok_credentials)
+                except Exception:
+                    pass
         if tick % 15 == 0:
             _rotate_logs_if_needed(force_trim=False)
 
@@ -1047,6 +1080,35 @@ def run_model_test(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 # ======================== HTTP Handler ========================
+
+def _grok_credentials(automatic: bool) -> dict[str, str]:
+    cfg = _SETTINGS.get("admin_auth") or {}
+    if automatic and (not cfg.get("auto_login_enabled", True) or not cfg.get("password")):
+        return {}
+    state = admin_auth.grok_admin_state(WORKSPACE_DIR, cfg)
+    if not automatic:
+        return {"username": state["username"]}
+    if not state["synced"]:
+        return {}
+    # 仅向本机随包启动的 Grok2API 提供统一密码。
+    expected = gateway_path(WORKSPACE_DIR, "Grok2API", "grok2api.exe")
+    try:
+        actual = subprocess.check_output(
+            [POWERSHELL_EXE, "-NoProfile", "-NonInteractive", "-Command",
+             "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+             "$c=Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 8010 -State Listen; "
+             "(Get-Process -Id $c.OwningProcess).Path"],
+            creationflags=subprocess.CREATE_NO_WINDOW, stderr=subprocess.DEVNULL, timeout=7,
+        ).decode("utf-8-sig").strip()
+        if not os.path.samefile(actual, expected):
+            return {}
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return {}
+    return {"username": state["username"], "password": cfg["password"]}
+
+
+_GROK_SESSIONS = GrokAdminSessions(credentials=_grok_credentials)
+
 
 class ManagerRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
@@ -1347,6 +1409,9 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if path.startswith("/api/grok-accounts/"):
+            _GROK_SESSIONS.handle(self, path.removeprefix("/api/grok-accounts/"))
+            return
         length = int(self.headers.get("Content-Length") or 0)
         raw_bytes = self.rfile.read(length) if length > 0 else b""
         content_type_hdr = str(self.headers.get("Content-Type") or "")
@@ -1477,6 +1542,13 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/admin-auth":
+            host = self.headers.get("Host", "")
+            port = self.server.server_port
+            if (host not in {f"127.0.0.1:{port}", f"localhost:{port}"}
+                    or self.headers.get("Origin") != f"http://{host}"
+                    or self.headers.get_content_type() != "application/json"):
+                self._send_json({"ok": False, "message": "仅允许本机控制台修改后台凭据"}, status=403)
+                return
             def _restart_if_running(sid: str) -> tuple[bool, str]:
                 svc = next((s for s in SERVICES if s["id"] == sid), None)
                 if not svc:
@@ -1492,6 +1564,7 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                 restart_fn=_restart_if_running,
                 proxy_manager=_ADMIN_PROXY,
             )
+            _GROK_SESSIONS.invalidate_all()
             _save_settings()
             _bump_seq()
             self._send_json({

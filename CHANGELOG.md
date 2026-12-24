@@ -2,6 +2,18 @@
 
 本文件记录 `PrismGate` 的主要版本演进，发布 `v*` 标签时 GitHub Release 会配合 `.github/release.yml` 自动生成分类说明。
 
+## v2.2.0 — 2026-12-24
+
+### 新功能
+- **Grok2API 随包接入**：新增第七个网关，覆盖 Grok Web / Build 的对话、生图、改图和视频；Windows 发布包会构建并封装固定版本的 Grok2API。
+- **Grok 多账号托管**：与 Google 账号面板并列。每个账号一份独立浏览器环境，一次登录同时接入 Web 和 Build，失效后按账号自动续登。
+- **每日巡检纳入 Grok2API**：Daily Radar 跟踪 `chenyme/grok2api`，并与本仓 Issues、PR 一起汇总到巡检看板。
+
+### 修复与可靠性
+- 修复 Grok 网页登录完成后浏览器被后台巡检关闭的问题。
+- 账号卡片显示完整邮箱、Web / Build 分项额度和刷新入口。
+- FlowMusic 自动续登改为优先走协议刷新，避免长时间挂机后会话过期。
+
 ## v2.1.0 — 2026-12-24
 
 ### 新功能

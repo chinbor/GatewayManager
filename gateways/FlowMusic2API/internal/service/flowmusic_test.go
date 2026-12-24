@@ -1357,6 +1357,97 @@ func TestRefreshAccountPersistsPartialSupabaseRefreshOnProviderTokenMissing(t *t
 	}
 }
 
+func TestRefreshAccountFallsBackToCookiesWhenProviderBearerUnauthorized(t *testing.T) {
+	supabaseCalls := 0
+	supabaseServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		supabaseCalls++
+		if supabaseCalls == 1 {
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+			return
+		}
+		writeTestJSON(t, w, map[string]any{
+			"access_token":  "cookie-supabase-jwt",
+			"refresh_token": "cookie-refresh-token",
+			"expires_in":    3600,
+			"user": map[string]any{
+				"email": "cookie@example.test",
+			},
+		})
+	}))
+	t.Cleanup(supabaseServer.Close)
+
+	flowServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/__api/auth/google/save":
+			http.Error(w, `{"detail":"Unauthorized"}`, http.StatusUnauthorized)
+		case "/__api/auth/session":
+			writeTestJSON(t, w, map[string]any{
+				"data": map[string]any{
+					"provider_token":         "google-access",
+					"provider_refresh_token": "google-refresh",
+					"refresh_token":          "cookie-refresh-token",
+					"expires_in":             3600,
+					"user": map[string]string{
+						"email": "cookie@example.test",
+						"name":  "Cookie User",
+					},
+				},
+			})
+		default:
+			t.Fatalf("unexpected FlowMusic path: %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(flowServer.Close)
+
+	dir := t.TempDir()
+	cfg := config.Config{
+		DataDir:              dir,
+		DatabaseDriver:       "sqlite",
+		DatabaseURL:          filepath.Join(dir, "flowmusic2api.db"),
+		FlowMusicBaseURL:     flowServer.URL,
+		SupabaseBaseURL:      supabaseServer.URL,
+		SupabaseAnonKey:      "anon-key",
+		UpstreamTimeout:      time.Second,
+		GenerationTimeout:    time.Second,
+		TokenRefreshLead:     time.Minute,
+		TokenRefreshInterval: time.Hour,
+		DefaultAdminUser:     "admin",
+		DefaultAdminPassword: "admin",
+		DefaultAPIKey:        "test-api-key",
+	}
+	db, err := store.New(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("store.New() error = %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Migrate(context.Background()); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	if err := db.EnsureDefaults(context.Background()); err != nil {
+		t.Fatalf("EnsureDefaults() error = %v", err)
+	}
+	id, err := db.CreateAccount(context.Background(), domain.Account{
+		Email:              "cookie@example.test",
+		ProtocolMode:       "refresh_token",
+		RefreshToken:       "stale-refresh-token",
+		ProviderToken:      "stale-provider-token",
+		Cookies:            "session=value",
+		AutoRefreshEnabled: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount() error = %v", err)
+	}
+
+	accounts := NewAccountService(cfg, db, NewFlowMusicClient(cfg))
+	updated, err := accounts.RefreshAccount(context.Background(), id)
+	if err != nil {
+		t.Fatalf("RefreshAccount() error = %v, want cookie fallback success", err)
+	}
+	if updated.RefreshToken != "cookie-refresh-token" || updated.FlowBearer != "cookie-supabase-jwt" {
+		t.Fatalf("cookie fallback did not refresh account: %+v", updated)
+	}
+}
+
 func TestRefreshGoogleProviderTokenValidatesClientAndAccessToken(t *testing.T) {
 	client := NewFlowMusicClient(config.Config{GoogleOAuthTokenURL: "http://127.0.0.1:1/token"})
 	_, err := client.RefreshGoogleProviderToken(context.Background(), domain.Account{ProviderRefreshToken: "google-refresh"})

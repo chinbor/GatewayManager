@@ -5,9 +5,9 @@
 ## 1. 核心职责
 
 `PrismGate` 运行在 `http://127.0.0.1:18999`，承担三套紧密配合的职责：
-1. **本机 All-in-One 2API 网关总控台（`/api/*` + `ui/` + `gateways/`）**：内置并统一管理 **6 个**本地网关——含 **5 个 Google 账号托管网关**（`AIStudio2API`、`Gemini2API`、`FlowMusic2API`、`Flow2API`、`Vids2API`）与 **1 个独立账号网关**（`Muse2API` / `muse2api`）——的启停、看门狗自愈、日志裁剪、环境自检（`/api/preflight`）、本地代理自动探测（`/api/proxy/detect`）、Google 账号池自动续登、后台免密代理、Colab 算力池与空闲防烧 CU 守护。
-2. **统一多模态聚合网关（`/v1/*` + `mcp_server.py`）**：把 **6 个**底层网关（5 个 Google 服务 + 1 个 Muse AI）的异构接口与商业模型 + **13 个 Colab 开源算力虚拟模型（`colab/*`，CPU 0 CU 4 个 + T4 8 个 + A100 1 个分层；已包含在 `GET /v1/models` 目录中，不再重复相加）** 收敛成一套 OpenAI 风格 + 异步任务协议（提供 `/openapi.json` OpenAPI 3.0.3 规范），并通过声明 **11 个工具**（含能力查询、路由预检、统计分析、任务查询/取消及 `transcribe_audio`）的本机 MCP Server `1.2.0` 供外部插件与本机所有 AI Agent 统一调用（离线自动清单见 `docs/inventory.md`）。
-3. **自动化持续演进闭环（`.github/workflows/` + `scripts/daily_radar.py`）**：每日通过 `synced_sha...main` 基线增量追踪 **6 个**上游仓库 + 本仓全量 Issues/PRs/评论 + 可扩展社媒反馈源，自动刷新看板 Issue 并推送离线排队 Webhook 给 T3 Code / 任意 ADE 客户端；打 `v*` Tag 自动构建内置嵌入式 Python 3.12 的 Windows 开箱即用客户端安装包。
+1. **本机 All-in-One 2API 网关总控台（`/api/*` + `ui/` + `gateways/`）**：内置并统一管理 **7 个**本地网关——含 **5 个 Google 账号托管网关**（`AIStudio2API`、`Gemini2API`、`FlowMusic2API`、`Flow2API`、`Vids2API`）与 **2 个独立账号网关**（`Muse2API` / `muse2api`、`Grok2API` / `grok2api`）——的启停、看门狗自愈、日志裁剪、环境自检（`/api/preflight`）、本地代理自动探测（`/api/proxy/detect`）、Google 账号池自动续登、后台免密代理、Colab 算力池与空闲防烧 CU 守护。
+2. **统一多模态聚合网关（`/v1/*` + `mcp_server.py`）**：把 **7 个**底层网关（5 个 Google 服务 + Muse AI + Grok）的异构接口与商业模型 + **13 个 Colab 开源算力虚拟模型（`colab/*`，CPU 0 CU 4 个 + T4 8 个 + A100 1 个分层；已包含在 `GET /v1/models` 目录中，不再重复相加）** 收敛成一套 OpenAI 风格 + 异步任务协议（提供 `/openapi.json` OpenAPI 3.0.3 规范），并通过声明 **11 个工具**（含能力查询、路由预检、统计分析、任务查询/取消及 `transcribe_audio`）的本机 MCP Server `1.2.0` 供外部插件与本机所有 AI Agent 统一调用（离线自动清单见 `docs/inventory.md`）。
+3. **自动化持续演进闭环（`.github/workflows/` + `scripts/daily_radar.py`）**：每日通过 `synced_sha...main` 基线增量追踪 **7 个**上游仓库 + 本仓全量 Issues/PRs/评论 + 可扩展社媒反馈源，自动刷新看板 Issue 并推送离线排队 Webhook 给 T3 Code / 任意 ADE 客户端；打 `v*` Tag 自动构建内置嵌入式 Python 3.12 的 Windows 开箱即用客户端安装包。
 
 ---
 
@@ -27,16 +27,17 @@ PrismGate/
 ├── CHANGELOG.md                  # 人工维护的版本里程碑变更日志
 ├── assets/                       # 图标与品牌资源
 ├── config/
-│   ├── services.json                 # 6 个内置网关元数据（5 个 Google 网关 + 1 个 Muse2API；端口、启停脚本、日志路径、默认体检模型）
-│   ├── radar-sources.json            # Daily Radar 巡检配置（6 个上游 main 基线 synced_sha、watch_paths、本仓与社媒源）
+│   ├── services.json                 # 7 个内置网关元数据（5 个 Google 网关 + Muse2API + Grok2API；端口、启停脚本、日志路径、默认体检模型）
+│   ├── radar-sources.json            # Daily Radar 巡检配置（7 个上游 main 基线 synced_sha、watch_paths、本仓与社媒源）
 │   └── settings.example.json         # 默认配置模板（不含真实密钥）
-├── gateways/                     # 内置 6 个 2API 网关纯净源码（运行态数据/日志/二进制在 .gitignore 忽略）
+├── gateways/                     # 内置 7 个 2API 网关纯净源码（运行态数据/日志/二进制在 .gitignore 忽略）
 │   ├── AIStudio2API/             # (:2048,  Go)     Google AI Studio 网关
 │   ├── Gemini2API/               # (:8007,  Go)     Gemini Web 网关
 │   ├── FlowMusic2API/            # (:8008,  Go)     Lyria 音乐网关
 │   ├── Flow2API/                 # (:8009,  Python) Google Flow 生图/视频/延长网关（优先解析 runtime/python）
 │   ├── Vids2API/                 # (:8687,  Python) Google Vids 免打码生图/视频/语音网关（优先解析 runtime/python）
-│   └── muse2api/                 # (:18610, Python) Muse AI 网关（独立账号，优先解析 runtime/python）
+│   ├── muse2api/                 # (:18610, Python) Muse AI 网关（独立账号，优先解析 runtime/python）
+│   └── Grok2API/                 # (:8010,  Go)     Grok Web/Build/Console 网关（独立账号，构建时获取）
 ├── core/                         # 核心业务模块
 │   ├── task_queue.py             # 有界排队、并发限制与按客户端轮转（含零耗时安全估算）
 │   ├── layout.py                 # 目录升级、备份、恢复（含 cp1252 控制台 UTF-8 输出兼容）
@@ -47,17 +48,18 @@ PrismGate/
 │   ├── diagnostics.py            # 一键导出自动脱敏诊断包
 │   ├── openapi.py                # OpenAPI 3.0.3 规范生成（GET /openapi.json）
 │   ├── config.py                 # 常量、便携路径（兼容源码与 PyInstaller sys.frozen）、gateway_path() 与 services.json 加载
-│   ├── preflight.py              # 首次启动环境自检（内置 Python、6 网关完整性、Chrome、代理、端口）与本机代理端口自动探测
+│   ├── preflight.py              # 首次启动环境自检（内置 Python、7 网关完整性、Chrome、代理、端口）与本机代理端口自动探测
 │   ├── v1_gateway.py             # /v1 聚合核心：auto/* 智能路由、候选链容灾、参数归一化、前置校验、TTS/ASR
 │   ├── v1_task_store.py          # /v1 异步任务 SQLite 轻量持久化层（显式 conn.close() 兼容 Windows 文件锁）
 │   ├── colab_client.py           # 多账号 Google Colab CLI 授权、算力 CU 汇总、脚本执行与空闲自动释放守护
 │   ├── colab_voice_clone.py      # Colab F5-TTS 开源语音克隆 Worker（/v1/audio/speech model="colab/voice-clone"）
 │   ├── colab_studio.py           # Colab 无限画布多媒体工具箱（13 个 colab/* 虚拟模型，CPU 0 CU + T4 + A100 分层 + Drive 缓存）
-│   ├── model_catalog.py          # 6 网关模型抓取、缓存、去重、三维能力画像（15 细分能力 + S/A/B/Legacy 梯队 + supported_params）
-│   ├── model_tester.py           # 底层多模态适配执行器（openai_chat / gemini_native / flow / muse），负责协议转换与媒体提取
+│   ├── model_catalog.py          # 7 网关模型抓取、缓存、去重、三维能力画像（15 细分能力 + S/A/B/Legacy 梯队 + supported_params）
+│   ├── grok_adapter.py           # Grok2API 渠道前缀、默认 Web、对话/生图/视频/TTS/ASR 适配与健康探测
+│   ├── model_tester.py           # 底层多模态适配执行器（openai_chat / gemini_native / flow / muse / grok），负责协议转换与媒体提取
 │   ├── model_health.py           # model-health.json 健康账本、404/410 下架识别、3~5 分钟内存短熔断、model-lifecycle.json 动态上下架
 │   ├── health_check_runner.py    # 后台低速巡检调度器（按当前主力 S 级模型动态体检）
-│   ├── account_probe.py          # 6 网关账号健康探测、Google 订阅等级（Free/Plus/Pro/Ultra）权威聚合与 Flow2API 等级回写
+│   ├── account_probe.py          # 7 网关账号健康探测、Google 订阅等级（Free/Plus/Pro/Ultra）权威聚合与 Flow2API 等级回写
 │   ├── account_sync.py           # 基于持久化 Chrome Profile 的一键/后台自动续登与 5 个 Google 网关同步（含冷却、串行锁与冲突保护）
 │   ├── admin_auth.py             # 统一后台凭据同步（.env / TOML / SQLite bcrypt）与 Flow/FlowMusic/Vids 本机免密反代（:18991/:18992/:18993）
 │   └── log_manager.py            # 事件环形缓冲与网关大日志自动裁剪

@@ -25,7 +25,7 @@
 ## Core Features
 
 - **All-in-One Local Gateway Orchestrator**
-  - Built-in sources for **6 multimodal 2API gateways** under `gateways/` (`AIStudio2API`, `Gemini2API`, `FlowMusic2API`, `Flow2API`, `Vids2API`, `muse2api`) with strict `.gitignore` separation of runtime credentials and databases.
+  - Built-in sources for **7 multimodal 2API gateways** under `gateways/` (`AIStudio2API`, `Gemini2API`, `FlowMusic2API`, `Flow2API`, `Vids2API`, `muse2api`, `Grok2API`) with strict `.gitignore` separation of runtime credentials and databases.
   - Prebuilt Windows Release bundles an **embedded Python 3.12 runtime** + compiled Go binaries for zero-dependency unzip-and-run setup.
   - Process watchdog auto-heal, automatic log rotation, **one-click Preflight Self-Check (`🧪 自检`)**, **UI-configurable HTTP proxy with port auto-detection** (`7897 / 7890 / 10808 / 10809`), and **5-in-1 low-risk Google account sync** (skips healthy gateways to prevent cookie conflicts, protocol-first refresh, 3-failure circuit breaker).
 - **OpenAI-Compatible Multimodal `/v1/*` Aggregator**

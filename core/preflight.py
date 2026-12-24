@@ -3,7 +3,7 @@
 
 用于在全新 Windows 电脑上快速诊断：
 1. 内置便携 Python 运行时（runtime/python/python.exe）或本地 .venv 是否就绪；
-2. 5 个内置 2API 网关的可执行文件/源码入口与启动脚本是否完整；
+2. 内置 2API 网关的可执行文件/源码入口与启动脚本是否完整；
 3. 本机 Chrome / Edge 浏览器是否安装（Google 账号一键续登依赖）；
 4. 本地代理（如 127.0.0.1:7897）是否可达；
 5. 关键本地端口当前占用/在线情况；
@@ -27,6 +27,7 @@ _GATEWAY_ENTRYPOINTS: dict[str, tuple[str, ...]] = {
     "flow2api": ("main.py",),
     "vids2api": ("main.py",),
     "muse2api": ("app.py",),
+    "grok2api": ("grok2api.exe", "frontend/dist/index.html"),
 }
 
 _GATEWAY_FOLDER_NAMES: dict[str, str] = {
@@ -36,6 +37,7 @@ _GATEWAY_FOLDER_NAMES: dict[str, str] = {
     "flow2api": "Flow2API",
     "vids2api": "Vids2API",
     "muse2api": "muse2api",
+    "grok2api": "Grok2API",
 }
 
 COMMON_LOCAL_PROXIES: tuple[tuple[str, int, str], ...] = (
@@ -153,7 +155,7 @@ def run_preflight_checks(
             "hint": "",
         })
 
-    # 2. 5 个内置网关完整性检查
+    # 2. 内置网关完整性检查
     missing_gws: list[str] = []
     for svc in services:
         sid = str(svc.get("id") or "")
@@ -167,7 +169,7 @@ def run_preflight_checks(
     if missing_gws:
         checks.append({
             "id": "gateways_ready",
-            "name": "内置 5 个 2API 网关文件",
+            "name": "内置 2API 网关文件",
             "status": "error",
             "detail": f"以下网关缺少可执行文件或启动脚本：{', '.join(missing_gws)}",
             "hint": "请确认解压完整，且未被杀毒软件误删 gateways/ 下的 .exe 文件。",
@@ -175,7 +177,7 @@ def run_preflight_checks(
     else:
         checks.append({
             "id": "gateways_ready",
-            "name": "内置 5 个 2API 网关文件",
+            "name": "内置 2API 网关文件",
             "status": "pass",
             "detail": f"全部 {len(services)} 个内置网关文件与启动脚本完整。",
             "hint": "",

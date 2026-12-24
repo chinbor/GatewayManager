@@ -35,6 +35,21 @@
     releaseContext: null,
     releaseReturnFocusEl: null,
     origStopAllColab: null,
+    accountHostTab: 'google',
+    grokLoggedIn: false,
+    grokAccounts: [],
+    grokBusy: false,
+    grokDevice: null,
+    grokPollTimer: null,
+    grokPollSeq: 0,
+    grokAuthPending: false,
+    grokLoading: false,
+    grokAuthError: '',
+    grokChannels: ['Web'],
+    grokBuildEnabled: false,
+    grokWebLogin: null,
+    grokWebPollTimer: null,
+    grokWebPollSeq: 0,
   };
 
   // ==================== 工具函数 ====================
@@ -313,12 +328,12 @@
       <div class="pg-verify-card" data-pg-verify-scope="${esc(scope)}">
         <div class="pg-verify-head">
           <div class="pg-verify-title">
-            <span>🔎 接入只读验证</span>
+            <span>接入只读验证</span>
             <span class="pg-badge pg-badge-muted">只读 · 0 额度消耗</span>
           </div>
           <div class="pg-verify-actions">
             <button type="button" class="btn btn-sm btn-primary pg-btn" data-pg-action="run-verify" ${inFlight ? 'disabled' : ''}>
-              ${inFlight ? '⏳ 验证中…' : '▶ 运行只读验证'}
+              ${inFlight ? '验证中…' : '运行只读验证'}
             </button>
           </div>
         </div>
@@ -327,7 +342,7 @@
         </div>
         <div class="pg-verify-foot">
           <span>${tsHint} · 如需验证真实生成，请由你主动发起。</span>
-          <button type="button" class="pg-step-mini" data-pg-action="open-manual-test">🧪 打开测试台手动生成</button>
+          <button type="button" class="pg-step-mini" data-pg-action="open-manual-test">打开测试台手动生成</button>
         </div>
       </div>
     `;
@@ -351,21 +366,21 @@
       if (st.key === 'proxy') {
         actionsHtml = `
           <button type="button" class="pg-step-mini is-primary" data-pg-action="open-settings">⚙ 设置代理</button>
-          <button type="button" class="pg-step-mini" data-pg-action="quick-detect-proxy">🔍 探测</button>
+          <button type="button" class="pg-step-mini" data-pg-action="quick-detect-proxy">探测</button>
           <button type="button" class="pg-step-mini" data-pg-action="toggle-skip" data-pg-step="proxy">${st.skipped ? '恢复' : '跳过'}</button>
         `;
       } else if (st.key === 'google') {
         actionsHtml = `
-          <button type="button" class="pg-step-mini is-primary" data-pg-action="open-account-sync">🔑 账号托管</button>
+          <button type="button" class="pg-step-mini is-primary" data-pg-action="open-account-sync">账号托管</button>
         `;
       } else if (st.key === 'muse') {
         actionsHtml = `
-          <button type="button" class="pg-step-mini is-primary" data-pg-action="open-muse">🌐 打开 Muse</button>
+          <button type="button" class="pg-step-mini is-primary" data-pg-action="open-muse">打开 Muse</button>
           ${st.status === 'done' ? '' : `<button type="button" class="pg-step-mini" data-pg-action="toggle-skip" data-pg-step="muse">${st.skipped ? '恢复' : '跳过'}</button>`}
         `;
       } else if (st.key === 'verify') {
         actionsHtml = `
-          <button type="button" class="pg-step-mini is-primary" data-pg-action="run-verify" ${state.verifyInFlight ? 'disabled' : ''}>${state.verifyInFlight ? '验证中…' : '🔎 只读验证'}</button>
+          <button type="button" class="pg-step-mini is-primary" data-pg-action="run-verify" ${state.verifyInFlight ? 'disabled' : ''}>${state.verifyInFlight ? '验证中…' : '只读验证'}</button>
           <button type="button" class="pg-step-mini" data-pg-action="open-v1">🔌 聚合网关</button>
         `;
       }
@@ -401,7 +416,7 @@
           <span class="pg-badge pg-badge-ok">已完成 ${computed.doneCount}/4</span>
           ${computed.skippedCount > 0 ? `<span class="pg-badge pg-badge-muted">已跳过 ${computed.skippedCount} 项</span>` : ''}
           ${computed.requiredPending > 0 ? `<span class="pg-badge pg-badge-warn">待完成必选 ${computed.requiredPending} 项</span>` : '<span class="pg-badge pg-badge-ok">核心接入已就绪</span>'}
-          <button type="button" class="btn btn-sm pg-btn" data-pg-action="open-preflight">🧪 环境自检</button>
+          <button type="button" class="btn btn-sm pg-btn" data-pg-action="open-preflight">环境自检</button>
           <button type="button" class="btn btn-sm pg-btn" data-pg-action="dismiss-onboarding" title="暂时隐藏此引导条">✕ 隐藏</button>
         </div>
       </div>
@@ -737,7 +752,7 @@
     const allBtn = doc.getElementById('btnSyncAllAccounts');
     if (allBtn) {
       allBtn.disabled = !!st.healing;
-      allBtn.textContent = st.healing ? '⏳ 批量同步中...' : '🔄 全部同步';
+      allBtn.textContent = st.healing ? '批量同步中...' : '全部同步';
     }
     if (!st.chrome_available) {
       box.innerHTML = '<div class="pg-acc-foot" style="color:var(--pg-err-text);">未检测到本机 Chrome 或 Edge 浏览器，无法启动独立登录窗口。</div>';
@@ -832,12 +847,12 @@
               ${profTag}${openTag}${cdTag}${pausedTag}
             </div>
             <div class="pg-acc-actions">
-              <button type="button" class="btn btn-sm pg-btn btn-account-login" data-pg-action="login" data-pg-email="${em}">🌐 登录</button>
+              <button type="button" class="btn btn-sm pg-btn btn-account-login" data-pg-action="login" data-pg-email="${em}">登录</button>
               ${failedCount > 0
-                ? `<button type="button" class="btn btn-sm btn-primary pg-btn" data-pg-action="retry-failed" data-pg-email="${em}" data-pg-targets="${esc(failedCsv)}" title="仅重试失败网关：${esc(failedTargets.join(', '))}" ${isRetryingFailed ? 'disabled' : ''}>${isRetryingFailed ? '⏳ 重试失败项…' : `🔁 仅重试失败项 (${failedCount})`}</button>`
+                ? `<button type="button" class="btn btn-sm btn-primary pg-btn" data-pg-action="retry-failed" data-pg-email="${em}" data-pg-targets="${esc(failedCsv)}" title="仅重试失败网关：${esc(failedTargets.join(', '))}" ${isRetryingFailed ? 'disabled' : ''}>${isRetryingFailed ? '重试失败项…' : `仅重试失败项 (${failedCount})`}</button>`
                 : ''
               }
-              <button type="button" class="btn btn-sm ${failedCount > 0 ? '' : 'btn-primary'} pg-btn" data-pg-action="sync-account" data-pg-email="${em}">🔄 同步</button>
+              <button type="button" class="btn btn-sm ${failedCount > 0 ? '' : 'btn-primary'} pg-btn" data-pg-action="sync-account" data-pg-email="${em}">同步</button>
               <button type="button" class="btn btn-sm btn-danger pg-btn" data-pg-action="delete-account" data-pg-email="${em}">删除</button>
             </div>
           </div>
@@ -1284,7 +1299,907 @@
     }
   }
 
-  // ==================== 四、容器级事件委托与兼容桥接 ====================
+  // ==================== 四、Grok 多账号托管（与 Google 并列，默认 Web，不回显敏感值） ====================
+
+  const GROK_PROVIDERS = { web: 'Web', build: 'Build', console: 'Console' };
+  const GROK_ALLOWED_HOSTS = ['x.ai', 'grok.com'];
+
+  function grokApi(action, payload) {
+    return fetchJson('/api/grok-accounts/' + encodeURIComponent(action), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {}),
+    });
+  }
+
+  function redactSecretText(text, secrets) {
+    let out = String(text == null ? '' : text);
+    (secrets || []).forEach((secret) => {
+      const raw = String(secret || '');
+      if (raw && out.indexOf(raw) !== -1) {
+        out = out.split(raw).join('***');
+      }
+    });
+    return out;
+  }
+
+  function grokErrorMessage(data, fallback, secrets) {
+    const raw = (data && (data.error || data.message)) || fallback || '请求失败';
+    return redactSecretText(raw, secrets);
+  }
+
+  function isAllowedGrokHost(hostname) {
+    const host = String(hostname || '').toLowerCase();
+    return GROK_ALLOWED_HOSTS.some((base) => host === base || host.endsWith('.' + base));
+  }
+
+  function sanitizeGrokVerificationUrl(raw) {
+    try {
+      const parsed = new URL(String(raw || '').trim());
+      if (parsed.protocol !== 'https:') return '';
+      if (parsed.username || parsed.password) return '';
+      if (!isAllowedGrokHost(parsed.hostname)) return '';
+      return parsed.toString();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function sanitizeGrokUserCode(raw) {
+    const code = String(raw || '').trim();
+    if (!/^[A-Za-z0-9-]{4,32}$/.test(code)) return '';
+    return code;
+  }
+
+  function normalizeGrokProvider(raw) {
+    const key = String(raw || '').trim().toLowerCase();
+    return GROK_PROVIDERS[key] ? key : '';
+  }
+
+  function grokProviderLabel(provider) {
+    return GROK_PROVIDERS[provider] || '未知渠道';
+  }
+
+  function grokStatusMeta(acc) {
+    if (acc && acc.needs_reauth) {
+      return { cls: 'pg-badge-err', text: '需重新授权' };
+    }
+    if (acc && acc.enabled === false) {
+      return { cls: 'pg-badge-muted', text: '已停用' };
+    }
+    const status = String((acc && acc.status) || '').toLowerCase();
+    if (status === 'ok' || status === 'active' || status === 'ready') {
+      return { cls: 'pg-badge-ok', text: '正常' };
+    }
+    if (status === 'warn' || status === 'expired') {
+      return { cls: 'pg-badge-warn', text: status === 'expired' ? '已过期' : '告警' };
+    }
+    if (status === 'err' || status === 'error' || status === 'invalid') {
+      return { cls: 'pg-badge-err', text: '异常' };
+    }
+    return { cls: 'pg-badge-muted', text: status ? String(acc.status) : '未知' };
+  }
+
+  function publicGrokAccount(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    return {
+      id: String(src.id || ''),
+      label: String(src.label || '未命名账号'),
+      provider: normalizeGrokProvider(src.provider) || 'web',
+      status: String(src.status || ''),
+      enabled: src.enabled !== false,
+      quota: String(src.quota == null ? '—' : src.quota),
+      web_quota: String(src.web_quota || ''),
+      build_quota: String(src.build_quota || ''),
+      plan: String(src.plan || ''),
+      quota_lines: Array.isArray(src.quota_lines) ? src.quota_lines.map(String) : [],
+      needs_reauth: !!src.needs_reauth,
+      has_profile: !!src.has_profile,
+      browser_open: !!src.browser_open,
+      web_id: String(src.web_id || (src.provider === 'web' ? src.id : '') || ''),
+      build_id: String(src.build_id || (src.provider === 'build' ? src.id : '') || ''),
+      web_ready: src.web_ready !== false && !!(src.web_id || src.provider === 'web'),
+      build_ready: !!src.build_ready || src.provider === 'build',
+      providers: Array.isArray(src.providers) ? src.providers.map(String) : [normalizeGrokProvider(src.provider) || 'web'],
+    };
+  }
+
+  function setAccountHostTab(tab) {
+    const doc = getDoc();
+    const next = tab === 'grok' ? 'grok' : 'google';
+    state.accountHostTab = next;
+    if (!doc) return next;
+
+    const googleTab = doc.getElementById('accountTabGoogle');
+    const grokTab = doc.getElementById('accountTabGrok');
+    const googlePanel = doc.getElementById('googleAccountPanel');
+    const grokPanel = doc.getElementById('grokAccountPanel');
+    const syncAllBtn = doc.getElementById('btnSyncAllAccounts');
+
+    if (googleTab) {
+      googleTab.classList.toggle('active', next === 'google');
+      googleTab.setAttribute('aria-selected', next === 'google' ? 'true' : 'false');
+    }
+    if (grokTab) {
+      grokTab.classList.toggle('active', next === 'grok');
+      grokTab.setAttribute('aria-selected', next === 'grok' ? 'true' : 'false');
+    }
+    if (googlePanel) googlePanel.hidden = next !== 'google';
+    if (grokPanel) grokPanel.hidden = next !== 'grok';
+    if (syncAllBtn) syncAllBtn.hidden = next !== 'google';
+
+    if (next === 'grok') {
+      refreshGrokPanel(true);
+    }
+    return next;
+  }
+
+  function renderGrokAuthState() {
+    const doc = getDoc();
+    if (!doc) return;
+    const loginBox = doc.getElementById('grokLoginBox');
+    const authedBox = doc.getElementById('grokAuthedBox');
+    const hint = doc.getElementById('grokLoginHint');
+    const fail = doc.getElementById('grokLoginFail');
+    const failText = doc.getElementById('grokLoginFailText');
+    const loadingBox = doc.getElementById('grokLoadingBox');
+    if (loadingBox) loadingBox.hidden = !state.grokLoading;
+    if (loginBox) loginBox.hidden = !!state.grokLoading || !!state.grokLoggedIn;
+    if (authedBox) authedBox.hidden = !!state.grokLoading || !state.grokLoggedIn;
+    if (hint) hint.hidden = !!state.grokAuthError;
+    if (fail) fail.hidden = !state.grokAuthError;
+    if (failText && state.grokAuthError) failText.textContent = state.grokAuthError;
+    renderGrokChannelBar();
+    renderGrokWebLoginBox();
+  }
+
+  function renderGrokChannelBar() {
+    const doc = getDoc();
+    if (!doc) return;
+    const label = doc.getElementById('grokChannelLabel');
+    const btn = doc.getElementById('btnGrokEnableBuild');
+    const channels = Array.isArray(state.grokChannels) && state.grokChannels.length ? state.grokChannels : ['Web'];
+    const bar = doc.getElementById('grokChannelBar');
+    if (label) label.textContent = '当前渠道：' + channels.join(' / ');
+    if (btn) btn.hidden = !!state.grokBuildEnabled;
+    if (bar) bar.hidden = !!state.grokBuildEnabled;
+  }
+
+  function renderGrokWebLoginBox() {
+    const doc = getDoc();
+    if (!doc) return;
+    const box = doc.getElementById('grokWebLoginBox');
+    const statusEl = doc.getElementById('grokWebLoginStatus');
+    const startBtn = doc.getElementById('btnGrokWebLogin');
+    if (startBtn) startBtn.disabled = !!state.grokBusy;
+    if (!box) return;
+    if (!state.grokWebLogin) {
+      box.hidden = true;
+      if (statusEl) statusEl.textContent = '请在独立浏览器中完成 Grok 登录，完成后会自动接入。';
+      return;
+    }
+    box.hidden = false;
+    if (statusEl) statusEl.textContent = state.grokWebLogin.statusText || '请在独立浏览器中完成 Grok 登录，完成后会自动接入。';
+  }
+
+  function renderGrokDeviceBox() {
+    const doc = getDoc();
+    if (!doc) return;
+    const box = doc.getElementById('grokDeviceBox');
+    const codeEl = doc.getElementById('grokDeviceCode');
+    const linkEl = doc.getElementById('grokDeviceLink');
+    const statusEl = doc.getElementById('grokDeviceStatus');
+    const startBtn = doc.getElementById('btnGrokDeviceStart');
+    const device = state.grokDevice;
+    if (startBtn) startBtn.disabled = !!device || state.grokBusy;
+    if (!box) return;
+    if (!device) {
+      box.hidden = true;
+      if (codeEl) codeEl.textContent = '--------';
+      if (linkEl) {
+        if (typeof linkEl.removeAttribute === 'function') linkEl.removeAttribute('href');
+        else linkEl.href = '';
+        linkEl.textContent = '打开官方验证页';
+      }
+      if (statusEl) statusEl.textContent = '等待你在官方页面完成授权…';
+      return;
+    }
+    box.hidden = false;
+    if (codeEl) codeEl.textContent = device.userCode || '短码无效';
+    if (linkEl) {
+      if (device.verificationUrl) {
+        if (typeof linkEl.setAttribute === 'function') linkEl.setAttribute('href', device.verificationUrl);
+        else linkEl.href = device.verificationUrl;
+        linkEl.textContent = device.verificationUrl;
+      } else {
+        if (typeof linkEl.removeAttribute === 'function') linkEl.removeAttribute('href');
+        else linkEl.href = '';
+        linkEl.textContent = '验证链接未通过安全校验';
+      }
+    }
+    if (statusEl) statusEl.textContent = device.statusText || '等待你在官方页面完成授权…';
+  }
+
+  function renderGrokAccounts() {
+    const doc = getDoc();
+    if (!doc) return;
+    const box = doc.getElementById('grokAccountList');
+    if (!box) return;
+    const list = Array.isArray(state.grokAccounts) ? state.grokAccounts : [];
+    if (!list.length) {
+      box.innerHTML = '<div class="pg-acc-foot host-acc-empty">暂无已托管的 Grok 账号。点上方「添加账号」登录一次，即可同时接入 Web 和 Build。</div>';
+      return;
+    }
+    box.innerHTML = list.map((acc) => {
+      const id = esc(acc.id);
+      const meta = grokStatusMeta(acc);
+      const loginId = acc.web_id || '';
+      const loggedIn = !!acc.web_ready && !acc.needs_reauth;
+      const loginLabel = acc.browser_open ? '登录窗口已开' : (loggedIn ? '重新登录' : '登录');
+      const healText = !loggedIn ? '登录后可自动续登' : (acc.has_profile ? '失效后自动续登' : '已登录，独立续登环境待补齐');
+      const channelText = [
+        acc.web_ready ? 'Web 已接入' : 'Web 待登录',
+        acc.build_ready ? 'Build 已同步' : 'Build 待同步',
+      ].join(' · ');
+      return `
+        <div class="pg-acc-card grok-acc-card" data-grok-account-id="${id}" data-grok-provider="${esc(acc.provider)}" data-grok-enabled="${acc.enabled ? '1' : '0'}" data-grok-reauth="${acc.needs_reauth ? '1' : '0'}">
+          <div class="pg-acc-head">
+            <div class="pg-acc-meta">
+              <strong class="pg-acc-email">${esc(acc.label)}</strong>
+              ${acc.plan ? `<span class="pg-badge pg-badge-run">${esc(acc.plan)}</span>` : ''}
+              <span class="pg-badge ${acc.web_ready ? 'pg-badge-ok' : 'pg-badge-warn'}">${acc.web_ready ? 'Web' : 'Web 待登录'}</span>
+              <span class="pg-badge ${acc.build_ready ? 'pg-badge-ok' : 'pg-badge-warn'}">${acc.build_ready ? 'Build' : 'Build 待同步'}</span>
+              ${acc.enabled ? '' : '<span class="pg-badge pg-badge-muted">已停用</span>'}
+              ${acc.needs_reauth ? `<span class="pg-badge ${meta.cls}">${esc(meta.text)}</span>` : ''}
+              ${acc.browser_open ? '<span class="pg-badge pg-badge-run">登录窗口已开</span>' : ''}
+            </div>
+            <div class="pg-acc-actions">
+              <button type="button" class="btn btn-sm${loggedIn ? '' : ' btn-primary'}" data-pg-grok-action="web-login-start" data-grok-id="${esc(loginId)}">${esc(loginLabel)}</button>
+              ${acc.build_ready ? '' : `<button type="button" class="btn btn-sm btn-primary" data-pg-grok-action="build-sync" data-grok-id="${esc(loginId || id)}">补齐 Build</button>`}
+              <button type="button" class="btn btn-sm" data-pg-grok-action="refresh" data-grok-id="${id}">刷新</button>
+              <button type="button" class="btn btn-sm" data-pg-grok-action="toggle" data-grok-id="${id}" data-grok-enabled="${acc.enabled ? '0' : '1'}">${acc.enabled ? '停用' : '启用'}</button>
+              <button type="button" class="btn btn-sm btn-danger" data-pg-grok-action="delete" data-grok-id="${id}" data-grok-label="${esc(acc.label)}">删除</button>
+            </div>
+          </div>
+          <div class="pg-gw-matrix">
+            <div class="pg-gw-row grok-channel-row">
+              <div class="pg-gw-name">Web<span class="pg-gw-live">${acc.web_ready ? '已接入' : '待登录'}</span></div>
+              <span class="pg-badge ${acc.web_ready ? 'pg-badge-ok' : 'pg-badge-warn'}">${acc.web_ready ? '可用' : '待处理'}</span>
+              <div class="pg-gw-msg">${esc(acc.web_quota || acc.quota || '额度未同步')}</div>
+            </div>
+            <div class="pg-gw-row grok-channel-row">
+              <div class="pg-gw-name">Build<span class="pg-gw-live">${acc.build_ready ? '已同步' : '待同步'}</span></div>
+              <span class="pg-badge ${acc.build_ready ? 'pg-badge-ok' : 'pg-badge-warn'}">${acc.build_ready ? '可用' : '待处理'}</span>
+              <div class="pg-gw-msg">${esc(acc.build_quota || '额度未同步')}</div>
+            </div>
+          </div>
+          <div class="pg-acc-foot">${esc(channelText)} · ${esc(healText)}</div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function renderGrokPanel() {
+    renderGrokAuthState();
+    renderGrokDeviceBox();
+    if (state.grokLoggedIn) renderGrokAccounts();
+  }
+
+  function clearGrokSecretsFromDom() {
+    const doc = getDoc();
+    if (!doc) return;
+    const pwd = doc.getElementById('grokAdminPassword');
+    if (pwd) pwd.value = '';
+  }
+
+  function stopGrokDevicePoll() {
+    state.grokPollSeq += 1;
+    if (state.grokPollTimer) {
+      clearTimeout(state.grokPollTimer);
+      state.grokPollTimer = null;
+    }
+  }
+
+  function cancelGrokDeviceLogin(opts) {
+    stopGrokDevicePoll();
+    state.grokDevice = null;
+    renderGrokDeviceBox();
+    if (!(opts && opts.silent)) {
+      showToast('已取消 Build 设备登录轮询', true);
+    }
+  }
+
+  async function refreshGrokPanel(autoLogin = false) {
+    if (autoLogin === true) {
+      state.grokAuthPending = true;
+      state.grokAuthError = '';
+    }
+    state.grokLoading = true;
+    renderGrokPanel();
+    try {
+      const resp = await grokApi('list', autoLogin === true ? { auto_login: true } : {});
+      const data = resp.data || {};
+      if (resp.ok && data.ok) {
+        state.grokLoggedIn = true;
+        state.grokAuthPending = false;
+        state.grokAuthError = '';
+        state.grokAccounts = (Array.isArray(data.accounts) ? data.accounts : []).map(publicGrokAccount).filter((a) => a.id);
+        state.grokChannels = Array.isArray(data.channels) && data.channels.length ? data.channels.map(String) : ['Web'];
+        state.grokBuildEnabled = !!data.build_enabled || state.grokChannels.indexOf('Build') !== -1;
+        renderGrokPanel();
+        return data;
+      }
+      state.grokLoggedIn = false;
+      state.grokAccounts = [];
+      state.grokAuthPending = false;
+      state.grokAuthError = grokErrorMessage(data, '统一登录未完成。请到「设置 → 管理后台密码」检查凭据后重试。');
+      cancelGrokDeviceLogin({ silent: true });
+      cancelGrokWebLogin({ silent: true });
+      renderGrokPanel();
+      return data;
+    } catch (err) {
+      state.grokLoggedIn = false;
+      state.grokAccounts = [];
+      state.grokAuthPending = false;
+      state.grokAuthError = '读取 Grok 账号失败：' + (err && err.message ? err.message : '网络错误');
+      renderGrokPanel();
+      showToast(state.grokAuthError, false);
+      return null;
+    } finally {
+      state.grokLoading = false;
+      renderGrokPanel();
+    }
+  }
+
+  async function loginGrokAdmin() {
+    const doc = getDoc();
+    const input = doc && doc.getElementById('grokAdminPassword');
+    const password = input ? String(input.value || '') : '';
+    if (!password) {
+      showToast('请输入本机管理员密码', false);
+      return null;
+    }
+    if (state.grokBusy) return null;
+    state.grokBusy = true;
+    try {
+      const resp = await grokApi('login', { password });
+      const data = resp.data || {};
+      clearGrokSecretsFromDom();
+      if (!(resp.ok && data.ok)) {
+        showToast(grokErrorMessage(data, '管理员登录失败', [password]), false);
+        return data;
+      }
+      state.grokLoggedIn = true;
+      state.grokAuthError = '';
+      showToast('已使用统一凭据进入 Grok 托管', true);
+      await refreshGrokPanel();
+      return data;
+    } catch (err) {
+      clearGrokSecretsFromDom();
+      showToast('管理员登录异常：' + (err && err.message ? err.message : '网络错误'), false);
+      return null;
+    } finally {
+      state.grokBusy = false;
+      renderGrokDeviceBox();
+    }
+  }
+
+  async function logoutGrokAdmin() {
+    cancelGrokDeviceLogin({ silent: true });
+    clearGrokSecretsFromDom();
+    try {
+      const resp = await grokApi('logout', {});
+      const data = resp.data || {};
+      state.grokLoggedIn = false;
+      state.grokAccounts = [];
+      state.grokAuthError = '';
+      cancelGrokWebLogin({ silent: true });
+      renderGrokPanel();
+      showToast(data.ok ? '已退出本机 Grok 管理员' : grokErrorMessage(data, '退出失败'), !!data.ok);
+      if (data.ok) refreshGrokPanel(true);
+      return data;
+    } catch (err) {
+      state.grokLoggedIn = false;
+      state.grokAccounts = [];
+      renderGrokPanel();
+      showToast('退出异常：' + (err && err.message ? err.message : '网络错误'), false);
+      return null;
+    }
+  }
+
+  function scheduleGrokDevicePoll() {
+    stopGrokDevicePoll();
+    const device = state.grokDevice;
+    if (!device || !device.sessionId) return;
+    const seq = state.grokPollSeq;
+    const waitMs = Math.max(1000, Math.min(15000, Number(device.intervalMs) || 5000));
+    state.grokPollTimer = setTimeout(() => {
+      pollGrokDevice(seq);
+    }, waitMs);
+  }
+
+  function pollGrokDeviceNow() {
+    return pollGrokDevice(state.grokPollSeq);
+  }
+
+  async function pollGrokDevice(seq) {
+    if (seq !== state.grokPollSeq || !state.grokDevice) return null;
+    const sessionId = state.grokDevice.sessionId;
+    try {
+      const resp = await grokApi('device-poll', { session_id: sessionId });
+      if (seq !== state.grokPollSeq || !state.grokDevice) return null;
+      const data = resp.data || {};
+      if (!(resp.ok && data.ok !== false)) {
+        state.grokDevice.statusText = grokErrorMessage(data, '设备登录轮询失败');
+        renderGrokDeviceBox();
+        scheduleGrokDevicePoll();
+        return data;
+      }
+      const status = String(data.status || '').toLowerCase();
+      if (status === 'succeeded' || status === 'syncfailed') {
+        stopGrokDevicePoll();
+        state.grokDevice = null;
+        renderGrokDeviceBox();
+        showToast(status === 'succeeded' ? 'Build 设备登录成功' : '设备授权已完成，但账号同步失败，请检查账号状态', status === 'succeeded');
+        await refreshGrokPanel();
+        return data;
+      }
+      if (status === 'expired') {
+        stopGrokDevicePoll();
+        state.grokDevice.statusText = '短码已过期，请重新开始设备登录';
+        renderGrokDeviceBox();
+        showToast('Build 设备登录已过期', false);
+        state.grokDevice = null;
+        renderGrokDeviceBox();
+        return data;
+      }
+      state.grokDevice.statusText = '等待你在官方页面完成授权…';
+      renderGrokDeviceBox();
+      scheduleGrokDevicePoll();
+      return data;
+    } catch (err) {
+      if (seq !== state.grokPollSeq || !state.grokDevice) return null;
+      state.grokDevice.statusText = '轮询异常，稍后重试';
+      renderGrokDeviceBox();
+      scheduleGrokDevicePoll();
+      return null;
+    }
+  }
+
+  async function startGrokDeviceLogin() {
+    if (!state.grokLoggedIn) {
+      showToast('请先登录本机管理员', false);
+      return null;
+    }
+    if (state.grokDevice) return null;
+    try {
+      const resp = await grokApi('device-start', {});
+      const data = resp.data || {};
+      if (!(resp.ok && data.ok)) {
+        showToast(grokErrorMessage(data, '无法开始 Build 设备登录'), false);
+        return data;
+      }
+      const userCode = sanitizeGrokUserCode(data.user_code);
+      const verificationUrl = sanitizeGrokVerificationUrl(data.verification_url);
+      const sessionId = String(data.session_id || '').trim();
+      if (!sessionId || !userCode) {
+        showToast('设备登录返回的短码或会话无效', false);
+        return data;
+      }
+      const intervalSec = Number(data.interval);
+      state.grokDevice = {
+        sessionId,
+        userCode,
+        verificationUrl,
+        intervalMs: Number.isFinite(intervalSec) && intervalSec > 0 ? intervalSec * 1000 : 5000,
+        statusText: verificationUrl ? '等待你在官方页面完成授权…' : '验证链接未通过安全校验，请取消后重试',
+      };
+      renderGrokDeviceBox();
+      if (verificationUrl) {
+        scheduleGrokDevicePoll();
+      }
+      return data;
+    } catch (err) {
+      showToast('开始设备登录异常：' + (err && err.message ? err.message : '网络错误'), false);
+      return null;
+    }
+  }
+
+  function parseSsoLines(raw) {
+    return String(raw || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  }
+
+  async function importGrokSsoAccounts() {
+    const doc = getDoc();
+    if (!state.grokLoggedIn) {
+      showToast('请先登录本机管理员', false);
+      return null;
+    }
+    const providerEl = doc && doc.getElementById('grokImportProvider');
+    const ssoEl = doc && doc.getElementById('grokSsoInput');
+    const provider = normalizeGrokProvider(providerEl && providerEl.value) || 'web';
+    if (provider !== 'web' && provider !== 'console') {
+      showToast('仅支持显式导入 Web 或 Console 账号', false);
+      return null;
+    }
+    const lines = parseSsoLines(ssoEl && ssoEl.value);
+    if (!lines.length) {
+      showToast('请粘贴至少一条 SSO', false);
+      return null;
+    }
+    if (ssoEl) ssoEl.value = '';
+    let okCount = 0;
+    let failCount = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      const sso = lines[i];
+      try {
+        const resp = await grokApi('import', { provider, sso });
+        const data = resp.data || {};
+        if (resp.ok && data.ok) okCount += 1;
+        else {
+          failCount += 1;
+          showToast(grokErrorMessage(data, `第 ${i + 1} 条导入失败`, [sso]), false);
+        }
+      } catch (err) {
+        failCount += 1;
+        showToast('导入异常：' + (err && err.message ? err.message : '网络错误'), false);
+      }
+    }
+    await refreshGrokPanel();
+    if (okCount) {
+      showToast(`已导入 ${okCount} 个 ${grokProviderLabel(provider)} 账号${failCount ? `，失败 ${failCount} 条` : ''}`, failCount === 0);
+    }
+    return { okCount, failCount, provider };
+  }
+
+  async function refreshGrokAccount(id) {
+    const acc = state.grokAccounts.find((item) => item.id === id);
+    if (!acc) return null;
+    try {
+      const resp = await grokApi('refresh', { id });
+      const data = resp.data || {};
+      if (!(resp.ok && data.ok)) {
+        showToast(grokErrorMessage(data, acc.provider === 'build' ? '刷新凭据失败' : '刷新额度失败'), false);
+        return data;
+      }
+      showToast('已刷新账号状态和额度', true);
+      await refreshGrokPanel();
+      return data;
+    } catch (err) {
+      showToast('刷新异常：' + (err && err.message ? err.message : '网络错误'), false);
+      return null;
+    }
+  }
+
+  async function toggleGrokAccount(id, enabled) {
+    try {
+      const resp = await grokApi('toggle', { id, enabled: !!enabled });
+      const data = resp.data || {};
+      if (!(resp.ok && data.ok)) {
+        showToast(grokErrorMessage(data, '更新启用状态失败'), false);
+        return data;
+      }
+      showToast(enabled ? '已启用账号' : '已停用账号', true);
+      await refreshGrokPanel();
+      return data;
+    } catch (err) {
+      showToast('停启异常：' + (err && err.message ? err.message : '网络错误'), false);
+      return null;
+    }
+  }
+
+  async function deleteGrokAccount(id, label) {
+    if (!id) {
+      showToast('账号参数无效', false);
+      return null;
+    }
+    if (!confirm('确定删除 ' + label + ' 吗？这会同时移除该账号的 Web、Build 和独立登录环境。')) {
+      return null;
+    }
+    try {
+      const resp = await grokApi('delete', { id: String(id) });
+      const data = resp.data || {};
+      if (!(resp.ok && data.ok)) {
+        showToast(grokErrorMessage(data, '删除账号失败'), false);
+        return data;
+      }
+      showToast('已删除账号', true);
+      await refreshGrokPanel();
+      return data;
+    } catch (err) {
+      showToast('删除异常：' + (err && err.message ? err.message : '网络错误'), false);
+      return null;
+    }
+  }
+
+  function stopGrokWebPoll() {
+    state.grokWebPollSeq += 1;
+    if (state.grokWebPollTimer) {
+      clearTimeout(state.grokWebPollTimer);
+      state.grokWebPollTimer = null;
+    }
+  }
+
+  function cancelGrokWebLogin(opts) {
+    const sessionId = state.grokWebLogin && state.grokWebLogin.sessionId;
+    stopGrokWebPoll();
+    state.grokWebLogin = null;
+    renderGrokWebLoginBox();
+    if (state.grokDevice) {
+      stopGrokDevicePoll();
+      state.grokDevice = null;
+      renderGrokDeviceBox();
+    }
+    if (sessionId) {
+      grokApi('web-login-cancel', { session_id: sessionId }).catch(() => {});
+    }
+    if (!(opts && opts.silent)) {
+      showToast('已取消网页登录', true);
+    }
+  }
+
+  function scheduleGrokWebPoll() {
+    stopGrokWebPoll();
+    const session = state.grokWebLogin;
+    if (!session || !session.sessionId) return;
+    const seq = state.grokWebPollSeq;
+    state.grokWebPollTimer = setTimeout(() => {
+      pollGrokWebLogin(seq);
+    }, 2000);
+  }
+
+  async function pollGrokWebLogin(seq) {
+    if (seq !== state.grokWebPollSeq || !state.grokWebLogin) return null;
+    const sessionId = state.grokWebLogin.sessionId;
+    try {
+      const resp = await grokApi('web-login-poll', { session_id: sessionId });
+      if (seq !== state.grokWebPollSeq || !state.grokWebLogin) return null;
+      const data = resp.data || {};
+      if (!(resp.ok && data.ok !== false)) {
+        state.grokWebLogin.statusText = grokErrorMessage(data, '网页登录轮询失败');
+        renderGrokWebLoginBox();
+        scheduleGrokWebPoll();
+        return data;
+      }
+      const status = String(data.status || '').toLowerCase();
+      if (status === 'succeeded') {
+        stopGrokWebPoll();
+        state.grokWebLogin = null;
+        renderGrokWebLoginBox();
+        if (state.grokDevice) {
+          stopGrokDevicePoll();
+          state.grokDevice = null;
+          renderGrokDeviceBox();
+        }
+        showToast(data.build_linked ? 'Web 和 Build 已接入' : '账号已接入', true);
+        await refreshGrokPanel();
+        return data;
+      }
+      if (status === 'expired' || status === 'cancelled') {
+        stopGrokWebPoll();
+        state.grokWebLogin = null;
+        renderGrokWebLoginBox();
+        showToast('登录已结束，请重新打开', false);
+        return data;
+      }
+      if (data.needs_device && data.user_code) {
+        beginGrokDeviceFromResult({
+          session_id: data.device_session_id || data.session_id,
+          user_code: data.user_code,
+          verification_url: data.verification_url,
+          interval: data.interval,
+        }, data.web_ready
+          ? 'Web 已接入。请在同一独立浏览器中批准 Build 授权。'
+          : '请在同一独立浏览器中完成 Web 登录，并批准 Build 授权。', false);
+      }
+      state.grokWebLogin.statusText = data.build_error
+        ? data.build_error
+        : (data.web_ready
+          ? 'Web 已接入，登录窗口会保持打开。请在同一浏览器中批准 Build 授权…'
+          : '请在独立浏览器中完成 Web 登录。登录完成后窗口不会关闭。');
+      renderGrokWebLoginBox();
+      scheduleGrokWebPoll();
+      return data;
+    } catch (err) {
+      if (state.grokWebLogin) {
+        state.grokWebLogin.statusText = '网页登录轮询异常：' + (err && err.message ? err.message : '网络错误');
+        renderGrokWebLoginBox();
+        scheduleGrokWebPoll();
+      }
+      return null;
+    }
+  }
+
+  async function startGrokWebLogin(accountId) {
+    if (!state.grokLoggedIn) {
+      showToast('请先完成统一登录', false);
+      return null;
+    }
+    if (state.grokBusy) return null;
+    if (state.grokWebLogin && accountId && state.grokWebLogin.accountId && state.grokWebLogin.accountId !== String(accountId)) {
+      showToast('请先完成或取消当前登录窗口，再打开另一个账号', false);
+      return null;
+    }
+    if (state.grokWebLogin && !accountId) {
+      showToast('登录窗口已打开，请在该独立浏览器中完成 Web 登录和 Build 授权', true);
+    }
+    state.grokBusy = true;
+    renderGrokWebLoginBox();
+    try {
+      const payload = accountId ? { id: String(accountId) } : {};
+      const resp = await grokApi('web-login-start', payload);
+      const data = resp.data || {};
+      if (!(resp.ok && data.ok && data.session_id)) {
+        showToast(grokErrorMessage(data, '无法打开网页登录'), false);
+        return data;
+      }
+      state.grokWebLogin = {
+        sessionId: String(data.session_id),
+        accountId: accountId ? String(accountId) : '',
+        statusText: data.reused
+          ? '该账号的独立登录窗口已在运行。请先完成 Web 登录，窗口会保持打开。'
+          : '已打开该账号的独立浏览器。请先完成 Web 登录，完成后窗口会继续打开 Build 授权页。',
+      };
+      if (data.needs_device && data.user_code) {
+        beginGrokDeviceFromResult({
+          session_id: data.device_session_id,
+          user_code: data.user_code,
+          verification_url: data.verification_url,
+          interval: data.interval,
+        }, '请在同一独立浏览器中完成 Web 登录，并批准 Build 授权。', false);
+      }
+      renderGrokWebLoginBox();
+      scheduleGrokWebPoll();
+      return data;
+    } catch (err) {
+      showToast('打开网页登录失败：' + (err && err.message ? err.message : '网络错误'), false);
+      return null;
+    } finally {
+      state.grokBusy = false;
+      renderGrokWebLoginBox();
+    }
+  }
+
+  function beginGrokDeviceFromResult(data, statusText, pollDevice) {
+    const userCode = sanitizeGrokUserCode(data.user_code);
+    const verificationUrl = sanitizeGrokVerificationUrl(data.verification_url);
+    const sessionId = String(data.session_id || '').trim();
+    if (!sessionId || !userCode) {
+      showToast('Build 设备授权返回无效', false);
+      return null;
+    }
+    const intervalSec = Number(data.interval);
+    const sameSession = state.grokDevice && state.grokDevice.sessionId === sessionId;
+    state.grokDevice = {
+      sessionId,
+      userCode,
+      verificationUrl,
+      intervalMs: Number.isFinite(intervalSec) && intervalSec > 0 ? intervalSec * 1000 : 5000,
+      statusText: statusText || '等待你在官方页面完成 Build 授权…',
+    };
+    renderGrokDeviceBox();
+    if (verificationUrl && !sameSession && pollDevice !== false) scheduleGrokDevicePoll();
+    if (!sameSession) showToast('请在独立浏览器中完成登录授权', true);
+    return state.grokDevice;
+  }
+
+  async function syncGrokBuild(accountId) {
+    if (!state.grokLoggedIn) {
+      showToast('请先完成统一登录', false);
+      return null;
+    }
+    if (!accountId) {
+      showToast('账号参数无效', false);
+      return null;
+    }
+    try {
+      const resp = await grokApi('build-sync', { id: String(accountId) });
+      const data = resp.data || {};
+      if (!(resp.ok && data.ok !== false)) {
+        showToast(grokErrorMessage(data, '补齐 Build 失败'), false);
+        return data;
+      }
+      if (data.needs_device) {
+        beginGrokDeviceFromResult(data, '请在该账号的独立浏览器中批准 Build 授权。');
+        return data;
+      }
+      showToast(data.build_linked ? 'Build 已接入' : 'Build 仍未完成', !!data.build_linked);
+      await refreshGrokPanel();
+      return data;
+    } catch (err) {
+      showToast('补齐 Build 异常：' + (err && err.message ? err.message : '网络错误'), false);
+      return null;
+    }
+  }
+
+  async function enableGrokBuildChannel() {
+    if (!state.grokLoggedIn) {
+      showToast('请先完成统一登录', false);
+      return null;
+    }
+    try {
+      const resp = await grokApi('enable-build', {});
+      const data = resp.data || {};
+      if (!(resp.ok && data.ok)) {
+        showToast(grokErrorMessage(data, '开启 Build 失败'), false);
+        return data;
+      }
+      showToast('已开启 Build 目录，仅用于查看模型和路由', true);
+      await refreshGrokPanel();
+      return data;
+    } catch (err) {
+      showToast('开启 Build 异常：' + (err && err.message ? err.message : '网络错误'), false);
+      return null;
+    }
+  }
+
+  function beginGrokReauth(id, provider) {
+    const doc = getDoc();
+    const kind = normalizeGrokProvider(provider);
+    if (kind === 'web') {
+      startGrokWebLogin(id);
+      return;
+    }
+    if (kind === 'build') {
+      startGrokDeviceLogin();
+      return;
+    }
+    const select = doc && doc.getElementById('grokImportProvider');
+    const sso = doc && doc.getElementById('grokSsoInput');
+    if (select) select.value = kind === 'console' ? 'console' : 'web';
+    if (sso && typeof sso.focus === 'function') sso.focus();
+    showToast(kind === 'console' ? '请粘贴该 Console 账号的新 SSO 后重新导入' : '请粘贴该 Web 账号的新 SSO 后重新导入', true);
+  }
+
+  function handleGrokAction(act, target) {
+    if (act === 'login') return loginGrokAdmin();
+    if (act === 'retry-login') return refreshGrokPanel(true);
+    if (act === 'open-auth-settings') {
+      if (typeof global.openAdminAuthModal === 'function') global.openAdminAuthModal();
+      return null;
+    }
+    if (act === 'logout') return logoutGrokAdmin();
+    if (act === 'reload') return refreshGrokPanel();
+    if (act === 'enable-build') return enableGrokBuildChannel();
+    if (act === 'web-login-start') {
+      const accountId = target && target.getAttribute ? (target.getAttribute('data-grok-id') || '') : '';
+      return startGrokWebLogin(accountId);
+    }
+    if (act === 'web-login-cancel') {
+      cancelGrokWebLogin();
+      return null;
+    }
+    if (act === 'build-sync') {
+      const accountId = target && target.getAttribute ? (target.getAttribute('data-grok-id') || '') : '';
+      return syncGrokBuild(accountId);
+    }
+    if (act === 'device-start') return startGrokDeviceLogin();
+    if (act === 'device-cancel') {
+      cancelGrokDeviceLogin();
+      return null;
+    }
+    if (act === 'import') return importGrokSsoAccounts();
+    const id = target && target.getAttribute ? (target.getAttribute('data-grok-id') || '') : '';
+    if (act === 'refresh') return refreshGrokAccount(id);
+    if (act === 'toggle') {
+      const enabled = target.getAttribute('data-grok-enabled') === '1';
+      return toggleGrokAccount(id, enabled);
+    }
+    if (act === 'delete') {
+      const label = target && target.getAttribute ? (target.getAttribute('data-grok-label') || '该账号') : '该账号';
+      return deleteGrokAccount(id, label);
+    }
+    if (act === 'reauth') {
+      beginGrokReauth(id, target.getAttribute('data-grok-provider'));
+      return null;
+    }
+    return null;
+  }
+
+  // ==================== 五、容器级事件委托与兼容桥接 ====================
 
   function bindDelegatedEvents() {
     const doc = getDoc();
@@ -1372,7 +2287,34 @@
       });
     }
 
-    // 4) Escape 兜底：若焦点未落在确认框内时仍只关最上层释放确认框
+    // 4) 账号托管渠道切换与 Grok 面板操作
+    const hostTabs = doc.getElementById('accountHostTabs');
+    if (hostTabs && !hostTabs.__pgBound) {
+      hostTabs.__pgBound = true;
+      hostTabs.addEventListener('click', (ev) => {
+        const tab = ev.target && ev.target.closest ? ev.target.closest('[data-account-tab]') : null;
+        if (!tab) return;
+        setAccountHostTab(tab.getAttribute('data-account-tab'));
+      });
+    }
+
+    const grokPanel = doc.getElementById('grokAccountPanel');
+    if (grokPanel && !grokPanel.__pgBound) {
+      grokPanel.__pgBound = true;
+      grokPanel.addEventListener('click', (ev) => {
+        const target = ev.target && ev.target.closest ? ev.target.closest('[data-pg-grok-action]') : null;
+        if (!target) return;
+        handleGrokAction(target.getAttribute('data-pg-grok-action'), target);
+      });
+      grokPanel.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && ev.target && ev.target.id === 'grokAdminPassword') {
+          ev.preventDefault();
+          loginGrokAdmin();
+        }
+      });
+    }
+
+    // 5) Escape 兜底：若焦点未落在确认框内时仍只关最上层释放确认框
     if (!doc.__pgReleaseEscBound) {
       doc.__pgReleaseEscBound = true;
       doc.addEventListener('keydown', (ev) => {
@@ -1430,9 +2372,34 @@
       wrappedStop.__pgWrapped = true;
       global.stopAllColabSessions = wrappedStop;
     }
+
+    // 5) 打开账号托管时回到 Google 面板；关闭时停止 Grok 设备轮询并清空敏感输入
+    if (typeof global.openAccountSyncModal === 'function' && !global.openAccountSyncModal.__pgGrokWrapped) {
+      const origOpenAcc = global.openAccountSyncModal;
+      const wrappedOpenAcc = function () {
+        const ret = origOpenAcc.apply(this, arguments);
+        setAccountHostTab('google');
+        return ret;
+      };
+      wrappedOpenAcc.__pgGrokWrapped = true;
+      global.openAccountSyncModal = wrappedOpenAcc;
+    }
+
+    if (typeof global.closeModal === 'function' && !global.closeModal.__pgGrokWrapped) {
+      const origClose = global.closeModal;
+      const wrappedClose = function (id) {
+        if (id === 'accountSyncModal') {
+          cancelGrokDeviceLogin({ silent: true });
+          clearGrokSecretsFromDom();
+        }
+        return origClose.apply(this, arguments);
+      };
+      wrappedClose.__pgGrokWrapped = true;
+      global.closeModal = wrappedClose;
+    }
   }
 
-  // ==================== 五、显式接入点 API ====================
+  // ==================== 六、显式接入点 API ====================
 
   function onStatusUpdate(statusData) {
     if (!statusData || typeof statusData !== 'object') return;
@@ -1462,6 +2429,7 @@
     bindDelegatedEvents();
     renderOnboardingBanner();
     renderV1ConnectVerifyBox();
+    renderGrokPanel();
     return api;
   }
 
@@ -1479,12 +2447,38 @@
     requestStopAllColabSessions,
     confirmColabRelease,
     closeColabReleaseConfirm,
+    setAccountHostTab,
+    refreshGrokPanel,
+    loginGrokAdmin,
+    logoutGrokAdmin,
+    startGrokDeviceLogin,
+    cancelGrokDeviceLogin,
+    pollGrokDevice: pollGrokDeviceNow,
+    startGrokWebLogin,
+    cancelGrokWebLogin,
+    enableGrokBuildChannel,
+    importGrokSsoAccounts,
+    refreshGrokAccount,
+    toggleGrokAccount,
+    sanitizeGrokVerificationUrl,
     getState() {
       return {
         skips: Object.assign({}, state.skips),
         verifyResult: state.verifyResult,
         releaseConfirmOpen: state.releaseConfirmOpen,
         releaseContext: state.releaseContext,
+        accountHostTab: state.accountHostTab,
+        grokLoggedIn: state.grokLoggedIn,
+        grokAccounts: state.grokAccounts.map((a) => Object.assign({}, a)),
+        grokDevice: state.grokDevice ? {
+          userCode: state.grokDevice.userCode,
+          verificationUrl: state.grokDevice.verificationUrl,
+          statusText: state.grokDevice.statusText,
+        } : null,
+        grokAuthError: state.grokAuthError,
+        grokBuildEnabled: state.grokBuildEnabled,
+        grokChannels: state.grokChannels.slice(),
+        grokWebLogin: state.grokWebLogin ? { sessionId: state.grokWebLogin.sessionId } : null,
       };
     },
   };

@@ -298,7 +298,7 @@ def collect_self_issues(
                                         "body_preview": re.sub(r"\s+", " ", str(cm.get("body") or "")).strip()[:180],
                                     })
                         except Exception:
-                            pass
+                            out.setdefault("comment_errors", []).append(num)
                 entry = {
                     "number": it.get("number"),
                     "title": str(it.get("title") or "").strip(),
@@ -470,9 +470,12 @@ def render_markdown_report(snapshot: dict[str, Any]) -> str:
     self_data = snapshot.get("self") or {}
     if self_data.get("error"):
         lines.append(f"- ⚠️ 抓取异常：`{self_data['error']}`")
+    if self_data.get("comment_errors"):
+        missed = "、".join(f"#{num}" for num in self_data["comment_errors"])
+        lines.append(f"- ⚠️ 以下条目的近期评论未能采集，请单独核对 {missed}")
     issues = self_data.get("issues") or []
     prs = self_data.get("prs") or []
-    if not issues:
+    if not issues and not self_data.get("error"):
         lines.append("- 暂无开放中的用户 Issue。")
     else:
         for iss in issues[:25]:

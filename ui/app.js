@@ -227,6 +227,7 @@ let stateData = null;
       local_no_auth: lEl ? !!lEl.checked : false,
       auto_login_enabled: aEl ? !!aEl.checked : false,
       muse_key: mEl ? String(mEl.value || '') : '',
+      grok_current_password: document.getElementById('aaGrokCurrent')?.value || '',
     };
   }
 
@@ -454,6 +455,7 @@ let stateData = null;
   function findGroupKeyForService(serviceId) {
     if (GOOGLE_GATEWAY_IDS.includes(serviceId)) return 'gemini';
     if (serviceId === 'muse2api') return 'muse';
+    if (serviceId === 'grok2api') return 'grok';
     return '';
   }
 
@@ -560,6 +562,7 @@ let stateData = null;
     flow2api: '耗积分 · 高阶生图/视频/续写',
     vids2api: '免打码 · 3~15s视频/生图/TTS',
     muse2api: '免积分 · 文/图/视频主力',
+    grok2api: '独立账号 · Web / Build',
   };
 
   function buildServiceStatusCellHtml(s) {
@@ -692,6 +695,13 @@ let stateData = null;
         title: 'Muse AI',
         subtitle: '独立账号与密钥',
         ids: ['muse2api'],
+        includeColab: false,
+      },
+      {
+        key: 'grok',
+        title: 'Grok',
+        subtitle: '独立账号 · Web 与 Build 成对托管',
+        ids: ['grok2api'],
         includeColab: false,
       },
     ];
@@ -1339,7 +1349,7 @@ let stateData = null;
       toast(r.message || '过期巡检完成');
     } finally {
       btn.disabled = false;
-      btn.textContent = '🔍 过期巡检';
+      btn.textContent = '过期巡检';
     }
   }
 
@@ -1406,7 +1416,7 @@ let stateData = null;
       toast('远端版本检查完成');
     } finally {
       btn.disabled = false;
-      btn.textContent = '🔄 检查更新';
+      btn.textContent = '检查更新';
     }
   }
 
@@ -1629,7 +1639,7 @@ let stateData = null;
       const btn = document.getElementById('btnToggleV1Key');
       if (btn) {
         btn.setAttribute('aria-pressed', 'false');
-        btn.textContent = '👁 显示';
+        btn.textContent = '显示';
       }
       const keyEl = document.getElementById('v1ApiKey');
       if (keyEl) keyEl.dataset.masked = 'true';
@@ -2276,7 +2286,7 @@ let stateData = null;
     const hint = document.getElementById('colabGpuHint');
     if (!sel || !hint) return;
     const v = String(sel.value || '').toUpperCase();
-    hint.style.display = (v === 'A100' || v === 'L4' || v === 'H100') ? 'block' : 'none';
+    hint.hidden = !(v === 'A100' || v === 'L4' || v === 'H100');
   }
 
   function applyColabPreset(key) {
@@ -2434,7 +2444,7 @@ curl ${base}/images/tasks/<任务id> \\
       setV1ConnectButtonsDisabled(true);
       if (toggleBtn) {
         toggleBtn.setAttribute('aria-pressed', 'false');
-        toggleBtn.textContent = '👁 显示';
+        toggleBtn.textContent = '显示';
       }
       if (keyEl) keyEl.dataset.masked = 'true';
       if (exBox) exBox.innerHTML = '';
@@ -2453,7 +2463,7 @@ curl ${base}/images/tasks/<任务id> \\
     setV1ConnectButtonsDisabled(false);
     if (toggleBtn) {
       toggleBtn.setAttribute('aria-pressed', v1KeyRevealed ? 'true' : 'false');
-      toggleBtn.textContent = v1KeyRevealed ? '🙈 隐藏' : '👁 显示';
+      toggleBtn.textContent = v1KeyRevealed ? '隐藏' : '显示';
     }
 
     renderV1Examples(base, realKey, shownKey);
@@ -2601,7 +2611,7 @@ curl ${base}/images/tasks/<任务id> \\
     if (tierEl) {
       const tiers = [
         ['all', '全部梯队'],
-        ['auto', '⚡ auto/*'],
+        ['auto', 'auto/*'],
         ['S', 'S 旗舰'],
         ['A', 'A 均衡'],
         ['B', 'B 轻量'],
@@ -2696,7 +2706,7 @@ curl ${base}/images/tasks/<任务id> \\
         ? '0_alias'
         : `${m.category || 'other'}::${m.sub_category_label || V1_CAT_LABEL[m.category] || '其他'}`;
       const gTitle = m.is_alias
-        ? '⚡ 智能场景路由（推荐接入方直接填，自动选最强 + 容灾切换）'
+        ? '智能场景路由（推荐接入方直接填，自动选最强 + 容灾切换）'
         : `${V1_CAT_LABEL[m.category] || m.category || '其他'} · ${m.sub_category_label || '通用'}`;
       if (!groups.has(gKey)) groups.set(gKey, { title: gTitle, items: [] });
       groups.get(gKey).items.push(m);
@@ -2970,7 +2980,7 @@ curl ${base}/images/tasks/<任务id> \\
       resBox.innerHTML = `<div style="color:#b91c1c;">请求异常: ${e}</div>`;
     } finally {
       btn.disabled = false;
-      btn.textContent = '🚀 发送测试请求';
+      btn.textContent = '发送测试请求';
     }
   }
 
@@ -2979,6 +2989,9 @@ curl ${base}/images/tasks/<任务id> \\
     document.getElementById('aaUsername').value = st.unified_username || 'admin';
     document.getElementById('aaPassword').value = '';
     document.getElementById('aaMuseKey').value = '';
+    document.getElementById('aaGrokCurrent').value = '';
+    document.getElementById('aaGrokRecovery').hidden = !(st.gateways || []).some(
+      g => g.id === 'grok2api' && g.has_password && !g.synced);
     document.getElementById('aaLocalNoAuth').checked = !!st.local_no_auth;
     document.getElementById('aaAutoLogin').checked = !!st.auto_login_enabled;
     document.getElementById('aaMuseHint').textContent = st.muse_has_key ? `(当前: ${st.muse_key_masked})` : '(未配置)';
@@ -3021,7 +3034,9 @@ curl ${base}/images/tasks/<任务id> \\
         local_no_auth: document.getElementById('aaLocalNoAuth').checked,
         auto_login_enabled: document.getElementById('aaAutoLogin').checked,
         muse_key: document.getElementById('aaMuseKey').value.trim(),
+        grok_current_password: document.getElementById('aaGrokCurrent').value,
       };
+      document.getElementById('aaGrokCurrent').value = '';
       const d = await postJson('/api/admin-auth', payload);
       toast(d.message || (d.ok ? '已保存' : '保存失败'), d.ok);
       if (d.state) renderAdminAuthState(d.state);
@@ -3031,7 +3046,7 @@ curl ${base}/images/tasks/<任务id> \\
     } finally {
       mutatingCount = Math.max(0, mutatingCount - 1);
       btn.disabled = false;
-      btn.textContent = '💾 保存并同步到各网关';
+      btn.textContent = '保存并同步到各网关';
     }
   }
 
@@ -3041,7 +3056,7 @@ curl ${base}/images/tasks/<任务id> \\
     const allBtn = document.getElementById('btnSyncAllAccounts');
     if (allBtn) {
       allBtn.disabled = !!st.healing;
-      allBtn.textContent = st.healing ? '⏳ 批量同步中...' : '🔄 全部同步';
+      allBtn.textContent = st.healing ? '批量同步中...' : '全部同步';
     }
     if (!st.chrome_available) {
       box.innerHTML = '<div style="color:#b91c1c;font-size:12px;">未检测到本机 Chrome 或 Edge 浏览器，无法启动独立登录窗口。</div>';
@@ -3056,14 +3071,14 @@ curl ${base}/images/tasks/<任务id> \\
       const em = escapeHtml(a.email);
       const jsEm = JSON.stringify(a.email).replace(/"/g, '&quot;');
       const syncTime = a.last_sync_at ? new Date(a.last_sync_at * 1000).toLocaleString() : '从未同步';
-      const cdTag = a.cooldown_left_min > 0 ? `<span style="font-size:11px;color:#64748b;background:#f1f5f9;padding:1px 6px;border-radius:999px;">防风控冷却 ${a.cooldown_left_min}m</span>` : '';
+      const cdTag = a.cooldown_left_min > 0 ? `<span class="pg-badge pg-badge-muted">防风控冷却 ${a.cooldown_left_min}m</span>` : '';
       const pausedList = Array.isArray(a.heal_paused_targets) ? a.heal_paused_targets : [];
       const pausedTag = pausedList.length > 0
-        ? `<span style="font-size:11px;color:#b91c1c;background:#fef2f2;border:1px solid #fecaca;padding:1px 6px;border-radius:999px;" title="连续自动续登失败已熔断暂停，请点「🌐 登录」人工重新认证">⚠️ 需人工重登: ${escapeHtml(pausedList.join(','))}</span>`
+        ? `<span class="pg-badge pg-badge-err" title="连续自动续登失败已熔断暂停，请点「登录」人工重新认证">需人工重登: ${escapeHtml(pausedList.join(','))}</span>`
         : '';
       const profTag = a.profile_ready
-        ? `<span style="font-size:11px;color:#0f766e;background:#f0fdfa;border:1px solid #ccfbf1;padding:1px 6px;border-radius:999px;">✅ 支持后台无窗续登</span>`
-        : `<span style="font-size:11px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;padding:1px 6px;border-radius:999px;">⚠️ 需先登录一次</span>`;
+        ? `<span class="pg-badge pg-badge-ok">支持后台无窗续登</span>`
+        : `<span class="pg-badge pg-badge-warn">需先登录一次</span>`;
       const tierStyles = {
         Ultra: 'color:#b45309;background:#fef3c7;border:1px solid #fcd34d;',
         Pro: 'color:#6d28d9;background:#f5f3ff;border:1px solid #ddd6fe;',
@@ -3116,8 +3131,8 @@ curl ${base}/images/tasks/<任务id> \\
               ${tierTag}${liveTag}${profTag}${openTag}${cdTag}${pausedTag}
             </div>
             <div style="display:flex;align-items:center;gap:6px;">
-              <button class="btn btn-sm btn-account-login" type="button" onclick="openSyncLogin(${jsEm})">🌐 登录</button>
-              <button class="btn btn-sm btn-primary" type="button" onclick="runSyncAccount(${jsEm}, this)">🔄 同步</button>
+              <button class="btn btn-sm btn-account-login" type="button" onclick="openSyncLogin(${jsEm})">登录</button>
+              <button class="btn btn-sm btn-primary" type="button" onclick="runSyncAccount(${jsEm}, this)">同步</button>
               <button class="btn btn-sm btn-danger" type="button" onclick="deleteSyncAccount(${jsEm})">删除</button>
             </div>
           </div>
@@ -3312,7 +3327,7 @@ curl ${base}/images/tasks/<任务id> \\
     }
     const curAcc = accs.find(a => a.email === currentColabEmail) || {};
     document.getElementById('colabModalSummary').textContent = `${c.version ? c.version + ' · ' : ''}${curAcc.summary || c.summary || '未知'}`;
-    const usageText = curAcc.usage_text || c.usage_text || '当前账号尚未授权或未查询，请先点「🌐 授权当前账号」或「🔄 刷新额度」';
+    const usageText = curAcc.usage_text || c.usage_text || '当前账号尚未授权或未查询，请先点「授权当前账号」或「刷新额度」';
     const sessText = curAcc.sessions_text || c.sessions_text || '无活跃会话（0 计算单元消耗）';
     document.getElementById('colabUsageOut').textContent = usageText;
     document.getElementById('colabSessionsOut').textContent = sessText;
@@ -3465,7 +3480,7 @@ curl ${base}/images/tasks/<任务id> \\
       outBox.textContent = '请求异常: ' + e;
     } finally {
       btn.disabled = false;
-      btn.textContent = '🚀 运行脚本';
+      btn.textContent = '运行脚本';
     }
   }
 

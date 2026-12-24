@@ -33,13 +33,13 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
+          go-version: "1.26.x"
           cache: false
 
-      - name: Set up Node.js 22
+      - name: Set up Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Install Python build dependencies
         run: |
@@ -48,6 +48,10 @@ jobs:
 
       - name: Check syntax, inventory and offline tests
         run: python scripts/check.py
+
+      - name: Build pinned Grok2API and admin UI
+        shell: pwsh
+        run: ./gateways/Grok2API/build.ps1
 
       - name: Build Go gateways (Gemini2API & FlowMusic2API from source, AIStudio2API official release)
         shell: pwsh
@@ -144,6 +148,9 @@ jobs:
             }
           }
 
+          # Grok2API has a separate frontend. Never bundle its data or local config.
+          ./gateways/Grok2API/package.ps1 -Stage $stage
+
           # Copy 3 Python gateways source (Flow2API, Vids2API & muse2api)
           foreach ($g in @("Flow2API", "Vids2API", "muse2api")) {
             $dst = "$stage/gateways/$g"
@@ -181,6 +188,10 @@ jobs:
             google-colab-cli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          # Tornado ships a test-only TLS fixture that is unnecessary in a portable app.
+          $fixture = Join-Path $sitePkg "tornado/test/test.key"
+          if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture }
+
           # Smoke-test embedded Python runtime against all 3 Python gateways and colab_cli
           $embedPy = (Resolve-Path (Join-Path $pyRuntime "python.exe")).Path
           & $embedPy -c "import fastapi, uvicorn, aiosqlite, curl_cffi, httpx, requests, websocket, nodriver, tomli, bcrypt, prometheus_client, cryptography, colab_cli; print('Embedded runtime OK')"
@@ -203,6 +214,8 @@ jobs:
 
           $zipName = "PrismGate-$ver-windows-amd64.zip"
           Compress-Archive -Path "$stage/*" -DestinationPath $zipName -Force
+          python -m tests.integration.grok_package_check $zipName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $hash = (Get-FileHash $zipName -Algorithm SHA256).Hash.ToLower()
           "$hash  $zipName" | Out-File -Encoding ascii "SHA256SUMS.txt"
           "ZIP_NAME=$zipName" >> $env:GITHUB_ENV

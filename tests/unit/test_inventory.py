@@ -28,9 +28,9 @@ class InventoryTests(unittest.TestCase):
             services_json = json.load(f)
 
         self.assertEqual(counts["services_total"], len(services_json))
-        self.assertEqual(counts["services_total"], 6)
+        self.assertEqual(counts["services_total"], 7)
         self.assertEqual(counts["google_services"], 5)
-        self.assertEqual(counts["non_google_services"], 1)
+        self.assertEqual(counts["non_google_services"], 2)
         self.assertEqual(
             counts["google_services"] + counts["non_google_services"],
             counts["services_total"],
@@ -39,6 +39,9 @@ class InventoryTests(unittest.TestCase):
         by_id = {s["id"]: s for s in inv["services"]}
         self.assertTrue(by_id["vids2api"]["is_google"])
         self.assertFalse(by_id["muse2api"]["is_google"])
+        self.assertFalse(by_id["grok2api"]["is_google"])
+        self.assertEqual(by_id["grok2api"]["port"], 8010)
+        self.assertEqual(by_id["grok2api"]["runtime"], "Go")
         self.assertEqual(by_id["vids2api"]["proxy_port"], admin_auth.PROXY_TARGETS["vids2api"]["proxy_port"])
         self.assertEqual(counts["admin_proxies"], len(admin_auth.PROXY_TARGETS))
 
@@ -65,9 +68,10 @@ class InventoryTests(unittest.TestCase):
         self.assertIsNone(re.search(r"[A-Za-z]:\\", md1))
 
         # 关键口径：区分 5 个 Google 服务与 6 个总数、13 个 Colab 已在目录中、6 个 MCP 工具含 transcribe_audio
-        self.assertIn("内置 2API 网关总数 | **6**", md1)
+        self.assertIn("内置 2API 网关总数 | **7**", md1)
         self.assertIn("Google 账号托管服务 | **5**", md1)
-        self.assertIn("独立账号服务 | **1**", md1)
+        self.assertIn("独立账号服务 | **2**", md1)
+        self.assertIn("`grok2api`", md1)
         self.assertIn("Colab 开源算力虚拟模型（`colab/*`） | **13**", md1)
         self.assertIn("不再重复相加", md1)
         self.assertIn("本机 MCP Server 工具 | **11**", md1)
@@ -118,7 +122,7 @@ class InventoryTests(unittest.TestCase):
 
             # 4. 制造漂移后 --check 必须失败并输出 diff
             with open(out_path, "w", encoding="utf-8", newline="\n") as f:
-                f.write(content.replace("**6**", "**5**", 1))
+                f.write(content.replace("**7**", "**5**", 1))
             err_buf = io.StringIO()
             with patch("sys.stderr", err_buf):
                 rc_drift = generate_inventory.main(["--check", "--output", out_path])
@@ -138,7 +142,7 @@ class InventoryTests(unittest.TestCase):
             rc_json = generate_inventory.main(["--json"])
         self.assertEqual(rc_json, 0)
         parsed = json.loads(json_buf.getvalue())
-        self.assertEqual(parsed["counts"]["services_total"], 6)
+        self.assertEqual(parsed["counts"]["services_total"], 7)
         self.assertEqual(parsed["counts"]["google_services"], 5)
         self.assertEqual(parsed["counts"]["colab_models"], 13)
         self.assertEqual(parsed["counts"]["mcp_tools"], 11)
@@ -181,7 +185,7 @@ class InventoryTests(unittest.TestCase):
             architecture = f.read()
         for stale in ("五个本地网关", "5 个底层网关", "11 个 Colab", "11 个 colab/*"):
             self.assertNotIn(stale, architecture)
-        for term in ("5 个 Google", "6 个", "13 个", "transcribe_audio", "inventory.md"):
+        for term in ("5 个 Google", "7 个", "13 个", "transcribe_audio", "inventory.md"):
             self.assertIn(term, architecture)
 
         # CI 和发版均通过同一入口校验清单，不能只检查文档中的命令。

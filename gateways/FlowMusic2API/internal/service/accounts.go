@@ -687,23 +687,36 @@ func (s *AccountService) refreshAccountByProtocol(ctx context.Context, account d
 }
 
 func (s *AccountService) refreshAccountByAvailableCredentials(ctx context.Context, account domain.Account) (domain.Account, error) {
+	var failures []string
 	if strings.TrimSpace(account.RefreshToken) != "" {
 		refreshed, err := s.client.RefreshSupabase(ctx, account)
 		if err == nil {
 			return refreshed, nil
 		}
 		account = refreshed
-		if strings.TrimSpace(account.ProviderToken) == "" && strings.TrimSpace(account.ProviderRefreshToken) == "" {
-			return account, err
-		}
+		failures = append(failures, err.Error())
 	}
 	if strings.TrimSpace(account.ProviderToken) != "" || strings.TrimSpace(account.ProviderRefreshToken) != "" {
-		return s.refreshWithProviderCredentials(ctx, account)
+		refreshed, err := s.refreshWithProviderCredentials(ctx, account)
+		if err == nil {
+			return refreshed, nil
+		}
+		account = refreshed
+		failures = append(failures, err.Error())
 	}
+	// refresh_token / Google provider_token 失效时，库里保存的 FlowMusic Cookie 仍可能带着可用的会话或 refresh_token。
 	if strings.TrimSpace(account.Cookies) != "" {
-		return s.client.RefreshFromCookies(ctx, account)
+		refreshed, err := s.client.RefreshFromCookies(ctx, account)
+		if err == nil {
+			return refreshed, nil
+		}
+		account = refreshed
+		failures = append(failures, err.Error())
 	}
-	return account, fmt.Errorf("account has no refresh_token, provider_token, or cookie protocol credentials")
+	if len(failures) == 0 {
+		return account, fmt.Errorf("account has no refresh_token, provider_token, or cookie protocol credentials")
+	}
+	return account, fmt.Errorf("%s", strings.Join(failures, "; "))
 }
 
 func (s *AccountService) refreshWithProviderCredentials(ctx context.Context, account domain.Account) (domain.Account, error) {

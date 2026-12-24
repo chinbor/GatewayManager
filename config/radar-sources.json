@@ -75,6 +75,23 @@
         "engine.py",
         "proxy.py"
       ]
+    },
+    {
+      "id": "grok2api",
+      "name": "Grok2API",
+      "repo": "chenyme/grok2api",
+      "branch": "main",
+      "synced_sha": "83e5579c6b637245744b6f9ba9ed7639925c7111",
+      "watch_paths": [
+        "backend/",
+        "frontend/",
+        "config.example.yaml",
+        "VERSION",
+        "README",
+        "LICENSE",
+        "Dockerfile",
+        "Makefile"
+      ]
     }
   ],
   "social_feeds": [

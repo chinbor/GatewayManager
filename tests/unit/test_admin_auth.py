@@ -115,6 +115,34 @@ class AdminAuthTests(unittest.TestCase):
         self.assertEqual(by_id["flow2api"]["username"], "root_admin")
         self.assertEqual(by_id["flowmusic2api"]["username"], "root_admin")
 
+    @unittest.skipIf(admin_auth.bcrypt is None, "需要 bcrypt")
+    def test_grok_custom_password_requires_proof_and_preserves_other_accounts(self):
+        data = self.ws / "Gateway/Grok2API/data"
+        data.mkdir(parents=True)
+        db = sqlite3.connect(data / "backend.db")
+        try:
+            db.executescript("""
+                CREATE TABLE admins(id INTEGER PRIMARY KEY, username TEXT, password_hash TEXT, updated_at TEXT);
+                CREATE TABLE admin_sessions(admin_id INTEGER);
+                INSERT INTO admin_sessions VALUES (1);
+                CREATE TABLE accounts(id INTEGER);
+                INSERT INTO accounts VALUES (42);
+            """)
+            hashed = admin_auth.bcrypt.hashpw(b"custom-local", admin_auth.bcrypt.gensalt(4)).decode()
+            db.execute("INSERT INTO admins VALUES(1, 'admin', ?, '')", (hashed,))
+            db.commit()
+            cfg = {"username": "shared", "password": "unified-local"}
+            with self.assertRaises(ValueError):
+                admin_auth.sync_grok_admin(str(self.ws), cfg)
+            self.assertEqual(db.execute("SELECT count(*) FROM admin_sessions").fetchone()[0], 1)
+            self.assertTrue(admin_auth.sync_grok_admin(str(self.ws), cfg, current="custom-local"))
+            self.assertTrue(admin_auth.grok_admin_state(str(self.ws), cfg)["synced"])
+            self.assertEqual(db.execute("SELECT count(*) FROM admin_sessions").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT id FROM accounts").fetchone()[0], 42)
+            self.assertTrue(admin_auth.sync_grok_admin(str(self.ws), dict(cfg, password="new-password"), previous=cfg["password"]))
+        finally:
+            db.close()
+
     def test_admin_proxy_effective_url(self):
         settings = {"admin_auth": {"auto_login_enabled": True}}
         mgr = admin_auth.AdminProxyManager(str(self.ws), lambda: settings)

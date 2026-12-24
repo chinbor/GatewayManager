@@ -15,6 +15,7 @@
     'flow2api',
     'vids2api',
     'muse2api',
+    'grok2api',
     'manager',
   ]);
 
@@ -172,9 +173,9 @@
       <div class="pg-hist-toolbar">
         <div class="pg-hist-search-row">
           <input class="pg-hist-id-input" id="pgHistIdInput" type="search" placeholder="输入完整任务 ID 精确查询（支持重启前历史）…" aria-label="按完整任务 ID 查询" />
-          <button class="btn btn-sm btn-primary pg-hist-btn" id="pgHistBtnLookup" type="button">🔍 查询 ID</button>
+          <button class="btn btn-sm btn-primary pg-hist-btn" id="pgHistBtnLookup" type="button">查询 ID</button>
           <button class="btn btn-sm pg-hist-btn" id="pgHistBtnClearId" type="button">清空</button>
-          <button class="btn btn-sm pg-hist-btn" id="pgHistBtnRefresh" type="button">🔄 刷新</button>
+          <button class="btn btn-sm pg-hist-btn" id="pgHistBtnRefresh" type="button">刷新</button>
         </div>
         <div class="pg-hist-filter-row">
           <select class="pg-hist-select" id="pgHistStatus" aria-label="按状态筛选">
@@ -198,6 +199,7 @@
             <option value="flowmusic2api">FlowMusic2API</option>
             <option value="vids2api">Vids2API</option>
             <option value="muse2api">Muse2API</option>
+            <option value="grok2api">Grok2API</option>
             <option value="colab">Colab</option>
           </select>
           <select class="pg-hist-select" id="pgHistLimit" aria-label="每页条数">

@@ -21,7 +21,7 @@
 
 ## 界面预览
 
-| 主控制台（6 大内置网关 + Colab 算力 + 实时日志） | `/v1` 统一聚合网关监控 |
+| 主控制台（7 大内置网关 + Colab 算力 + 实时日志） | `/v1` 统一聚合网关监控 |
 | :---: | :---: |
 | ![主控制台](docs/images/dashboard.png) | ![聚合网关监控](docs/images/v1-gateway.png) |
 
@@ -30,7 +30,7 @@
 ## 核心特性
 
 - **All-in-One 多网关生命周期总控台**
-  - 内置 **6 大 2API 网关**源码（`AIStudio2API`、`Gemini2API`、`FlowMusic2API`、`Flow2API`、`Vids2API`、`muse2api`），Windows Release 安装包直接内置嵌入式 Python 3.12 与编译好的二进制，**零宿主机依赖解压即用**。
+  - 随包提供 **7 大 2API 网关**（`AIStudio2API`、`Gemini2API`、`FlowMusic2API`、`Flow2API`、`Vids2API`、`muse2api`、`Grok2API`），Windows Release 安装包直接内置嵌入式 Python 3.12 与编译好的二进制，**零宿主机依赖解压即用**。
   - 看门狗进程自愈、大日志自动裁剪、**首次启动环境自检（`🧪 自检`）**、**面板科学上网代理自动探测**（`7897 / 7890 / 10808 / 10809`），以及 **5 合 1 Google 账号低风险防封托管**（健康态自动跳过防覆盖、纯协议优先续签、连续失败 3 次自动熔断退避）。
   - 桌面端原生 `pywebview` 窗口 + 系统托盘常驻（`--no-window` 支持静默隐藏，点击托盘随时唤出）。
 - **Colab 开源算力工具箱（13 个 `/v1` 虚拟模型，CPU 0 CU + T4 秒开 + A100 复用分层）**
@@ -78,7 +78,8 @@
 │ ├─ FlowMusic2API (:8008)   Lyria 音乐生成                             │
 │ ├─ Flow2API      (:8009)   Google Flow 高阶生图 / 视频 / 视频续写     │
 │ ├─ Vids2API      (:8687)   Google Vids 免打码生图 / 视频 / 语音       │
-│ └─ muse2api      (:18610)  Muse AI 文本 / 生图 / 视频（独立账号）     │
+│ ├─ muse2api      (:18610)  Muse AI 文本 / 生图 / 视频（独立账号）     │
+│ └─ Grok2API      (:8010)   Grok Web/Build/Console（独立账号）         │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -88,7 +89,7 @@
 
 ### 方式一：下载 Windows 开箱即用安装包（推荐）
 
-前往 [GitHub Releases](https://github.com/chinbor/PrismGate/releases) 下载最新版 `PrismGate-v*-windows-amd64.zip`（内置 `PrismGate.exe` + 6 大网关 + 嵌入式 Python 3.12 运行时，**无需安装 Python / Go / Node.js**），解压到短路径目录（如 `D:\PrismGate`）双击 `PrismGate.exe` 启动即可。
+前往 [GitHub Releases](https://github.com/chinbor/PrismGate/releases) 下载最新版 `PrismGate-v*-windows-amd64.zip`（内置 `PrismGate.exe` + 7 大网关 + 嵌入式 Python 3.12 运行时，**无需安装 Python / Go / Node.js**），解压到短路径目录（如 `D:\PrismGate`）双击 `PrismGate.exe` 启动即可。
 
 ### 下载后 4 步上手（怎么配代理、怎么登全部账号）
 
@@ -147,6 +148,13 @@ python app.py --no-window
 | `GM_V1_TASK_TIMEOUT` | 单个异步任务超时秒数 | `1080` |
 
 ---
+
+### Grok 多账号托管
+
+1. 在「设置 → 管理后台密码」统一设置用户名、密码和本机免登录，启动 Grok2API 后打开「账号托管 → Grok 多账号」。已有统一凭据会自动同步到首次安装的 Grok 后台。如果曾在 Grok 单独改密，需在设置中填写原密码核验。同步不会修改订阅账号或 API 密钥。
+2. 点「添加账号」后，会打开该账号自己的独立浏览器。先登录 grok.com，窗口保持打开并继续完成同一账号的 Build 授权。登录成功后显示完整邮箱，SSO 失效时用该账号自己的环境自动续登。
+3. 账号卡片按 Web / Build 分行显示状态和额度，支持重新登录、刷新、停用和删除。Console 默认关闭，不作为当前订阅调用通道。
+4. 默认开放 Web 和 Build。Console 仍需核对费用后，再通过 `PRISMGATE_GROK_API_KEY` 和 `PRISMGATE_GROK_CHANNELS` 显式放开，重启 PrismGate 生效。
 
 ## `/v1` 统一 API 速查
 

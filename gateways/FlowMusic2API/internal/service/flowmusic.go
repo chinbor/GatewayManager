@@ -506,6 +506,9 @@ func (c *FlowMusicClient) RefreshFromCookies(ctx context.Context, account domain
 	} else if strings.TrimSpace(sessionProviderToken) != "" {
 		flowBearer, err := c.SaveGoogle(ctx, account)
 		if err != nil {
+			if recovered, fallbackErr := c.refreshSupabaseFromCookieCredentials(ctx, account, payload); fallbackErr == nil {
+				return recovered, nil
+			}
 			return account, fmt.Errorf("cookie protocol session found provider_token but FlowMusic bearer update failed: %w", err)
 		}
 		refreshedFlowBearer = flowBearer
@@ -513,6 +516,9 @@ func (c *FlowMusicClient) RefreshFromCookies(ctx context.Context, account domain
 		account.AT = refreshedFlowBearer
 	}
 	if strings.TrimSpace(refreshedFlowBearer) == "" {
+		if recovered, fallbackErr := c.refreshSupabaseFromCookieCredentials(ctx, account, payload); fallbackErr == nil {
+			return recovered, nil
+		}
 		return account, fmt.Errorf("cookie protocol session did not contain a FlowMusic bearer token")
 	}
 	account.AccessToken = refreshedFlowBearer
@@ -532,6 +538,21 @@ func (c *FlowMusicClient) RefreshFromCookies(ctx context.Context, account domain
 		account.Name = name
 	}
 	return account, nil
+}
+
+func (c *FlowMusicClient) refreshSupabaseFromCookieCredentials(ctx context.Context, account domain.Account, payload map[string]any) (domain.Account, error) {
+	rt := firstNonEmpty(findString(payload, "refresh_token"), account.RefreshToken, account.ST)
+	if rt == "" {
+		if jwt := extractSupabaseJWT(account.Cookies); jwt != "" {
+			rt = extractRefreshTokenFromJWT(jwt)
+		}
+	}
+	if rt == "" {
+		return account, fmt.Errorf("cookie credentials have no refresh_token")
+	}
+	account.RefreshToken = rt
+	account.ST = rt
+	return c.RefreshSupabase(ctx, account)
 }
 
 func withoutFlowBearer(account domain.Account) domain.Account {

@@ -12,7 +12,7 @@ def build_openapi_spec(port: int = 18999) -> dict[str, Any]:
         "info": {
             "title": "PrismGate Unified Gateway API",
             "version": "1.0.0",
-            "description": "PrismGate 本地统一多模型聚合网关（OpenAI 兼容端点、异步任务队列、智能路由与可观测性）。",
+            "description": "PrismGate 本地统一多模型聚合网关（OpenAI 兼容端点、异步任务队列、智能路由与可观测性）。Grok 模型使用 Web/、Build/、Console/ 前缀，默认仅开放 Web。",
         },
         "servers": [{"url": f"http://127.0.0.1:{int(port)}"}],
         "components": {

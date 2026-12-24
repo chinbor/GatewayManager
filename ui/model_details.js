@@ -1129,7 +1129,7 @@
         ? '0_alias'
         : `${m.category || 'other'}::${m.sub_category_label || catLabels[m.category] || '其他'}`;
       const gTitle = m.is_alias
-        ? '⚡ 智能场景路由（推荐接入方直接填，自动选最强 + 容灾切换）'
+        ? '智能场景路由（推荐接入方直接填，自动选最强 + 容灾切换）'
         : `${catLabels[m.category] || m.category || '其他'} · ${m.sub_category_label || '通用'}`;
       if (!groups.has(gKey)) groups.set(gKey, { title: gTitle, items: [] });
       groups.get(gKey).items.push(m);

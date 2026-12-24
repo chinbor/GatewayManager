@@ -32,6 +32,7 @@ LOG_TAB_LABELS: dict[str, str] = {
     "flow2api": "Flow",
     "vids2api": "Vids",
     "muse2api": "Muse",
+    "grok2api": "Grok",
     "manager": "管家",
 }
 

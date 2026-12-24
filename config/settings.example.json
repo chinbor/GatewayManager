@@ -15,5 +15,6 @@
     "auto_login_enabled": false
   },
   "v1_disabled_models": [],
-  "v1_pinned_models": []
+  "v1_pinned_models": [],
+  "grok_channels": ["web"]
 }

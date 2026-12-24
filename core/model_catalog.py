@@ -188,6 +188,114 @@ def _classify_model_meta(service_id: str, model_id: str, desc: str = "") -> dict
             "default_prompt": "cinematic wide shot of a double-decker red bus driving through rainy London at dusk",
         }
 
+    # 1b. Grok2API（独立账号，模型名固定 Web/ Build/ Console/ 前缀）
+    if service_id == "grok2api":
+        from core.grok_adapter import split_model
+
+        _channel, bare = split_model(model_id)
+        mid_g = (bare or model_id).lower()
+        channel_label = _channel or "未指定渠道"
+        if "stt" in mid_g or "transcribe" in mid_g:
+            return {
+                "id": model_id,
+                "desc": desc or f"Grok {channel_label} 语音转写",
+                "category": "audio",
+                "category_label": "音频 / 语音",
+                "badge": "ASR 转写",
+                "modes_supported": ["上传短音频转写为文本"],
+                "supports_images": False,
+                "min_images": 0,
+                "max_images": 0,
+                "supports_aspect_ratio": False,
+                "aspect_ratios": [],
+                "supports_duration": False,
+                "durations": [],
+                "requires_video_id": False,
+                "protocols": ["grok_media"],
+                "default_prompt": "",
+            }
+        if "voice" in mid_g or "tts" in mid_g:
+            return {
+                "id": model_id,
+                "desc": desc or f"Grok {channel_label} 语音合成",
+                "category": "audio",
+                "category_label": "音频 / 语音",
+                "badge": "TTS 配音",
+                "modes_supported": ["文本转语音"],
+                "supports_images": False,
+                "min_images": 0,
+                "max_images": 0,
+                "supports_aspect_ratio": False,
+                "aspect_ratios": [],
+                "supports_duration": False,
+                "durations": [],
+                "requires_video_id": False,
+                "protocols": ["grok_media"],
+                "default_prompt": "你好，这是一段 Grok 语音合成测试。",
+            }
+        if "image" in mid_g:
+            is_edit = "edit" in mid_g
+            return {
+                "id": model_id,
+                "desc": desc or f"Grok {channel_label} 图像模型",
+                "category": "image",
+                "category_label": "图片模型",
+                "badge": "改图" if is_edit else "文生图 + 改图",
+                "modes_supported": ["图生图编辑 (必须传参考图)"] if is_edit else ["文生图 (不传图)", "图生图编辑 (传参考图)"],
+                "supports_images": True,
+                "min_images": 1 if is_edit else 0,
+                "max_images": 4,
+                "image_hint": "改图必须上传参考图" if is_edit else "不传图为文生图，传图走 /v1/images/edits",
+                "supports_aspect_ratio": True,
+                "aspect_ratios": ["1:1", "16:9", "9:16", "4:3", "3:4"],
+                "default_aspect_ratio": "1:1",
+                "supports_duration": False,
+                "durations": [],
+                "requires_video_id": False,
+                "protocols": ["grok_media"],
+                "default_prompt": "一只穿着宇航服的橘猫坐在月球表面喝咖啡",
+            }
+        if "video" in mid_g:
+            return {
+                "id": model_id,
+                "desc": desc or f"Grok {channel_label} 视频模型",
+                "category": "video",
+                "category_label": "视频模型",
+                "badge": "文/图/多参考视频",
+                "modes_supported": ["文生视频", "图生视频", "多参考图视频"],
+                "supports_images": True,
+                "min_images": 0,
+                "max_images": 4,
+                "image_hint": "不传图为文生视频，传 1 张为图生视频，多张为参考图视频",
+                "supports_aspect_ratio": True,
+                "aspect_ratios": ["16:9", "9:16", "1:1"],
+                "default_aspect_ratio": "16:9",
+                "supports_duration": True,
+                "durations": ["5", "8", "10"],
+                "default_duration": "5",
+                "requires_video_id": False,
+                "protocols": ["grok_media"],
+                "default_prompt": "海边日落，镜头缓缓拉远，电影级自然光影",
+            }
+        return {
+            "id": model_id,
+            "desc": desc or f"Grok {channel_label} 对话模型",
+            "category": "text",
+            "category_label": "文本模型",
+            "badge": "文本对话 + 流式",
+            "modes_supported": ["文本/代码对话", "多模态看图问答"],
+            "supports_images": True,
+            "min_images": 0,
+            "max_images": 4,
+            "image_hint": "可选上传图片进行看图问答",
+            "aspect_ratios": [],
+            "durations": [],
+            "supports_temperature": True,
+            "requires_video_id": False,
+            "protocols": ["chat_completions"],
+            "default_prompt": "请用一句话回复 TEST_OK。",
+        }
+
     # 2. Muse2API
     if service_id == "muse2api":
         if "image" in mid:
@@ -402,6 +510,10 @@ def _enrich_capability_profile(service_id: str, model_id: str, meta: dict[str, A
         tags.append("免积分")
         cost_type = "free_quota"
         cost_label = "免积分（账号配额）"
+    elif service_id == "grok2api":
+        tags.append("Grok订阅")
+        cost_type = "account_quota"
+        cost_label = "Grok 订阅配额（未实测费用前不视为免费）"
     else:
         cost_type = "unknown"
         cost_label = "未知"
@@ -661,29 +773,39 @@ def list_service_models(
                 raw_models = [dict(x) for x in cached[1]]
 
     if not raw_models:
-        key = get_api_key(service_id)
-        headers = {"Authorization": f"Bearer {key}"} if key else {}
-        conn: http.client.HTTPConnection | None = None
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", int(svc["port"]), timeout=4)
-            conn.request("GET", "/v1/models", headers=headers)
-            resp = conn.getresponse()
-            if resp.status >= 400:
-                raise RuntimeError(f"HTTP {resp.status}")
-            data = json.loads(resp.read().decode("utf-8", "replace"))
-            for m in data.get("data") or []:
-                if m.get("id"):
-                    raw_models.append({"id": m["id"], "desc": m.get("description") or ""})
+        if service_id == "grok2api":
+            from core import grok_adapter
+
+            raw_models = grok_adapter.list_models(int(svc["port"]), get_api_key(service_id))
             if raw_models:
                 with _MODELS_CACHE_LOCK:
                     _MODELS_CACHE[service_id] = (time.monotonic(), [dict(x) for x in raw_models])
-        except Exception:
-            def_m = svc.get("default_test_model", "")
-            if def_m:
-                raw_models.append({"id": def_m, "desc": "默认模型"})
-        finally:
-            if conn is not None:
-                conn.close()
+            else:
+                raw_models = []
+        else:
+            key = get_api_key(service_id)
+            headers = {"Authorization": f"Bearer {key}"} if key else {}
+            conn: http.client.HTTPConnection | None = None
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", int(svc["port"]), timeout=4)
+                conn.request("GET", "/v1/models", headers=headers)
+                resp = conn.getresponse()
+                if resp.status >= 400:
+                    raise RuntimeError(f"HTTP {resp.status}")
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+                for m in data.get("data") or []:
+                    if m.get("id"):
+                        raw_models.append({"id": m["id"], "desc": m.get("description") or ""})
+                if raw_models:
+                    with _MODELS_CACHE_LOCK:
+                        _MODELS_CACHE[service_id] = (time.monotonic(), [dict(x) for x in raw_models])
+            except Exception:
+                def_m = svc.get("default_test_model", "")
+                if def_m:
+                    raw_models.append({"id": def_m, "desc": "默认模型"})
+            finally:
+                if conn is not None:
+                    conn.close()
 
     enriched = [classify_model_meta(service_id, m["id"], m["desc"]) for m in raw_models]
     health = model_health.read()
@@ -701,5 +823,9 @@ def list_service_models(
         "ok": True,
         "models": enriched,
         "counts": counts,
-        "default_model": svc.get("default_test_model") or (enriched[0]["id"] if enriched else ""),
+        "default_model": (
+            (enriched[0]["id"] if enriched else "")
+            if service_id == "grok2api"
+            else (svc.get("default_test_model") or (enriched[0]["id"] if enriched else ""))
+        ),
     }

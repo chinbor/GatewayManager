@@ -8,7 +8,8 @@
 2. 账号托管：按 5 个网关展示同步结果 / 上次成功 / 下次可重试时间、局部失败仅重试失败项；
 3. Colab 算力：明确区分授权正常 / 空闲 / 运行中、释放前弹确认框标明会话数和影响、默认焦点在取消、
    Esc 仅关最上层确认框且不发释放请求、点击确认后才释放；
-4. 深浅双主题 + 1100×660 视口无横向溢出 + 焦点环可见。
+4. 深浅双主题 + 1100×660 视口无横向溢出 + 焦点环可见；
+5. Grok 多账号托管：管理员登录/退出、Build 设备登录短码与轮询取消/过期、默认 Web 逐条导入 SSO、额度刷新与停启，且不回显密码或 SSO。
 """
 from __future__ import annotations
 
@@ -26,6 +27,9 @@ BASE_DIR = Path(__file__).resolve().parents[2]
 UI_DIR = BASE_DIR / "ui"
 FAKE_ACCESS_KEY = "test-fake-access-key-202612"
 FAKE_EMAIL = "demo-user@example.com"
+FAKE_GROK_PASSWORD = "fake-grok-admin-pass-e2e"
+FAKE_GROK_SSO = "fake-grok-sso-value-must-not-render"
+FAKE_GROK_SSO_2 = "fake-grok-sso-second-line-must-not-render"
 
 
 class _MockAccessState:
@@ -41,7 +45,45 @@ class _MockAccessState:
         self.colab_stop_calls: list[dict] = []
         self.colab_active_sessions = 2
         self.colab_authenticated = True
+        self.grok_logged_in = False
+        self.grok_login_calls = 0
+        self.grok_import_providers: list[str] = []
+        self.grok_device_polls = 0
+        self.grok_device_mode = "succeed"  # succeed | expire
+        self.grok_actions: list[str] = []
+        self._init_grok_accounts()
         self._init_account_sync_state()
+
+    def _init_grok_accounts(self) -> None:
+        self.grok_accounts = [
+            {
+                "id": "grok-web-1",
+                "label": "web-user-***",
+                "provider": "web",
+                "status": "ok",
+                "enabled": True,
+                "quota": "剩 18 次",
+                "needs_reauth": False,
+            },
+            {
+                "id": "grok-build-1",
+                "label": "build-user-***",
+                "provider": "build",
+                "status": "ok",
+                "enabled": True,
+                "quota": "Build 可用",
+                "needs_reauth": False,
+            },
+            {
+                "id": "grok-console-1",
+                "label": "console-user-***",
+                "provider": "console",
+                "status": "expired",
+                "enabled": False,
+                "quota": "0",
+                "needs_reauth": True,
+            },
+        ]
 
     def _init_account_sync_state(self) -> None:
         now = int(time.time())
@@ -236,7 +278,7 @@ def _build_handler(state: _MockAccessState):
                 raw = (UI_DIR / "index.html").read_text(encoding="utf-8")
                 self._send_bytes(200, raw.encode("utf-8"), "text/html; charset=utf-8")
                 return
-            if path in ("/style.css", "/app.js", "/history.css", "/history.js", "/access.css", "/access.js", "/model_details.css", "/model_details.js"):
+            if path in ("/style.css", "/app.js", "/history.css", "/history.js", "/access.css", "/access.js", "/model_details.css", "/model_details.js", "/ops.js"):
                 mime = "text/css" if path.endswith(".css") else "application/javascript"
                 self._send_bytes(200, (UI_DIR / path[1:]).read_bytes(), mime + "; charset=utf-8")
                 return
@@ -332,6 +374,116 @@ def _build_handler(state: _MockAccessState):
                     "state": state.build_account_sync_payload(),
                     "status": state.build_status_payload(),
                 })
+                return
+
+            if path.startswith("/api/grok-accounts/"):
+                action = path.rsplit("/", 1)[-1]
+                with state.lock:
+                    state.grok_actions.append(action)
+                    if action == "login":
+                        state.grok_login_calls += 1
+                        if str(payload.get("password") or "") != FAKE_GROK_PASSWORD:
+                            self._send_json(200, {"ok": False, "error": "管理员密码不正确"})
+                            return
+                        state.grok_logged_in = True
+                        self._send_json(200, {"ok": True})
+                        return
+                    if action == "logout":
+                        state.grok_logged_in = False
+                        self._send_json(200, {"ok": True})
+                        return
+                    if action == "list" and payload.get("auto_login") is True:
+                        state.grok_logged_in = True
+                    if not state.grok_logged_in:
+                        self._send_json(401, {"ok": False, "error": "unauthorized"})
+                        return
+                    if action == "list":
+                        self._send_json(200, {
+                            "ok": True,
+                            "accounts": [dict(a) for a in state.grok_accounts],
+                            "channels": ["Web"],
+                            "build_enabled": False,
+                        })
+                        return
+                    if action == "enable-build":
+                        self._send_json(200, {"ok": True, "channels": ["Web", "Build"], "build_enabled": True})
+                        return
+                    if action == "web-login-start":
+                        self._send_json(200, {"ok": True, "session_id": "web-sess-e2e", "status": "pending"})
+                        return
+                    if action == "web-login-poll":
+                        self._send_json(200, {"ok": True, "status": "pending"})
+                        return
+                    if action == "web-login-cancel":
+                        self._send_json(200, {"ok": True, "status": "cancelled"})
+                        return
+                    if action == "device-start":
+                        state.grok_device_polls = 0
+                        self._send_json(200, {
+                            "ok": True,
+                            "session_id": "sess-e2e-1",
+                            "user_code": "WDJB-MJHT",
+                            "verification_url": "https://accounts.x.ai/oauth2/device",
+                            "interval": 1,
+                        })
+                        return
+                    if action == "device-poll":
+                        state.grok_device_polls += 1
+                        if state.grok_device_mode == "expire":
+                            self._send_json(200, {"ok": True, "status": "expired"})
+                            return
+                        if state.grok_device_polls < 2:
+                            self._send_json(200, {"ok": True, "status": "pending"})
+                            return
+                        if not any(a["id"] == "grok-build-2" for a in state.grok_accounts):
+                            state.grok_accounts.append({
+                                "id": "grok-build-2",
+                                "label": "build-new-***",
+                                "provider": "build",
+                                "status": "ok",
+                                "enabled": True,
+                                "quota": "Build 新账号",
+                                "needs_reauth": False,
+                            })
+                        self._send_json(200, {"ok": True, "status": "succeeded"})
+                        return
+                    if action == "import":
+                        provider = str(payload.get("provider") or "")
+                        sso = str(payload.get("sso") or "")
+                        state.grok_import_providers.append(provider)
+                        if provider not in ("web", "console") or not sso:
+                            self._send_json(200, {"ok": False, "error": "导入参数无效"})
+                            return
+                        new_id = f"grok-{provider}-{len(state.grok_accounts) + 1}"
+                        state.grok_accounts.append({
+                            "id": new_id,
+                            "label": f"{provider}-imported-***",
+                            "provider": provider,
+                            "status": "ok",
+                            "enabled": True,
+                            "quota": "新导入",
+                            "needs_reauth": False,
+                        })
+                        self._send_json(200, {"ok": True})
+                        return
+                    if action == "toggle":
+                        acc_id = str(payload.get("id") or "")
+                        enabled = bool(payload.get("enabled"))
+                        for acc in state.grok_accounts:
+                            if acc["id"] == acc_id:
+                                acc["enabled"] = enabled
+                        self._send_json(200, {"ok": True})
+                        return
+                    if action == "refresh":
+                        acc_id = str(payload.get("id") or "")
+                        for acc in state.grok_accounts:
+                            if acc["id"] == acc_id:
+                                acc["quota"] = "已刷新额度" if acc["provider"] != "build" else "凭据已刷新"
+                                acc["needs_reauth"] = False
+                                acc["status"] = "ok"
+                        self._send_json(200, {"ok": True})
+                        return
+                self._send_json(200, {"ok": False, "error": "unknown grok action"})
                 return
 
             if path == "/api/colab/stop-all":
@@ -532,6 +684,62 @@ class AccessUiPlaywrightE2ETests(unittest.TestCase):
         finally:
             ctx.close()
 
+    def test_05_grok_multi_account_hosting_with_fake_backend(self) -> None:
+        self.state.grok_logged_in = False
+        self.state.grok_login_calls = 0
+        self.state.grok_import_providers = []
+        self.state.grok_device_polls = 0
+        self.state.grok_device_mode = "succeed"
+        self.state.grok_actions = []
+        self.state._init_grok_accounts()
+        ctx, page = self._new_page()
+        try:
+            page.click("#btnAccountSyncTop")
+            page.wait_for_selector("#accountSyncModal.show")
+            page.wait_for_selector("#googleAccountPanel")
+            self.assertTrue(page.locator("#googleAccountPanel").is_visible())
+            self.assertFalse(page.locator("#grokAccountPanel").is_visible())
+
+            page.click("#accountTabGrok")
+            page.wait_for_selector("#grokAccountPanel")
+            self.assertTrue(page.locator("#grokAccountPanel").is_visible())
+            self.assertFalse(page.locator("#googleAccountPanel").is_visible())
+            page.wait_for_selector("#grokAuthedBox")
+            self.assertFalse(page.locator("#grokLoginBox").is_visible())
+            self.assertFalse(page.locator("#grokAdminPassword").is_visible())
+            page.wait_for_selector("[data-grok-account-id='grok-web-1']")
+            self.assertEqual(page.locator("#grokAdminPassword").input_value(), "")
+            panel_text = page.locator("#grokAccountPanel").inner_text()
+            self.assertNotIn(FAKE_GROK_PASSWORD, panel_text)
+            self.assertIn("web-user-***", panel_text)
+            self.assertIn("Web", panel_text)
+            self.assertIn("Build", panel_text)
+            self.assertNotIn("手动导入", panel_text)
+            self.assertNotIn("设备登录", panel_text)
+            self.assertEqual(page.locator("#btnGrokDeviceStart").count(), 0)
+            self.assertIn("添加账号", panel_text)
+
+            page.locator("[data-grok-account-id='grok-web-1'] [data-pg-grok-action='web-login-start']").click()
+            page.wait_for_selector("#grokWebLoginBox")
+            page.click("#btnGrokWebLoginCancel")
+            page.wait_for_function("() => document.getElementById('grokWebLoginBox').hidden === true")
+
+            page.locator("[data-grok-account-id='grok-web-1'] [data-pg-grok-action='toggle']").click()
+            page.wait_for_function(
+                "() => document.querySelector('[data-grok-account-id=\"grok-web-1\"]').getAttribute('data-grok-enabled') === '0'"
+            )
+            page.locator("[data-grok-account-id='grok-build-1'] [data-pg-grok-action='refresh']").click()
+            page.wait_for_function(
+                "() => document.querySelector('[data-grok-account-id=\"grok-build-1\"]').innerText.includes('刷新')"
+            )
+
+            page.click("#btnGrokLogout")
+            page.wait_for_selector("#grokAuthedBox")
+            self.assertFalse(page.locator("#grokAdminPassword").is_visible())
+            self.assertNotIn(FAKE_GROK_PASSWORD, page.locator("#accountSyncModal").inner_text())
+        finally:
+            ctx.close()
+
     def test_04_themes_focus_and_1100x660_no_overflow(self) -> None:
         self.state._init_account_sync_state()
         self.state.colab_authenticated = True
@@ -545,6 +753,17 @@ class AccessUiPlaywrightE2ETests(unittest.TestCase):
                 page.click("#btnAccountSyncTop")
                 page.wait_for_selector("#accountSyncModal.show")
                 page.wait_for_selector(".pg-acc-card")
+                page.click("#accountTabGrok")
+                page.wait_for_selector("#grokAccountPanel")
+                grok_ok = page.evaluate(
+                    """() => {
+                      const body = document.querySelector('#accountSyncModal .modal-body');
+                      return body.scrollWidth <= body.clientWidth + 2;
+                    }"""
+                )
+                self.assertTrue(grok_ok, f"{theme} 主题下 Grok 账号面板存在横向溢出")
+                page.click("#accountTabGoogle")
+                page.wait_for_selector("#googleAccountPanel")
                 acc_ok = page.evaluate(
                     """() => {
                       const body = document.querySelector('#accountSyncModal .modal-body');

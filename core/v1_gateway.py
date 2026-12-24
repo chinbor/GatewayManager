@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""/v1 统一聚合层：把 5 个 2API 网关聚合成一组 OpenAI 风格端点。
+"""/v1 统一聚合层：把内置 2API 网关聚合成一组 OpenAI 风格端点。
 
 端点（由 app.py 的 ManagerRequestHandler 挂载）：
 - GET  /v1/models               聚合全部网关模型（OpenAI list 格式）
@@ -1524,6 +1524,12 @@ def _upstream_chat_passthrough(
     timeout: float = 180.0,
 ) -> dict[str, Any]:
     """透明代理 OpenAI /v1/chat/completions：保留完整 messages/tools/参数，支持真流式 SSE。"""
+    if service_id == "grok2api":
+        from core.grok_adapter import qualify_model
+        try:
+            model_id = qualify_model(model_id)
+        except ValueError as exc:
+            return {"ok": False, "retryable": False, "status": 400, "error": str(exc)}
     fwd = dict(payload)
     fwd["model"] = model_id
     is_stream = bool(fwd.get("stream"))
@@ -2526,6 +2532,18 @@ def audio_transcriptions(
         port = _svc_port(services, service_id)
         if port is None:
             continue
+        if service_id == "grok2api":
+            from core import grok_adapter
+
+            grok_res = grok_adapter.transcribe(port, get_api_key(service_id), audio_bytes, mime, model, prompt)
+            if grok_res.get("ok"):
+                record_metric("/v1/audio/transcriptions", service_id, model, True, 200, (time.monotonic() - t0) * 1000, failover=idx > 0)
+                return {"status": 200, "body": {"text": grok_res.get("text") or "", "gateway": {"service": service_id, "model": model}}}
+            last_err = str(grok_res.get("error") or "音频转写失败")
+            if idx + 1 < len(candidates):
+                continue
+            record_metric("/v1/audio/transcriptions", service_id, model, False, int(grok_res.get("status") or 502), (time.monotonic() - t0) * 1000, failover=idx > 0, error=last_err)
+            return {"status": int(grok_res.get("status") or 502), "body": _error_body(last_err)}
         chat_payload = {
             "model": model,
             "messages": [

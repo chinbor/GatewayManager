@@ -159,6 +159,24 @@ def _run_model_test(
         protocol = (meta.get("protocols") or ["chat_completions"])[0]
 
     try:
+        if service_id == "grok2api" or protocol == "grok_media":
+            from core import grok_adapter
+
+            if not key:
+                return {"ok": False, "error": "Grok 未配置 PRISMGATE_GROK_API_KEY，默认禁用"}
+            try:
+                qualified = grok_adapter.qualify_model(model)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            published = {item["id"] for item in grok_adapter.list_models(port, key)}
+            if qualified not in published:
+                probe = grok_adapter.probe_account(port)
+                detail = str(probe.get("detail") or probe.get("summary") or "当前没有可调用的 Grok 模型")
+                return {"ok": False, "error": f"Grok 模型不可调用：{detail}"}
+            payload = dict(payload)
+            payload["model"] = qualified
+            return grok_adapter.run_model(payload, port, key, check_active=active_check.get())
+
         if protocol == "gemini_native":
             path = f"/v1beta/models/{urllib.parse.quote(model)}:generateContent"
             headers = {"Content-Type": "application/json"}

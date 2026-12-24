@@ -82,6 +82,71 @@ def _pick_free_port() -> int:
         return int(s.getsockname()[1])
 
 
+def _normalize_profile_path(path: str) -> str:
+    return os.path.normcase(os.path.abspath(str(path or "").strip().strip('"')))
+
+
+def _chrome_command_lines() -> list[str]:
+    """读取本机 Chrome / Edge 命令行，用于发现仍占用独立 Profile 的浏览器。"""
+    lines: list[str] = []
+    try:
+        if os.name == "nt":
+            raw = subprocess.check_output(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='msedge.exe'\" | ForEach-Object { $_.CommandLine }",
+                ],
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=8,
+            )
+            lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+        else:
+            raw = subprocess.check_output(["ps", "-eo", "args="], text=True, errors="replace", timeout=8)
+            lines = [ln.strip() for ln in raw.splitlines() if "chrome" in ln or "msedge" in ln]
+    except Exception:
+        return []
+    return lines
+
+
+def _command_flag_value(command_line: str, flag: str) -> str:
+    marker = flag + "="
+    if marker not in command_line:
+        return ""
+    rest = command_line.split(marker, 1)[1]
+    if rest.startswith('"'):
+        end = rest.find('"', 1)
+        return rest[1:end] if end > 0 else rest[1:]
+    # Chrome 也可能把整个参数写成 "--user-data-dir=D:\path with spaces"
+    cuts = [i for i in (rest.find('"'), rest.find(" --")) if i >= 0]
+    if cuts:
+        rest = rest[: min(cuts)]
+    return rest.strip().strip('"')
+
+
+def find_profile_browser(profile_dir: str, command_lines: list[str] | None = None) -> tuple[bool, int]:
+    """若该独立 Profile 已被 Chrome 占用，返回 (True, 调试端口)。没有调试端口时端口为 0。"""
+    want = _normalize_profile_path(profile_dir)
+    if not want:
+        return False, 0
+    for line in command_lines if command_lines is not None else _chrome_command_lines():
+        if "--type=" in line:
+            continue
+        raw_dir = _command_flag_value(line, "--user-data-dir")
+        if not raw_dir or _normalize_profile_path(raw_dir) != want:
+            continue
+        port_txt = _command_flag_value(line, "--remote-debugging-port")
+        try:
+            port = int(port_txt) if port_txt else 0
+        except ValueError:
+            port = 0
+        return True, port
+    return False, 0
+
+
 # ==================== 轻量 RFC6455 CDP 客户端（纯标准库） ====================
 
 
@@ -350,6 +415,60 @@ def _filter_flow2api_cookies(cookies: list[dict[str, Any]]) -> list[dict[str, An
         ):
             kept.append(c)
     return kept
+
+
+def _has_flowmusic_session_cookie(cookies: list[dict[str, Any]] | None) -> bool:
+    return any(str(c.get("name", "")).startswith("sb-sb-auth-token.") for c in (cookies or []))
+
+
+def _collect_flowmusic_cookies_headed_offscreen(chrome: str, profile_dir: str, proxy: str = "") -> list[dict[str, Any]]:
+    """无头模式经常完不成 FlowMusic 的 Google 静默登录，改用屏幕外有头窗口补采会话 Cookie。"""
+    port = _pick_free_port()
+    cmd = [
+        chrome,
+        f"--user-data-dir={profile_dir}",
+        f"--remote-debugging-port={port}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-background-mode",
+        "--window-position=-2400,-2400",
+        "--window-size=1200,900",
+        FLOWMUSIC_URL,
+    ]
+    if proxy:
+        cmd.insert(-1, f"--proxy-server={proxy}")
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        _wait_cdp_ws_url(port, timeout=15.0, proc=proc)
+        time.sleep(4.0)
+        return _wait_flowmusic_session_cookies(port, timeout=18.0)
+    finally:
+        try:
+            _cdp_close_browser(port)
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=4)
+        except Exception:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+
+def _wait_flowmusic_session_cookies(port: int, timeout: float = 18.0) -> list[dict[str, Any]]:
+    """无头打开 flowmusic.app 后轮询，直到采到 sb-sb-auth-token 或超时。"""
+    deadline = time.time() + max(1.0, timeout)
+    latest: list[dict[str, Any]] = []
+    while True:
+        latest = _normalize_chrome_cookies(_cdp_collect_cookies(port))
+        if _has_flowmusic_session_cookie(latest) or time.time() >= deadline:
+            return latest
+        time.sleep(1.5)
 
 
 def _filter_flowmusic_cookies(cookies: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1111,13 +1230,15 @@ class AccountSyncManager:
             except Exception:
                 res_obj = {}
             if isinstance(res_obj, dict) and (res_obj.get("error") or res_obj.get("success") is False):
-                return False, f"FlowMusic2API 协议续签失败: {res_obj.get('error') or res_obj.get('message') or body_txt[:120]}"
+                return False, f"FlowMusic2API 协议续签失败: {res_obj.get('error') or res_obj.get('detail') or res_obj.get('message') or body_txt[:120]}"
             try:
                 self._open_with_admin_proxy_retry(
                     "flowmusic2api", f"/api/tokens/{tid}/refresh-credits", headers, opener, method="POST", data=b"{}", timeout=15.0
                 )
             except Exception:
                 pass
+            if not self._is_flowmusic_account_healthy(email):
+                return False, f"FlowMusic2API 协议续签后账号仍未恢复 ({email})"
             return True, f"FlowMusic2API: 后台协议续签成功 ({email})"
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="replace")[:160]
@@ -1189,6 +1310,8 @@ class AccountSyncManager:
                         )
                     except Exception:
                         pass
+            if not self._is_flowmusic_account_healthy(email):
+                return False, f"FlowMusic2API: Cookie 已写入但账号仍未恢复 ({email})"
             act = "已更新" if existing_id is not None else "已新增"
             return True, f"FlowMusic2API: {act}并刷新 ({email})"
         except urllib.error.HTTPError as e:
@@ -1704,6 +1827,13 @@ class AccountSyncManager:
             vids_editor_url = ""
             if need_profile_cookies:
                 try:
+                    if not alive:
+                        # 管家重启后内存记录会丢，但独立 Profile 的 Chrome 可能还开着并持有最新会话。
+                        profile_running, profile_port = find_profile_browser(pdir)
+                        if profile_running and profile_port > 0 and _is_cdp_port_ready(profile_port):
+                            alive, headed_port = True, profile_port
+                        elif profile_running:
+                            raise RuntimeError("独立浏览器仍在运行且无法接入调试端口，已跳过以免重复启动冲突")
                     if alive:
                         raw_cookies = _cdp_collect_cookies(headed_port)
                         cookies = _normalize_chrome_cookies(raw_cookies)
@@ -1757,10 +1887,16 @@ class AccountSyncManager:
                             _cdp_open_tabs(port, urls[1:])
                         # 等待页面脚本完成静默 Cookie / 会话续签
                         time.sleep(6.0)
+                        if sync_fm:
+                            cookies = _wait_flowmusic_session_cookies(port, timeout=18.0)
+                        else:
+                            raw_cookies = _cdp_collect_cookies(port)
+                            cookies = _normalize_chrome_cookies(raw_cookies)
                         if sync_vids:
                             vids_editor_url = _cdp_find_vids_editor_url(port, auto_create=not self._vids_account_exists(key))
-                        raw_cookies = _cdp_collect_cookies(port)
-                        cookies = _normalize_chrome_cookies(raw_cookies)
+                        if cookies is None:
+                            raw_cookies = _cdp_collect_cookies(port)
+                            cookies = _normalize_chrome_cookies(raw_cookies)
                     elif sync_f2 or sync_fm or sync_vids:
                         msg = f"{key} 尚未建立独立环境，请先点「登录」完成首次人工登录"
                         for pending_t in planned_targets:
@@ -1808,6 +1944,14 @@ class AccountSyncManager:
                                     temp_proc.kill()
                                 except Exception:
                                     pass
+
+            if sync_fm and not _has_flowmusic_session_cookie(cookies):
+                try:
+                    headed_cookies = _collect_flowmusic_cookies_headed_offscreen(chrome, pdir, proxy)
+                    if _has_flowmusic_session_cookie(headed_cookies):
+                        cookies = headed_cookies
+                except Exception as e:
+                    self._emit_event(f"FlowMusic 屏幕外补采 Cookie 失败: {e}", "WARN")
 
             if sync_ai:
                 ok_ai, msg_ai = self._push_to_aistudio2api(key, cookies, proxy)

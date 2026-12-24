@@ -2,7 +2,9 @@
 """
 统一后台凭据管理与本机免密自动登录代理。
 
-支持 5 个网关：
+支持 7 个网关：
+- Grok2API (:8010): 本机管理员 SQLite bcrypt，独立于订阅账号和客户端密钥
+- Vids2API (:8687): 本机免密代理 (:18993)
 - AIStudio2API (:2048): .env (ADMIN_AUTH_ENABLED / ADMIN_USERNAME / ADMIN_PASSWORD)
 - Gemini2API   (:8007): .env (ADMIN_AUTH_ENABLED / ADMIN_USERNAME / ADMIN_PASSWORD)
 - FlowMusic2API(:8008): SQLite admin_config (bcrypt) + .env + 本机免密代理 (:18992)
@@ -165,6 +167,83 @@ def _mask_secret(val: str) -> str:
 # ==================== 状态读取 ====================
 
 
+def _grok_db(workspace_dir):
+    return gateway_path(workspace_dir, "Grok2API", "data", "backend.db")
+
+
+def _grok_admin(conn):
+    rows = conn.execute("SELECT id, username, password_hash FROM admins LIMIT 2").fetchall()
+    if len(rows) != 1:
+        raise ValueError("Grok2API 管理员记录不唯一，未同步")
+    return rows[0]
+
+
+def grok_admin_state(workspace_dir, cfg):
+    db = _grok_db(workspace_dir)
+    row = {"id": "grok2api", "name": "Grok2API", "username": cfg.get("username") or "admin",
+           "mode": "首次启动后同步", "auth_enabled": True, "has_password": False, "synced": False}
+    if not os.path.isfile(db):
+        return row
+    try:
+        conn = sqlite3.connect(db, timeout=2)
+        try:
+            _, name, stored = _grok_admin(conn)
+        finally:
+            conn.close()
+        pwd = cfg.get("password") or ""
+        synced = bool(bcrypt and pwd and name == row["username"] and bcrypt.checkpw(pwd.encode(), stored.encode()))
+        row.update(username=name, has_password=bool(stored), synced=synced,
+                   mode=("统一凭据 · 托管免登录" if cfg.get("auto_login_enabled", True) else "统一凭据登录")
+                   if synced else "待同步统一凭据")
+    except (sqlite3.Error, ValueError):
+        row["mode"] = "无法核对后台凭据"
+    return row
+
+
+def sync_grok_admin(workspace_dir, cfg, previous="", current=""):
+    """只更新本机单管理员记录，验证原密码后在同一事务撤销旧管理会话。"""
+    db = _grok_db(workspace_dir)
+    password = str(cfg.get("password") or "")
+    name = str(cfg.get("username") or "admin").strip() or "admin"
+    if not password or not os.path.isfile(db):
+        return False
+    if bcrypt is None:
+        raise ValueError("缺少 bcrypt，无法同步 Grok2API")
+    target = password.encode()
+    if not 8 <= len(target) <= 72:
+        raise ValueError("Grok2API 要求统一密码的 UTF-8 长度为 8 至 72 字节")
+    conn = sqlite3.connect(db, timeout=4)
+    try:
+        admin_id, old_name, stored = _grok_admin(conn)
+        matches = bcrypt.checkpw(target, stored.encode())
+        if matches and old_name == name:
+            return False
+        candidates = [current, previous]
+        if not matches and old_name == "admin":
+            # 仅识别随包启动脚本生成的初始密码，不修改配置中的加密密钥。
+            try:
+                with open(os.path.join(os.path.dirname(db), "config.yaml"), encoding="utf-8-sig") as f:
+                    seed = re.search(r'(?m)^bootstrapAdmin:\n  username: "admin"\n  password: "([^"]+)"', f.read())
+                if seed:
+                    candidates.append(seed[1])
+            except OSError:
+                pass
+        if not matches and not any(p and p != password and len(p.encode()) <= 72 and
+                                   bcrypt.checkpw(p.encode(), stored.encode()) for p in candidates):
+            raise ValueError("Grok2API 已单独改密，请填写当前 Grok 后台密码后重新同步")
+        new_hash = stored if matches else bcrypt.hashpw(target, bcrypt.gensalt(rounds=10)).decode()
+        with conn:
+            changed = conn.execute(
+                "UPDATE admins SET username=?,password_hash=?,updated_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND username=? AND password_hash=?", (name, new_hash, admin_id, old_name, stored))
+            if changed.rowcount != 1:
+                raise ValueError("Grok2API 管理员信息已变化，请重新保存")
+            conn.execute("DELETE FROM admin_sessions WHERE admin_id=?", (admin_id,))
+        return True
+    finally:
+        conn.close()
+
+
 def get_admin_auth_state(workspace_dir: str, settings: dict[str, Any]) -> dict[str, Any]:
     cfg = settings.get("admin_auth") or {}
     local_no_auth = bool(cfg.get("local_no_auth", True))
@@ -293,6 +372,7 @@ def get_admin_auth_state(workspace_dir: str, settings: dict[str, Any]) -> dict[s
                 "auth_enabled": bool(mu_key),
                 "key_masked": _mask_secret(mu_key),
             },
+            grok_admin_state(workspace_dir, cfg),
         ],
     }
 
@@ -307,8 +387,9 @@ def apply_admin_auth_settings(
     restart_fn: Callable[[str], tuple[bool, str]] | None = None,
     proxy_manager: "AdminProxyManager | None" = None,
 ) -> tuple[bool, str, list[str]]:
-    """保存并同步 5 个网关的后台凭据与免登录策略。返回 (ok, summary, restarted_ids)。"""
+    """保存并同步后台凭据与免登录策略。返回 (ok, summary, restarted_ids)。"""
     cur = dict(settings.get("admin_auth") or {})
+    previous = str(cur.get("password") or "")
     username = str(payload.get("username") or cur.get("username") or "admin").strip() or "admin"
     new_password = str(payload.get("password") or "")
     local_no_auth = bool(payload.get("local_no_auth", cur.get("local_no_auth", True)))
@@ -320,10 +401,18 @@ def apply_admin_auth_settings(
         cur["password"] = new_password
     cur["local_no_auth"] = local_no_auth
     cur["auto_login_enabled"] = auto_login_enabled
+    try:
+        grok_changed = sync_grok_admin(workspace_dir, cur, previous, str(payload.get("grok_current_password") or ""))
+    except ValueError as exc:
+        return False, str(exc), []
+    except sqlite3.Error:
+        return False, "无法同步 Grok2API 管理员，请检查本机数据库", []
     settings["admin_auth"] = cur
 
     needs_restart: list[str] = []
     notes: list[str] = []
+    if grok_changed:
+        notes.append("Grok2API 已同步统一后台凭据")
 
     # 1 & 2. AIStudio2API & Gemini2API (.env)
     auth_enabled_str = "false" if local_no_auth else "true"
@@ -449,7 +538,7 @@ def apply_admin_auth_settings(
 
     parts = ["后台凭据与免登录设置已保存"]
     if new_password:
-        parts.append("已同步更新 5 个后台密码")
+        parts.append("已同步更新后台密码")
     if local_no_auth:
         parts.append("AIStudio/Gemini 已设为本机免登录")
     else:

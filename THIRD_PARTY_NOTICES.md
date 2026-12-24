@@ -9,5 +9,6 @@
 | `gateways/FlowMusic2API` | FlowMusic2API | https://github.com/genz27/FlowMusic2API |
 | `gateways/Flow2API` | flow2api | https://github.com/TheSmallHanCat/flow2api |
 | `gateways/muse2api` | muse2api | https://github.com/czg86389-hub/muse2api |
+| `gateways/Grok2API` | Grok2API v3.2.0（MIT，构建时获取） | https://github.com/chenyme/grok2api/tree/v3.2.0 |
 
 各子项目的原始 `LICENSE` 文件保留在对应子目录中。使用与二次分发请遵守各上游项目对应的开源协议与相关服务条款。

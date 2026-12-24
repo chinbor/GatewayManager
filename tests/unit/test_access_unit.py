@@ -250,13 +250,16 @@ class FakeElement {
     this.disabled = false;
     this.value = '';
     this.checked = false;
+    this.hidden = false;
+    this.href = '';
     this.listeners = {};
   }
+  removeAttribute(k) { delete this.attributes[k]; if (k === 'href') this.href = ''; }
   set innerHTML(val) {
     this._innerHTML = String(val ?? '');
   }
   get innerHTML() { return this._innerHTML; }
-  setAttribute(k, v) { this.attributes[k] = String(v); }
+  setAttribute(k, v) { this.attributes[k] = String(v); if (k === 'href') this.href = String(v); }
   getAttribute(k) { return this.attributes[k] ?? null; }
   appendChild(child) {
     child.parentNode = this;
@@ -317,6 +320,43 @@ function createHarness(initialStorage = {}) {
   reg('accountSyncModal');
   reg('accountSyncList');
   reg('btnSyncAllAccounts', 'button');
+  reg('accountHostTabs');
+  reg('accountTabGoogle', 'button');
+  reg('accountTabGrok', 'button');
+  reg('googleAccountPanel');
+  const grokPanel = reg('grokAccountPanel');
+  grokPanel.hidden = true;
+  reg('grokLoginBox');
+  const grokLoading = reg('grokLoadingBox');
+  grokLoading.hidden = true;
+  reg('grokLoginHint');
+  const grokLoginFail = reg('grokLoginFail');
+  grokLoginFail.hidden = true;
+  reg('grokLoginFailText');
+  const grokAuthed = reg('grokAuthedBox');
+  grokAuthed.hidden = true;
+  reg('grokAdminPassword', 'input');
+  reg('btnGrokLogin', 'button');
+  reg('btnGrokLogout', 'button');
+  reg('btnGrokReload', 'button');
+  reg('grokChannelLabel');
+  reg('btnGrokEnableBuild', 'button');
+  reg('btnGrokWebLogin', 'button');
+  const grokWebLoginBox = reg('grokWebLoginBox');
+  grokWebLoginBox.hidden = true;
+  reg('grokWebLoginStatus');
+  reg('btnGrokDeviceStart', 'button');
+  const grokDeviceBox = reg('grokDeviceBox');
+  grokDeviceBox.hidden = true;
+  reg('grokDeviceCode');
+  reg('grokDeviceLink', 'a');
+  reg('grokDeviceStatus');
+  reg('btnGrokDeviceCancel', 'button');
+  const grokProvider = reg('grokImportProvider', 'select');
+  grokProvider.value = 'web';
+  reg('grokSsoInput', 'textarea');
+  reg('btnGrokImport', 'button');
+  reg('grokAccountList');
   const colabModal = reg('colabModal');
   const colabWrap = reg('colabMetricsWrap');
   colabWrap.appendChild(reg('colabCompactMetrics'));
@@ -357,6 +397,10 @@ function createHarness(initialStorage = {}) {
     JSON,
     Promise,
     Error,
+    URL,
+    encodeURIComponent,
+    setTimeout,
+    clearTimeout,
     document: doc,
     localStorage: {
       getItem(k) { return Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null; },
@@ -366,6 +410,8 @@ function createHarness(initialStorage = {}) {
     applyState() {},
     renderAccountSyncState() {},
     renderColabModal() {},
+    openAccountSyncModal() {},
+    closeModal() {},
     stopAllColabSessions() { throw new Error('original stopAllColabSessions must be intercepted by confirm'); },
     pollStatus() {},
     openTestModal(id, name) { testModalOpens.push({ id, name }); },
@@ -633,6 +679,145 @@ async function run() {
     assert(h.api.getState().releaseConfirmOpen === false, 'confirm closes after release');
   });
 
+  // 5. Grok 多账号：登录不回显密码、列表脱敏、设备登录校验外链、默认 Web 导入 SSO
+  await test('grok_multi_account_panel_login_device_import_and_secret_hygiene', async () => {
+    const h = createHarness();
+    const FAKE_PASSWORD = 'fake-grok-admin-pass-7788';
+    const FAKE_SSO = 'fake-sso-cookie-value-should-never-render';
+    const FAKE_SSO_2 = 'fake-sso-cookie-value-second-line';
+    const grokCalls = [];
+    let loggedIn = false;
+    let pollCount = 0;
+    const accounts = [
+      { id: 'acc-web-1', label: 'web-user-***', provider: 'web', status: 'ok', enabled: true, quota: '剩 12 次', needs_reauth: false, sso: FAKE_SSO },
+      { id: 'acc-build-1', label: '<img src=x onerror=alert(1)>', provider: 'build', status: 'ok', enabled: true, quota: 'Build 额度正常', needs_reauth: false },
+      { id: 'acc-console-1', label: 'console-***', provider: 'console', status: 'expired', enabled: false, quota: '0', needs_reauth: true },
+    ];
+
+    h.setFetch(async (url, opts) => {
+      grokCalls.push({ url, method: (opts && opts.method) || 'GET', body: opts && opts.body ? JSON.parse(opts.body) : {} });
+      if (url === '/api/grok-accounts/login') {
+        const body = JSON.parse(opts.body);
+        if (body.password !== FAKE_PASSWORD) {
+          return { ok: true, status: 200, json: async () => ({ ok: false, error: '密码错误 ' + body.password }) };
+        }
+        loggedIn = true;
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      if (url === '/api/grok-accounts/logout') {
+        loggedIn = false;
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      if (url === '/api/grok-accounts/list') {
+        const body = opts && opts.body ? JSON.parse(opts.body) : {};
+        if (!loggedIn && body.auto_login) loggedIn = true;
+        if (!loggedIn) return { ok: false, status: 401, json: async () => ({ ok: false, error: 'unauthorized' }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, accounts, channels: ['Web'], build_enabled: false }) };
+      }
+      if (url === '/api/grok-accounts/enable-build') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, channels: ['Web', 'Build'], build_enabled: true }) };
+      }
+      if (url === '/api/grok-accounts/web-login-start') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, session_id: 'web-sess-1', status: 'pending' }) };
+      }
+      if (url === '/api/grok-accounts/web-login-poll') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, status: 'pending' }) };
+      }
+      if (url === '/api/grok-accounts/web-login-cancel') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, status: 'cancelled' }) };
+      }
+      if (url === '/api/grok-accounts/device-start') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            session_id: 'sess-demo-1',
+            user_code: 'WDJB-MJHT',
+            verification_url: 'https://accounts.x.ai/oauth2/device',
+            interval: 5,
+          }),
+        };
+      }
+      if (url === '/api/grok-accounts/device-poll') {
+        pollCount += 1;
+        if (pollCount === 1) return { ok: true, status: 200, json: async () => ({ ok: true, status: 'pending' }) };
+        if (pollCount === 2) return { ok: true, status: 200, json: async () => ({ ok: true, status: 'expired' }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, status: 'succeeded' }) };
+      }
+      if (url === '/api/grok-accounts/import') {
+        const body = JSON.parse(opts.body);
+        accounts.push({
+          id: 'acc-imported-' + accounts.length,
+          label: body.provider + '-imported-***',
+          provider: body.provider,
+          status: 'ok',
+          enabled: true,
+          quota: '新导入',
+          needs_reauth: false,
+        });
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      if (url === '/api/grok-accounts/toggle' || url === '/api/grok-accounts/refresh') {
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      throw new Error('Unexpected fetch url: ' + url);
+    });
+
+    assert(h.api.sanitizeGrokVerificationUrl('javascript:alert(1)') === '', 'javascript url rejected');
+    assert(h.api.sanitizeGrokVerificationUrl('http://accounts.x.ai/oauth2/device') === '', 'http url rejected');
+    assert(h.api.sanitizeGrokVerificationUrl('https://evil.example/phish') === '', 'foreign host rejected');
+    assert(h.api.sanitizeGrokVerificationUrl('https://accounts.x.ai/oauth2/device').indexOf('https://accounts.x.ai/') === 0, 'official https url accepted');
+
+    await h.api.refreshGrokPanel(true);
+    assert(h.api.getState().grokLoggedIn === true, 'unified auto login opens grok panel');
+    assert(h.elements.get('grokLoginBox').hidden === true, 'password box stays hidden after unified login');
+    h.elements.get('grokAdminPassword').value = FAKE_PASSWORD;
+    await h.api.loginGrokAdmin();
+    assert(h.elements.get('grokAdminPassword').value === '', 'password input cleared after login');
+    assert(h.api.getState().grokLoggedIn === true, 'logged in after admin login');
+    const listHtml = h.elements.get('grokAccountList').innerHTML;
+    assert(listHtml.includes('web-user-***'), 'redacted web label rendered');
+    assert(listHtml.includes('&lt;img src=x onerror=alert(1)&gt;'), 'xss label escaped');
+    assert(!listHtml.includes(FAKE_SSO), 'backend sso field must never render');
+    assert(!listHtml.includes(FAKE_PASSWORD), 'password must never render');
+    assert(listHtml.includes('Web'), 'web channel badge shown');
+    assert(listHtml.includes('Build'), 'build channel badge shown');
+    assert(listHtml.includes('登录'), 'account card has login action');
+    assert(listHtml.includes('刷新'), 'account card has refresh action');
+    assert(!h.elements.get('grokAccountList').innerHTML.includes('手动导入'), 'sso paste UI removed');
+
+    await h.api.startGrokDeviceLogin();
+    assert(h.elements.get('grokDeviceCode').textContent === 'WDJB-MJHT', 'device short code shown');
+    assert(h.elements.get('grokDeviceLink').getAttribute('href') === 'https://accounts.x.ai/oauth2/device', 'safe verification url rendered');
+    await h.api.pollGrokDevice();
+    assert(h.api.getState().grokDevice && h.api.getState().grokDevice.userCode === 'WDJB-MJHT', 'pending keeps device session');
+    await h.api.pollGrokDevice();
+    assert(h.api.getState().grokDevice === null, 'expired clears device session');
+
+    pollCount = 2;
+    await h.api.startGrokDeviceLogin();
+    await h.api.pollGrokDevice();
+    assert(h.api.getState().grokDevice === null, 'succeeded clears device session');
+
+    await h.api.startGrokWebLogin('acc-web-1');
+    assert(grokCalls.some((c) => c.url === '/api/grok-accounts/web-login-start' && c.body.id === 'acc-web-1'), 'web login posts account id');
+    h.api.cancelGrokWebLogin({ silent: true });
+    const afterImportHtml = h.elements.get('grokAccountList').innerHTML + JSON.stringify(h.toasts);
+    assert(!afterImportHtml.includes(FAKE_SSO) && !afterImportHtml.includes(FAKE_SSO_2), 'sso never appears in DOM or toast');
+
+    await h.api.toggleGrokAccount('acc-web-1', false);
+    await h.api.refreshGrokAccount('acc-build-1');
+    assert(grokCalls.some((c) => c.url === '/api/grok-accounts/toggle' && c.body.id === 'acc-web-1' && c.body.enabled === false), 'toggle posts enabled flag');
+    assert(grokCalls.some((c) => c.url === '/api/grok-accounts/refresh' && c.body.id === 'acc-build-1'), 'refresh posts account id');
+
+    h.api.cancelGrokDeviceLogin({ silent: true });
+    await h.api.logoutGrokAdmin();
+    assert(h.api.getState().grokLoggedIn === false, 'logout clears grok session');
+    assert(h.api.getState().grokDevice === null, 'cancel/logout clears device polling');
+    assert(h.elements.get('grokAdminPassword').value === '', 'logout keeps password field empty');
+  });
+
   console.log(JSON.stringify({ ok: true, passed }));
 }
 
@@ -650,7 +835,7 @@ class AccessUiNodeBehaviorTests(unittest.TestCase):
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=20,
+            timeout=30,
             check=False,
         )
         self.assertEqual(
@@ -667,6 +852,7 @@ class AccessUiNodeBehaviorTests(unittest.TestCase):
                 "readonly_verify_three_items_and_zero_key_leak",
                 "account_sync_per_gateway_render_and_retry_failed_only",
                 "colab_tri_state_and_release_confirmation_guard",
+                "grok_multi_account_panel_login_device_import_and_secret_hygiene",
             },
         )
 

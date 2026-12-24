@@ -9,6 +9,20 @@ from scripts import daily_radar
 
 
 class DailyRadarTests(unittest.TestCase):
+    def test_gateway_coverage_and_pinned_grok_revision(self):
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        def read(relative):
+            with open(os.path.join(root, relative), encoding="utf-8") as handle:
+                return handle.read()
+
+        services = json.loads(read("config/services.json"))
+        sources = json.loads(read("config/radar-sources.json"))["upstream_repos"]
+        self.assertCountEqual([s["id"] for s in sources], [s["id"] for s in services])
+        grok = next(s for s in sources if s["id"] == "grok2api")
+        self.assertEqual(grok["repo"], "chenyme/grok2api")
+        self.assertIn(f"$revision = '{grok['synced_sha']}'", read("gateways/Grok2API/build.ps1"))
+        self.assertTrue({"backend/", "frontend/", "config.example.yaml"} <= set(grok["watch_paths"]))
+
     def test_high_signal_commit_detection(self):
         self.assertTrue(daily_radar._is_high_signal_commit("fix(image): resolve ogiZ0b lh3 via as29s"))
         self.assertTrue(daily_radar._is_high_signal_commit("feat: deprecate old model key"))
@@ -179,6 +193,22 @@ class DailyRadarTests(unittest.TestCase):
         self.assertEqual(len(res["issues"]), 101)
         self.assertEqual(len(res["issues"][0]["latest_comments"]), 1)
         self.assertIn("HTTP 502", res["issues"][0]["latest_comments"][0]["body_preview"])
+
+    def test_failed_fetch_is_not_reported_as_no_issues(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        snapshot = {"generated_at": now.isoformat(), "lookback_hours": 48, "upstreams": []}
+        with mock.patch.object(daily_radar, "_gh_api_get", side_effect=TimeoutError()):
+            snapshot["self"] = daily_radar.collect_self_issues("o/r", "radar/daily", since=now)
+        report = daily_radar.render_markdown_report(snapshot)
+        self.assertIn("抓取异常", report)
+        self.assertNotIn("暂无开放中的用户 Issue", report)
+        entries = [{"number": 1, "labels": [{"name": "radar/daily"}]},
+                   {"number": 2, "comments": 1, "updated_at": now.isoformat()}]
+        with mock.patch.object(daily_radar, "_gh_api_get", side_effect=[entries, TimeoutError()]):
+            snapshot["self"] = daily_radar.collect_self_issues(
+                "o/r", "radar/daily", since=now - dt.timedelta(hours=1))
+        self.assertEqual([i["number"] for i in snapshot["self"]["issues"]], [2])
+        self.assertIn("请单独核对 #2", daily_radar.render_markdown_report(snapshot))
 
     def test_render_markdown_respects_github_issue_size_limit(self):
         big_commits = [

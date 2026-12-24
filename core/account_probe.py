@@ -244,6 +244,8 @@ def count_model_accounts(
     per_model = gw_cap.get("model_account_counts")
     if isinstance(per_model, dict) and mid_low in per_model:
         return int(per_model[mid_low])
+    if service_id == "grok2api" and isinstance(per_model, dict):
+        return 0
 
     total = gw_cap.get("account_count")
     total_i = int(total) if isinstance(total, int) else None
@@ -486,6 +488,29 @@ def get_gateway_tier_capabilities(
         except Exception:
             pass
 
+    try:
+        from core.grok_adapter import account_summary, enabled_channels, is_configured
+
+        summary = account_summary(workspace_dir)
+        channels = enabled_channels()
+        by_channel = summary.get("by_channel") or {}
+        healthy_enabled = sum(int((by_channel.get(ch) or {}).get("healthy") or 0) for ch in channels)
+        callable_count = healthy_enabled if is_configured() else 0
+        caps["grok2api"] = {
+            "has_paid": False,
+            "has_pro": False,
+            "has_ultra": False,
+            "tiers": [],
+            "account_count": callable_count,
+            "total_account_count": int(summary.get("total") or 0),
+            "enabled_account_count": int(summary.get("enabled") or 0),
+            "healthy_account_count": int(summary.get("healthy") or 0),
+            "channel_account_counts": by_channel,
+            "model_account_counts": dict(summary.get("model_account_counts") or {}),
+        }
+    except Exception:
+        pass
+
     with _TIER_CAPS_LOCK:
         _TIER_CAPS_CACHE = (time.monotonic(), caps)
     return caps
@@ -686,6 +711,12 @@ def _probe_flowmusic2api(workspace_dir: str, now: float, google_tiers: dict[str,
         "bad_emails": bad_emails,
         "per_account": per_account,
     }
+
+
+def _probe_grok2api(workspace_dir: str, get_api_key: Callable[[str], str]) -> dict[str, Any]:
+    from core.grok_adapter import probe_account
+
+    return probe_account(8010, workspace_dir)
 
 
 def _probe_muse2api(workspace_dir: str, get_api_key: Callable[[str], str]) -> dict[str, str]:
@@ -1064,6 +1095,8 @@ def refresh_accounts_once(
                 account_cache[sid] = _probe_flowmusic2api(workspace_dir, now, google_tiers=google_tiers)
             elif sid == "muse2api":
                 account_cache[sid] = _probe_muse2api(workspace_dir, get_api_key)
+            elif sid == "grok2api":
+                account_cache[sid] = _probe_grok2api(workspace_dir, get_api_key)
             elif sid == "aistudio2api":
                 account_cache[sid] = _probe_aistudio2api(workspace_dir, now, google_tiers=google_tiers)
             elif sid == "vids2api":
@@ -1162,6 +1195,12 @@ def deep_inspect_accounts(
         notes.append(f"Muse({ok_cnt}/{len(accs)}就绪)")
     except Exception as exc:
         notes.append(f"Muse(离线:{type(exc).__name__})")
+
+    try:
+        grok = _probe_grok2api(workspace_dir, get_api_key)
+        notes.append(f"Grok({grok.get('summary') or grok.get('state')})")
+    except Exception as exc:
+        notes.append(f"Grok(离线:{type(exc).__name__})")
 
     refresh_accounts_once(
         services,

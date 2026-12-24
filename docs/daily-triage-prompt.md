@@ -7,13 +7,15 @@
 ## 一、如何接入你的 ADE 客户端
 
 ### 1. T3 Code（推荐：定时自动汇报）
-使用 T3 Code 的定时任务（`/schedule` 或 `schedule_task`），每天 09:00（在 GitHub Actions 08:30 巡检完成之后）自动执行下方标准提示词。
+GitHub Actions 计划在台北时间每天 07:17 运行，完成后通过 Webhook 触发 T3 分诊。以实际运行结果为准，离线时可补跑。
+
+核对服务注册表、巡检来源和最新看板，标注采集失败或漏项。将上游变更与 PrismGate 的 Issues、PR 和近期评论合并去重。更新 Grok2API 时须先验证新版本的 Windows 构建、随包管理页和解压后启停，再同步构建锁定提交与巡检基线。
 
 ### 2. Claude Code / Codex / Cursor / 其他 ADE
 直接在对话中输入或配置为自定义 Slash Command，调用本机 `gh` CLI 读取最新看板 Issue：
 
 ```bash
-gh issue list --repo chinbor/GatewayManager --label "radar/daily" --state open --limit 1 --json number,title,updatedAt,body
+gh issue list --repo chinbor/PrismGate --label "radar/daily" --state open --limit 1 --json number,title,updatedAt,body
 ```
 
 ---
@@ -21,10 +23,10 @@ gh issue list --repo chinbor/GatewayManager --label "radar/daily" --state open -
 ## 二、标准分诊提示词（跨 ADE 通用）
 
 ```text
-请读取 chinbor/GatewayManager 仓库中带标签 `radar/daily` 的最新 Open Issue（可用 `gh issue list --repo chinbor/GatewayManager --label "radar/daily" --state open --limit 1 --json number,title,updatedAt,body`），并结合本地 GatewayManager 源码，输出一份《每日开发迭代清单》：
+请读取 chinbor/PrismGate 仓库中带标签 `radar/daily` 的最新 Open Issue（可用 `gh issue list --repo chinbor/PrismGate --label "radar/daily" --state open --limit 1 --json number,title,updatedAt,body`），并结合本地 PrismGate 源码，输出一份《每日开发迭代清单》：
 
 1. 🔴 高优先级（破坏性上游变更 / 紧急 Bug）
-   - 核查上游 *2api 的高信号提交（`synced_sha...main` 增量）是否影响 GatewayManager 的 core/v1_gateway.py、core/model_catalog.py、core/account_probe.py、gateways/* 或 BeefTV 插件；
+   - 核查上游 *2api 的高信号提交（`synced_sha...main` 增量）是否影响 PrismGate 的 core/v1_gateway.py、core/model_catalog.py、core/account_probe.py、gateways/* 或 BeefTV 插件；
    - 核查本仓新增 Bug Issue、活跃 Issue 的最新评论与社媒负面反馈，定位涉及文件与根因假设。
 
 2. 🟡 中优先级（用户需求聚类 & 产品优化）
