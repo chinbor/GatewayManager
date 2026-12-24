@@ -34,7 +34,7 @@ from core import layout
 if __name__ == "__main__":
     layout.prepare(APP_DIR)
 
-from core import account_probe, account_sync, admin_auth, colab_client, colab_studio, colab_voice_clone, config as gm_config, health_check_runner, log_manager, model_catalog, model_health, model_tester, preflight, v1_gateway
+from core import account_probe, account_sync, admin_auth, analytics, asset_store, colab_client, colab_studio, colab_voice_clone, config as gm_config, diagnostics, health_check_runner, log_manager, model_catalog, model_health, model_tester, preflight, v1_gateway
 from core.config import BUNDLE_DIR, gateway_path, load_services
 
 MANAGER_DIR = APP_DIR
@@ -1167,6 +1167,39 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": exc.message}, status=exc.status)
                 return
             self._send_json({"ok": True, "route": decision})
+            return
+
+        if path == "/api/v1-gateway/analytics":
+            qs = urllib.parse.parse_qs(parsed.query)
+            raw_days = (qs.get("days") or ["30"])[0]
+            try:
+                days = int(raw_days)
+            except ValueError:
+                days = 30
+            self._send_json({"ok": True, "analytics": analytics.get_task_analytics(v1_gateway._TASK_DB_PATH, days=days)})
+            return
+
+        if path == "/api/v1-gateway/assets":
+            qs = urllib.parse.parse_qs(parsed.query)
+            raw_limit = (qs.get("limit") or ["50"])[0]
+            kind = (qs.get("kind") or [""])[0].strip()
+            try:
+                lim = int(raw_limit)
+            except ValueError:
+                lim = 50
+            self._send_json({"ok": True, "assets": asset_store.list_assets(v1_gateway._TASK_DB_PATH, limit=lim, kind=kind)})
+            return
+
+        if path == "/api/v1-gateway/diagnostics":
+            stats = v1_gateway.get_stats()
+            bundle = diagnostics.build_diagnostic_bundle(
+                services=SERVICES,
+                runtime_cache=_RUNTIME_CACHE,
+                queue_state=v1_gateway.queue_state(),
+                lifecycle_snapshot=model_health.get_lifecycle_snapshot(),
+                recent_calls=stats.get("recent") or [],
+            )
+            self._send_json({"ok": True, "diagnostics": bundle})
             return
 
         if path == "/api/admin-auth":
