@@ -2,7 +2,7 @@ name: Daily Radar
 
 on:
   schedule:
-    # 每天 UTC 23:17（北京时间 07:17，避开整点/半点全球高峰）作为云端兜底
+    # 每天 UTC 23:17（北京时间 07:17，避开整点/半点全球高峰）自动巡检一次
     - cron: "17 23 * * *"
   workflow_dispatch:
     inputs:
@@ -14,7 +14,6 @@ on:
 permissions:
   contents: read
   issues: write
-  actions: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -36,73 +35,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Dedupe schedule run if already succeeded today (CST)
-        id: dedupe
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EVENT_NAME: ${{ github.event_name }}
-          CURRENT_RUN_ID: ${{ github.run_id }}
-          REPO: ${{ github.repository }}
-        run: |
-          python - <<'PY'
-          import datetime as dt
-          import json
-          import os
-          import urllib.request
-
-          event_name = os.environ.get("EVENT_NAME", "")
-          out_path = os.environ["GITHUB_OUTPUT"]
-          if event_name != "schedule":
-              with open(out_path, "a", encoding="utf-8") as f:
-                  f.write("skip=false\n")
-              print(f"[dedupe] event={event_name}, skip=false")
-              raise SystemExit(0)
-
-          repo = os.environ["REPO"]
-          current_run_id = str(os.environ.get("CURRENT_RUN_ID", ""))
-          token = os.environ.get("GITHUB_TOKEN", "")
-          cst = dt.timezone(dt.timedelta(hours=8))
-          today_cst = dt.datetime.now(cst).strftime("%Y-%m-%d")
-          skip = False
-
-          try:
-              url = f"https://api.github.com/repos/{repo}/actions/workflows/daily-radar.yml/runs?per_page=20"
-              req = urllib.request.Request(
-                  url,
-                  headers={
-                      "Accept": "application/vnd.github+json",
-                      "Authorization": f"Bearer {token}",
-                      "User-Agent": "PrismGate-DailyRadar-Dedupe/1.0",
-                  },
-              )
-              with urllib.request.urlopen(req, timeout=15) as resp:
-                  data = json.loads(resp.read().decode("utf-8", "replace"))
-              for run in data.get("workflow_runs") or []:
-                  if str(run.get("id", "")) == current_run_id:
-                      continue
-                  created_raw = str(run.get("created_at") or "").replace("Z", "+00:00")
-                  if not created_raw:
-                      continue
-                  created_cst = dt.datetime.fromisoformat(created_raw).astimezone(cst).strftime("%Y-%m-%d")
-                  if created_cst != today_cst:
-                      continue
-                  if run.get("conclusion") == "success" or run.get("status") in {"queued", "in_progress"}:
-                      print(
-                          f"[dedupe] 今日 ({today_cst}) 已有运行记录 id={run.get('id')} "
-                          f"event={run.get('event')} status={run.get('status')} conclusion={run.get('conclusion')}，跳过重复巡检。"
-                      )
-                      skip = True
-                      break
-          except Exception as exc:
-              print(f"[dedupe] 查询历史运行失败，默认继续执行: {exc}")
-
-          with open(out_path, "a", encoding="utf-8") as f:
-              f.write(f"skip={'true' if skip else 'false'}\n")
-          PY
-
       - name: Run Daily Radar and update board Issue
         id: radar
-        if: steps.dedupe.outputs.skip != 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_HOURS: ${{ github.event.inputs.hours }}
@@ -114,7 +48,7 @@ jobs:
           fi
 
       - name: Upload full radar snapshot artifact
-        if: always() && steps.dedupe.outputs.skip != 'true'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: radar-snapshot
@@ -125,7 +59,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Notify T3 Code Webhook (offline-queued auto-delivery)
-        if: always() && steps.dedupe.outputs.skip != 'true'
+        if: always()
         env:
           WEBHOOK_URL: ${{ secrets.T3_RADAR_WEBHOOK_URL }}
           RADAR_STATUS: ${{ steps.radar.outcome }}

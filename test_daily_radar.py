@@ -235,48 +235,11 @@ class DailyRadarTests(unittest.TestCase):
             with self.assertRaises(KeyError):
                 daily_radar.mark_repo_synced(cfg_path, "unknown", "deadbee")
 
-    def test_daily_radar_workflow_has_offpeak_cron_and_dedupe(self):
+    def test_daily_radar_workflow_uses_offpeak_cron(self):
         wf_path = os.path.join(os.path.dirname(__file__), ".github", "workflows", "daily-radar.yml")
         with open(wf_path, encoding="utf-8") as f:
             content = f.read()
         self.assertIn('cron: "17 23 * * *"', content)
-        self.assertIn("actions: read", content)
-        self.assertIn("id: dedupe", content)
-        self.assertIn("steps.dedupe.outputs.skip != 'true'", content)
-
-    def test_windows_radar_scripts_exist_and_parse(self):
-        import subprocess
-        import sys
-
-        scripts_dir = os.path.join(os.path.dirname(__file__), "scripts")
-        trigger_ps1 = os.path.join(scripts_dir, "trigger_daily_radar.ps1")
-        install_ps1 = os.path.join(scripts_dir, "install_daily_radar_task.ps1")
-        self.assertTrue(os.path.isfile(trigger_ps1))
-        self.assertTrue(os.path.isfile(install_ps1))
-
-        with open(trigger_ps1, encoding="utf-8") as f:
-            trigger_text = f.read()
-        with open(install_ps1, encoding="utf-8") as f:
-            install_text = f.read()
-
-        self.assertIn("workflow run", trigger_text)
-        self.assertIn("$todayCst", trigger_text)
-        self.assertIn("-StartWhenAvailable", install_text)
-
-        if sys.platform == "win32":
-            for path in (trigger_ps1, install_ps1):
-                ps_cmd = (
-                    "$errors = $null; "
-                    f"[void][System.Management.Automation.Language.Parser]::ParseFile('{path}', [ref]$null, [ref]$errors); "
-                    "if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }"
-                )
-                proc = subprocess.run(
-                    ["powershell", "-NoProfile", "-Command", ps_cmd],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
 
 
 if __name__ == "__main__":
