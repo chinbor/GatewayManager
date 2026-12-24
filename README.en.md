@@ -10,13 +10,13 @@
 
 > Local-first, All-in-One **Multimodal AI Gateway Manager + OpenAI-Compatible Unified `/v1` Aggregator + Zero-Dependency MCP Server** (formerly `GatewayManager`).
 
-`PrismGate` unifies multiple local 2API gateways (text, image, video, music, TTS/ASR, and on-demand Colab GPU studio) behind a single local endpoint (`http://127.0.0.1:18999`), featuring a native desktop console (`pywebview` + system tray), account health & subscription tier routing, smart `auto/*` failover aliases, dynamic model lifecycle governance, and a stdio MCP server for AI coding agents.
+`PrismGate` unifies Google AI, Muse AI, Grok Web/Build, and on-demand Colab GPU studio behind a single local endpoint (`http://127.0.0.1:18999`), featuring a native desktop console (`pywebview` + system tray), account health & subscription tier routing, smart `auto/*` failover aliases, dynamic model lifecycle governance, and a stdio MCP server for AI coding agents.
 
 ---
 
 ## Preview
 
-| Main Dashboard (6 Gateways + Colab GPU + Live Logs) | Unified `/v1` Gateway Monitor |
+| Main Dashboard (7 Gateways + Colab GPU + Live Logs) | Unified `/v1` Gateway Monitor |
 | :---: | :---: |
 | ![Dashboard](docs/images/dashboard.png) | ![V1 Gateway](docs/images/v1-gateway.png) |
 
@@ -42,7 +42,7 @@
   - **High-Tier A100 (reuses online web session)**: `colab/talking-minimax-h3` (ComfyUI v3 + MiniMax-H3 `int8_convrot`, with a 1-click Colab web notebook launcher in the UI).
   - Multi-account OAuth isolation, Compute Unit (CU) monitoring, 12 one-click preset templates, and an **Auto-Stop Guard** to release idle GPU sessions automatically.
 - **Zero-Dependency Local MCP Server (`mcp_server.py`)**
-  - Pure Python stdlib JSON-RPC 2.0 over stdio for Claude Code, Codex, Cursor, T3 Code, and Antigravity.
+  - Pure Python stdlib JSON-RPC 2.0 over stdio for Claude Code, Codex, Cursor, T3 Code, and Antigravity. The server currently declares **11 tools**, including model listing, image/video/music generation, TTS, ASR, capability lookup, route preview, analytics, and task query/cancel. See [docs/inventory.md](docs/inventory.md).
 
 ---
 
@@ -51,11 +51,19 @@
 ### Option 1: Prebuilt Windows Release (Recommended)
 Download `PrismGate-<version>-windows-amd64.zip` from [GitHub Releases](https://github.com/chinbor/PrismGate/releases), extract it to a short path (e.g. `D:\PrismGate`), and launch `PrismGate.exe`.
 
-**4-Step Onboarding after Launch:**
-1. **Proxy (`⚙ Settings` → Auto-Detect)**: Configure your local HTTP proxy (Clash/v2rayN) if your network requires a proxy to reach Google services, Muse AI & Colab; leave blank for direct connection.
+**5-Step Onboarding after Launch:**
+1. **Proxy (`⚙ Settings` → Auto-Detect)**: Configure your local HTTP proxy (Clash/v2rayN) if your network requires a proxy to reach Google services, Muse AI, Grok, and Colab; leave blank for direct connection.
 2. **Google Accounts (`🔑 Account Sync`)**: Sign in once in the isolated Chrome profile and click Sync — automatically provisions all 5 Google gateways (`AIStudio`, `Gemini`, `Flow`, `FlowMusic`, `Vids`) with low-risk auto-keepalive.
-3. **Muse AI (Optional)**: Click **Admin** on the `Muse2API` row (`http://127.0.0.1:18610/`) to sign in with your Muse account.
-4. **Connect Clients (`🔌 V1 Gateway`)**: Copy the Base URL (`http://127.0.0.1:18999/v1`) and Bearer API Key into any OpenAI-compatible app, IDE, or video studio.
+3. **Grok Accounts (Optional)**: Open **Account Sync → Grok**. Each Grok account uses its own isolated browser profile. Click **Add account**, sign in at [grok.com](https://grok.com), then finish the same account's Build authorization in that window. Web and Build are enabled by default; Console stays off until you explicitly review cost and enable it.
+4. **Muse AI (Optional)**: Click **Admin** on the `Muse2API` row (`http://127.0.0.1:18610/`) to sign in with your Muse account.
+5. **Connect Clients (`🔌 V1 Gateway`)**: Copy the Base URL (`http://127.0.0.1:18999/v1`) and Bearer API Key into any OpenAI-compatible app, IDE, or video studio.
+
+### Grok multi-account hosting
+
+1. Set the shared admin username and password in **Settings → Admin password**. After Grok2API starts, open **Account Sync → Grok**. Existing shared credentials are synced to a fresh Grok admin backend automatically.
+2. One Grok account covers both Web and Build. After Web login succeeds, the isolated browser stays open for Build authorization. Signed-in cards show the full email. If SSO expires, PrismGate reuses that account's own profile to sign in again.
+3. Account cards show Web / Build status and quota, with re-login, refresh, disable, and delete actions. Console is a pay-as-you-go channel and is not enabled by default.
+4. To enable Console later, review cost first, then set `PRISMGATE_GROK_API_KEY` and `PRISMGATE_GROK_CHANNELS`, and restart PrismGate.
 
 ### Option 2: Run from Source
 

@@ -173,11 +173,20 @@ class InventoryTests(unittest.TestCase):
         with open(os.path.join(REPO_ROOT, ".github", "workflows", "ci.yml"), "r", encoding="utf-8") as f:
             ci_yml = f.read()
 
-        # README.md 已修复 5 个工具 -> 6 个工具且含 transcribe_audio，并链接离线清单
+        # README.md 已对齐当前 11 个 MCP 工具，并写明 Grok 接入与离线清单
         self.assertNotIn("5 个工具", readme)
+        self.assertNotIn("6 个工具", readme)
         self.assertIn("transcribe_audio", readme)
-        self.assertIn("6 个工具", readme)
+        self.assertIn("11 个工具", readme)
+        self.assertIn("Grok2API", readme)
+        self.assertIn("Grok 多账号", readme)
         self.assertIn("docs/inventory.md", readme)
+        with open(os.path.join(REPO_ROOT, "README.en.md"), "r", encoding="utf-8") as f:
+            readme_en = f.read()
+        self.assertIn("7 Gateways", readme_en)
+        self.assertNotIn("6 Gateways", readme_en)
+        self.assertIn("Grok2API", readme_en)
+        self.assertIn("Grok multi-account hosting", readme_en)
 
         self.assertIn("docs/architecture.md", agents)
         self.assertIn("docs/inventory.md", agents)

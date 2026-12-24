@@ -13,6 +13,7 @@
 - SQLite 连接用 `try/finally` 显式 `close()`。测试使用临时目录、临时端口和假凭据。不要改写用户的任务库、账号、浏览器资料或开机启动项。
 - **跨平台与 Windows CI 兼容**：面向终端输出中文的 CLI 入口调用 `sys.stdout.reconfigure(encoding="utf-8", errors="replace")`（兼容英文 Windows `cp1252`）；测试比较路径统一 `.resolve()`（兼容 8.3 短路径如 `RUNNER~1`）；Playwright 断言异步文案必须用 `wait_for_function` 等待完成。
 - **账号等级与续登原则**：不轻信网关顶层 `tier` 或总账号数；单模型可用数需基于权威信号（`AIStudio2API` `callable_models`、`Gemini2API` `models`、`Flow2API` 等级规则、`Vids2API` 分模态配额与 `session_error` 判定）。三端后台（`:18991/:18992/:18993`）401 统一走 `_open_with_admin_proxy_retry()`；开机代理未就绪时暂缓自动续登以防误触发退避冷却。
+- **Grok 独立账号**：Grok 不走 Google 账号池。每个账号一份独立浏览器环境，一次登录同时接入 Web 和 Build；后台巡检不得关闭正在登录的浏览器。默认只开放 Web / Build，Console、实时语音和独立音乐未验收前不得加入自动路由。更新 Grok2API 时先验证 Windows 构建、随包管理页和解压后启停，再同步 `gateways/Grok2API/build.ps1` 锁定提交与 `config/radar-sources.json` 基线。
 - **安全与脱敏**：任何输出、示例、截图与提交都不得包含密钥、Cookie、令牌、真实邮箱或密码。不要打印完整配置、请求头与本机状态响应。Gitleaks 误报仅允许在 `.gitleaks.toml` 按具体 `commits + paths + regexes` 精准豁免，禁止全局放宽规则。
 - **模块与文档分层**：共用脚本进入 `scripts/`，网关专有脚本保留在网关目录。新增 `ui/` 静态脚本须同步加入 `app.py` 静态白名单并带 `?v=` 版本号，更新引用时检查 `tests/integration/test_console_integration.py`。测试按 `tests/unit`、`tests/integration`、`tests/e2e` 分层，保留包标记，禁止通过修改全局导入路径掩盖错误。
 - **协议与发版约定**：修改模型字段、通用参数或异步任务结构时同步核对 HTTP API、OpenAPI（`core/openapi.py`）、`mcp_server.py` 和控制台。`CHANGELOG.md` 由人工按里程碑维护，不挂自动回写 bot；发版打 `v*` tag 时由 `.github/workflows/release-windows.yml` 自动生成 GitHub Release 说明。
@@ -41,5 +42,6 @@
 | 调整 MCP Server 工具（当前 11 个） | `mcp_server.py`、`docs/inventory.md`（脚本生成） | `tests/unit/test_mcp_server.py`、`tests/unit/test_inventory.py` |
 | 调整环境自检或本机代理探测 | `core/preflight.py`、`app.py`、`ui/` | `tests/unit/test_preflight.py` |
 | 调整账号续登 / 订阅等级识别 | `core/account_sync.py`、`core/account_probe.py` | `tests/unit/test_account_sync.py`、`tests/unit/test_account_probe.py` |
+| 调整 Grok 多账号、Web/Build 登录或渠道开关 | `core/grok_accounts.py`、`core/grok_web_login.py`、`core/grok_adapter.py`、`core/grok_channels.py`、`ui/access.js` | `tests/unit/test_grok_accounts.py`、`tests/unit/test_grok_web_login.py`、`tests/unit/test_grok_adapter.py`、`tests/e2e/e2e_access_ui.py` |
 | 调整每日多源巡检雷达或同步基线 | `config/radar-sources.json`、`scripts/daily_radar.py`、`.github/workflows/daily-radar.yml` | `tests/unit/test_daily_radar.py` |
 | 调整 CI、Gitleaks 或 Windows 打包发版 | `.github/workflows/ci.yml`、`.gitleaks.toml`、`.github/workflows/release-windows.yml` | 推送分支验证云端 CI / `workflow_dispatch` 冒烟 |

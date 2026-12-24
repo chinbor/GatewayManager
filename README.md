@@ -14,7 +14,7 @@
 
 ## 这是什么？（一句话看懂）
 
-`PrismGate` 把你手里的 **Google AI（AI Studio / Gemini / Flow / Flow Music / Google Vids）+ Muse AI + Google Colab 云端 GPU** 全部聚合成 **1 个纯本机 OpenAI 兼容接口（`http://127.0.0.1:18999/v1`）** 和 **1 个本机 MCP Server**。
+`PrismGate` 把你手里的 **Google AI（AI Studio / Gemini / Flow / Flow Music / Google Vids）+ Muse AI + Grok（Web / Build）+ Google Colab 云端 GPU** 全部聚合成 **1 个纯本机 OpenAI 兼容接口（`http://127.0.0.1:18999/v1`）** 和 **1 个本机 MCP Server**。
 
 - **普通创作者**：双击启动，登一次账号就能在任意支持 OpenAI 接口的聊天客户端、绘图/视频工作台里免费调用文本、生图、生视频、作曲、配音、抠图与数字人口播。
 - **AI Agent 开发者**：支持 `auto/*` 智能免积分优先路由、多网关容灾、低风险防封自动续登，以及零依赖 stdio MCP Server（即插即用接入 Claude Code / Codex / Cursor）。
@@ -48,7 +48,7 @@
   - **三分类错误治理**：自动区分「确认下架 / 404」（临时下架并定期复探）、「订阅权限受限 / 403」（按账号池是否含 Pro/Ultra 动态显隐）与「临时波动 / 429 / 5xx」（3~5 分钟内存短熔断，供 `auto/*` 快速切换）。
   - **人工最高优先级覆盖**：支持在 `data/settings.json` 中热配置 `v1_disabled_models`（强制禁用）与 `v1_pinned_models`（强制保留）。
 - **零依赖本机 MCP Server（`mcp_server.py`）**
-  - 开箱即用的 stdio JSON-RPC 2.0 服务，声明 6 个工具，让 Claude Code、Codex、Cursor、Antigravity 等 AI Agent 直接调用模型查询、生图、生视频、作曲、配音与音频转写（ASR）。
+  - 开箱即用的 stdio JSON-RPC 2.0 服务，声明 11 个工具，让 Claude Code、Codex、Cursor、Antigravity 等 AI Agent 直接调用模型查询、生图、生视频、作曲、配音、音频转写（ASR），以及能力查询、路由预检、统计和任务管理。
 
 ---
 
@@ -91,14 +91,15 @@
 
 前往 [GitHub Releases](https://github.com/chinbor/PrismGate/releases) 下载最新版 `PrismGate-v*-windows-amd64.zip`（内置 `PrismGate.exe` + 7 大网关 + 嵌入式 Python 3.12 运行时，**无需安装 Python / Go / Node.js**），解压到短路径目录（如 `D:\PrismGate`）双击 `PrismGate.exe` 启动即可。
 
-### 下载后 4 步上手（怎么配代理、怎么登全部账号）
+### 下载后 5 步上手（怎么配代理、怎么登全部账号）
 
 | 步骤 | 在哪点 | 做什么 & 为什么要做 |
 | :---: | :--- | :--- |
-| **① 配代理** | 顶栏 **`⚙ 设置`** → `🔍 自动探测` | **说明**：这里的“科学上网代理”用于访问 **Google 系网关、Muse AI 与 Colab**（自动探测 Clash Verge `:7897`、Clash `:7890`、v2rayN `:10808` 等）。如果你在海外或已开 TUN 全局模式，留空直连即可。 |
+| **① 配代理** | 顶栏 **`⚙ 设置`** → `🔍 自动探测` | **说明**：这里的“科学上网代理”用于访问 **Google 系网关、Muse AI、Grok 与 Colab**（自动探测 Clash Verge `:7897`、Clash `:7890`、v2rayN `:10808` 等）。如果你在海外或已开 TUN 全局模式，留空直连即可。 |
 | **② 登 Google 系（5 网关一次搞定）** | 顶栏 **`🔑 账号托管`** | 添加你的 Google 邮箱 → 点 `🌐 登录` 在独立 Chrome 窗口完成登录 → 点 `🔄 同步`，**一次自动同步到 AIStudio / Gemini / Flow / FlowMusic / Vids 全部 5 个网关**，后续后台自动低风险保活续登。 |
-| **③ 登 Muse AI（可选）** | 主表 `Muse2API` 行 → 点 **`后台`** | Muse AI 使用独立账号（免费生图/视频主力，不走 Google 账号体系），点击 `后台` 打开 `http://127.0.0.1:18610/` 按提示扫码或填入账号即可。 |
-| **④ 拿接口地址接入** | 顶栏 **`🔌 聚合网关`** | 复制 **Base URL**（`http://127.0.0.1:18999/v1`）和 **API Key**，粘贴到任意支持 OpenAI 接口的客户端、脚本或视频工作台即可使用全部模型！（如需 Colab 开源算力，在主表 `Google Colab` 行点 **`⚡ 算力台`** 授权即可。） |
+| **③ 登 Grok（可选）** | 顶栏 **`🔑 账号托管`** → **`Grok 多账号`** | Grok 使用独立账号，不走 Google 体系。点 `添加账号` 后，在该账号自己的独立浏览器先登录 [grok.com](https://grok.com)，窗口会保持打开并继续完成同一账号的 Build 授权。默认开放 Web 和 Build；Console 需核对费用后再显式放开。 |
+| **④ 登 Muse AI（可选）** | 主表 `Muse2API` 行 → 点 **`后台`** | Muse AI 使用独立账号（免费生图/视频主力，不走 Google 账号体系），点击 `后台` 打开 `http://127.0.0.1:18610/` 按提示扫码或填入账号即可。 |
+| **⑤ 拿接口地址接入** | 顶栏 **`🔌 聚合网关`** | 复制 **Base URL**（`http://127.0.0.1:18999/v1`）和 **API Key**，粘贴到任意支持 OpenAI 接口的客户端、脚本或视频工作台即可使用全部模型！（如需 Colab 开源算力，在主表 `Google Colab` 行点 **`⚡ 算力台`** 授权即可。） |
 
 ### 方式二：从源码运行（开发者）
 
@@ -194,7 +195,7 @@ curl -N http://127.0.0.1:18999/v1/chat/completions \
 
 ## 接入本机 MCP Server
 
-`mcp_server.py` 零第三方依赖，自动读取 `data/settings.json` 中的 `v1_api_key`，提供 `list_models`、`generate_image`、`generate_video`、`generate_music`、`text_to_speech`、`transcribe_audio` 6 个工具。
+`mcp_server.py` 零第三方依赖，自动读取 `data/settings.json` 中的 `v1_api_key`，提供 11 个工具：`list_models`、`generate_image`、`generate_video`、`generate_music`、`text_to_speech`、`transcribe_audio`、`get_capabilities`、`route_preview`、`get_analytics`、`get_task`、`cancel_task`。完整参数见 [docs/inventory.md](docs/inventory.md)。
 
 在支持 MCP 的客户端配置中加入：
 

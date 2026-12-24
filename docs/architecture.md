@@ -13,7 +13,7 @@
 
 ### 从请求定位代码
 
-- 控制台由 `ui/index.html` 加载各功能脚本，访问 `app.py` 的 `/api/*` 路由。账号状态从 `core/account_sync.py` 跟到 `ui/access.js`，任务查询从 `core/task_history.py` 跟到 `ui/history.js`。
+- 控制台由 `ui/index.html` 加载各功能脚本，访问 `app.py` 的 `/api/*` 路由。Google 账号状态从 `core/account_sync.py` 跟到 `ui/access.js`，Grok 多账号从 `core/grok_accounts.py`、`core/grok_web_login.py` 跟到同一账号托管面板，任务查询从 `core/task_history.py` 跟到 `ui/history.js`。
 - 外部客户端和 `mcp_server.py` 通过 `/v1/*` 进入聚合层。模型描述在 `core/model_catalog.py`，路由与参数处理在 `core/v1_gateway.py`，异步任务由 `core/v1_task_store.py` 持久化。
 - `core/config.py` 区分程序目录和打包资源目录。源码版从 `scripts/` 启动，便携版直接启动可执行文件。可写配置和数据库跟随程序目录，打包后不能写到临时解压目录。
 
