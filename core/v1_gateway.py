@@ -131,6 +131,7 @@ _METRICS_FAIL = 0
 _METRICS_LATENCY_SUM = 0.0
 _METRICS_BY_GATEWAY: dict[str, dict[str, int]] = {}
 _METRICS_BY_MODEL: dict[str, dict[str, int]] = {}
+_METRICS_BY_ROUTE: dict[str, dict[str, Any]] = {}
 _RECENT_CALLS: collections.deque[dict[str, Any]] = collections.deque(maxlen=80)
 _EVENT_HOOK: Callable[[str], None] | None = None
 
@@ -168,6 +169,12 @@ def record_metric(
             md = _METRICS_BY_MODEL.setdefault(model, {"total": 0, "ok": 0, "fail": 0})
             md["total"] += 1
             md["ok" if ok else "fail"] += 1
+        if service_id and model:
+            rk = f"{service_id}/{model}"
+            rm = _METRICS_BY_ROUTE.setdefault(rk, {"total": 0, "ok": 0, "fail": 0, "latency_sum_ms": 0.0})
+            rm["total"] += 1
+            rm["ok" if ok else "fail"] += 1
+            rm["latency_sum_ms"] += max(0.0, float(elapsed_ms))
         _RECENT_CALLS.appendleft({
             "time": ts,
             "endpoint": endpoint,
@@ -221,6 +228,25 @@ def get_stats() -> dict[str, Any]:
     }
 
 
+def get_route_metrics() -> dict[str, dict[str, Any]]:
+    """返回各 service/model 的近期真实调用统计（无样本时不编造）。"""
+    with _METRICS_LOCK:
+        out: dict[str, dict[str, Any]] = {}
+        for rk, rm in _METRICS_BY_ROUTE.items():
+            total = int(rm["total"])
+            if total <= 0:
+                continue
+            ok = int(rm["ok"])
+            out[rk] = {
+                "total": total,
+                "ok": ok,
+                "fail": int(rm["fail"]),
+                "success_rate": round((ok / total) * 100.0, 1),
+                "avg_latency_ms": round(float(rm["latency_sum_ms"]) / total, 1),
+            }
+        return out
+
+
 def reset_stats() -> None:
     global _METRICS_TOTAL, _METRICS_OK, _METRICS_FAIL, _METRICS_LATENCY_SUM
     with _METRICS_LOCK:
@@ -230,6 +256,7 @@ def reset_stats() -> None:
         _METRICS_LATENCY_SUM = 0.0
         _METRICS_BY_GATEWAY.clear()
         _METRICS_BY_MODEL.clear()
+        _METRICS_BY_ROUTE.clear()
         _RECENT_CALLS.clear()
 
 
@@ -472,6 +499,7 @@ def aggregate_models(
     lifecycle = model_health.read_lifecycle()
     now_wall = time.time()
     tier_caps = account_probe.get_gateway_tier_capabilities(getattr(gm_config, "WORKSPACE_DIR", ""))
+    route_metrics = get_route_metrics()
     seen: set[str] = set()
     published_ids: set[str] = set()
     data: list[dict[str, Any]] = []
@@ -534,6 +562,10 @@ def aggregate_models(
                     "tags": tags,
                     "use_case": m.get("use_case", ""),
                     "health": m.get("health") or {},
+                    "cost_type": m.get("cost_type", "unknown"),
+                    "cost_label": m.get("cost_label", "未知"),
+                    "metrics": route_metrics.get(f"{svc['id']}/{mid}"),
+                    "available_accounts": gw_cap.get("account_count") if isinstance(gw_cap.get("account_count"), int) else None,
                     "requires_pro": is_requires_pro,
                     "circuit_open": model_health.is_circuit_open(svc["id"], mid),
                     "is_alias": False,
@@ -655,22 +687,81 @@ def _health_rank(service_id: str, model_id: str, health_ledger: dict[str, Any]) 
     }.get(summary.get("status", "untested"), 1)
 
 
+ROUTING_STRATEGIES: tuple[str, ...] = ("balanced", "free", "fast", "quality", "stable", "cost")
+_COST_RANK: dict[str, int] = {
+    "free_quota": 0,
+    "account_quota": 1,
+    "unknown": 2,
+    "credits": 3,
+}
+_STRATEGY_LABELS: dict[str, str] = {
+    "balanced": "均衡模式",
+    "free": "免费优先",
+    "fast": "速度优先",
+    "quality": "质量优先",
+    "stable": "稳定优先",
+    "cost": "成本优先",
+}
+
+
+def normalize_routing_strategy(raw: str | None) -> str:
+    value = str(raw or "").strip().lower()
+    if not value:
+        return "balanced"
+    if value not in ROUTING_STRATEGIES:
+        raise V1Error(400, f"unsupported routing_strategy: {value} (allowed: {', '.join(ROUTING_STRATEGIES)})")
+    return value
+
+
+def _candidate_score_key(
+    strategy: str,
+    offline_penalty: int,
+    circuit_penalty: int,
+    h_rank: int,
+    prio: int,
+    meta: dict[str, Any],
+    metric: dict[str, Any] | None,
+) -> tuple[Any, ...]:
+    avail_penalty = offline_penalty + circuit_penalty
+    cost_type = str(meta.get("cost_type") or "unknown")
+    cost_rank = _COST_RANK.get(cost_type, 2)
+    tier_rank = int(meta.get("tier_rank", 1))
+    has_metric = metric is not None and int(metric.get("total") or 0) > 0
+    avg_ms = float(metric["avg_latency_ms"]) if has_metric else float("inf")
+    fail_rate = (100.0 - float(metric["success_rate"])) if has_metric else 50.0
+    if strategy == "free":
+        free_rank = 0 if cost_type in ("free_quota", "account_quota") else 1
+        return (avail_penalty, free_rank, cost_rank, h_rank, prio)
+    if strategy == "cost":
+        return (avail_penalty, cost_rank, h_rank, prio)
+    if strategy == "fast":
+        return (avail_penalty, 0 if has_metric else 1, avg_ms, h_rank, prio)
+    if strategy == "quality":
+        return (avail_penalty, tier_rank, h_rank, prio)
+    if strategy == "stable":
+        return (avail_penalty, h_rank, 0 if has_metric else 1, fail_rate, prio)
+    return (avail_penalty, h_rank, prio)
+
+
 def resolve_model_candidates(
     model_ref: str,
     services: list[dict[str, Any]],
     get_api_key: Callable[[str], str],
     runtime_cache: dict[str, dict[str, Any]] | None = None,
+    strategy: str | None = None,
 ) -> list[tuple[str, str, dict[str, Any]]]:
-    """把公开模型引用解析为按健康度排序的候选列表 [(service_id, model_id, meta), ...]。"""
+    """把公开模型引用解析为按策略与健康度排序的候选列表 [(service_id, model_id, meta), ...]。"""
     ref = (model_ref or "").strip()
     if not ref:
         raise V1Error(400, "model is required")
+    strat = normalize_routing_strategy(strategy)
 
     if ref in _AUTO_ALIAS_MAP:
         alias_def = _AUTO_ALIAS_MAP[ref]
         cands_map = _get_model_candidates_map(services, get_api_key)
         health_ledger = model_health.read()
-        collected: list[tuple[int, int, int, str, str, str]] = []
+        route_metrics = get_route_metrics()
+        collected: list[tuple[tuple[Any, ...], str, str, dict[str, Any]]] = []
         seen_pairs: set[tuple[str, str]] = set()
         for prio, target in enumerate(alias_def["targets"]):
             if "/" in target:
@@ -693,11 +784,14 @@ def resolve_model_candidates(
                         offline_penalty = 100
                 circuit_penalty = 50 if model_health.is_circuit_open(sid, real_mid) else 0
                 h_rank = _health_rank(sid, real_mid, health_ledger)
-                collected.append((offline_penalty + circuit_penalty, h_rank, prio, sid, real_mid, desc))
+                meta = model_catalog.classify_model_meta(sid, real_mid, desc)
+                metric = route_metrics.get(f"{sid}/{real_mid}")
+                key = _candidate_score_key(strat, offline_penalty, circuit_penalty, h_rank, prio, meta, metric)
+                collected.append((key, sid, real_mid, meta))
         if not collected:
             raise V1Error(503, f"no available target model for alias: {ref}")
-        collected.sort(key=lambda x: (x[0], x[1], x[2]))
-        return [(sid, real_mid, model_catalog.classify_model_meta(sid, real_mid, desc)) for _, _, _, sid, real_mid, desc in collected]
+        collected.sort(key=lambda x: x[0])
+        return [(sid, real_mid, meta) for _, sid, real_mid, meta in collected]
 
     if colab_studio.is_colab_model(ref):
         norm_ref = ref.lower()
@@ -716,19 +810,120 @@ def resolve_model_candidates(
         raise V1Error(404, f"unknown model: {ref}")
 
     health_ledger = model_health.read() if len(cands) > 1 else {}
+    route_metrics = get_route_metrics() if len(cands) > 1 else {}
 
-    def _sort_key(item: tuple[int, tuple[str, str]]) -> tuple[int, int, int]:
-        orig_idx, (sid, _desc) = item
+    def _sort_key(item: tuple[int, tuple[str, str]]) -> tuple[Any, ...]:
+        orig_idx, (sid, desc) = item
         offline_penalty = 0
         if runtime_cache is not None and sid in runtime_cache:
             if not (runtime_cache.get(sid) or {}).get("running"):
                 offline_penalty = 100
         circuit_penalty = 50 if model_health.is_circuit_open(sid, ref) else 0
         h_rank = _health_rank(sid, ref, health_ledger) if health_ledger else 0
-        return (offline_penalty + circuit_penalty, h_rank, orig_idx)
+        meta = model_catalog.classify_model_meta(sid, ref, desc)
+        metric = route_metrics.get(f"{sid}/{ref}")
+        return _candidate_score_key(strat, offline_penalty, circuit_penalty, h_rank, orig_idx, meta, metric)
 
     ordered = [pair for _idx, pair in sorted(enumerate(cands), key=_sort_key)]
     return [(sid, ref, model_catalog.classify_model_meta(sid, ref, desc)) for sid, desc in ordered]
+
+
+def explain_model_route(
+    model_ref: str,
+    services: list[dict[str, Any]],
+    get_api_key: Callable[[str], str],
+    strategy: str | None = None,
+    runtime_cache: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """返回模型路由决策说明及所有候选节点的排序原因。"""
+    strat = normalize_routing_strategy(strategy)
+    candidates = resolve_model_candidates(model_ref, services, get_api_key, runtime_cache=runtime_cache, strategy=strat)
+    health_ledger = model_health.read()
+    route_metrics = get_route_metrics()
+    details: list[dict[str, Any]] = []
+    skipped_offline = 0
+    skipped_circuit = 0
+    for sid, mid, meta in candidates:
+        offline = bool(runtime_cache is not None and sid in runtime_cache and not (runtime_cache.get(sid) or {}).get("running"))
+        circuit_open = model_health.is_circuit_open(sid, mid)
+        if offline:
+            skipped_offline += 1
+        if circuit_open:
+            skipped_circuit += 1
+        scopes = health_ledger.get(f"{sid}/{mid}") or {}
+        h_summary = model_health.summarize(scopes) if scopes else {"status": "untested", "label": "未测试"}
+        metric = route_metrics.get(f"{sid}/{mid}")
+        flags: list[str] = []
+        if offline:
+            flags.append("网关离线")
+        if circuit_open:
+            flags.append("短熔断中")
+        details.append({
+            "service": sid,
+            "model": mid,
+            "tier": meta.get("tier", "A"),
+            "cost_type": meta.get("cost_type", "unknown"),
+            "cost_label": meta.get("cost_label", "未知"),
+            "health_status": h_summary.get("status", "untested"),
+            "health_label": h_summary.get("label", "未测试"),
+            "offline": offline,
+            "circuit_open": circuit_open,
+            "metrics": metric,
+            "flags": flags,
+        })
+    selected = details[0]
+    parts = [f"策略：{_STRATEGY_LABELS.get(strat, strat)}（{strat}）"]
+    if skipped_offline:
+        parts.append(f"降级 {skipped_offline} 个离线节点")
+    if skipped_circuit:
+        parts.append(f"避开 {skipped_circuit} 个熔断节点")
+    sel_notes = [selected["cost_label"], f"梯队 {selected['tier']}"]
+    sel_metric = selected.get("metrics")
+    if sel_metric:
+        sel_notes.append(f"近期成功率 {sel_metric['success_rate']}%")
+        sel_notes.append(f"平均耗时 {sel_metric['avg_latency_ms']}ms")
+    parts.append(f"选中 {selected['service']}/{selected['model']}（{'、'.join(sel_notes)}）")
+    return {
+        "requested_model": model_ref,
+        "strategy": strat,
+        "strategy_label": _STRATEGY_LABELS.get(strat, strat),
+        "selected": selected,
+        "reason": "；".join(parts),
+        "candidates": details,
+    }
+
+
+def get_capabilities_catalog(
+    services: list[dict[str, Any]],
+    get_api_key: Callable[[str], str],
+) -> dict[str, Any]:
+    """返回精简模型能力档案索引与支持的路由策略，供 PrismCanvas 等客户端动态建表。"""
+    listing = aggregate_models(services, get_api_key)
+    models = []
+    for item in listing.get("data") or []:
+        models.append({
+            "id": item.get("id"),
+            "gateway": item.get("gateway"),
+            "category": item.get("category"),
+            "sub_category": item.get("sub_category"),
+            "tier": item.get("tier"),
+            "recommended": bool(item.get("recommended", False)),
+            "is_alias": bool(item.get("is_alias", False)),
+            "cost_type": item.get("cost_type", "unknown"),
+            "cost_label": item.get("cost_label", "未知"),
+            "available_accounts": item.get("available_accounts"),
+            "circuit_open": bool(item.get("circuit_open", False)),
+            "metrics": item.get("metrics"),
+            "supported_params": item.get("supported_params") or {},
+            "protocols": item.get("protocols") or [],
+        })
+    return {
+        "routing_strategies": [
+            {"id": s, "label": _STRATEGY_LABELS.get(s, s)} for s in ROUTING_STRATEGIES
+        ],
+        "count": len(models),
+        "models": models,
+    }
 
 
 def resolve_model(
@@ -1892,7 +2087,7 @@ def create_task(
     services: list[dict[str, Any]],
     get_api_key: Callable[[str], str],
     runtime_cache: dict[str, dict[str, Any]] | None = None,
-    *, idempotency_key: str = "", client: str = "", priority: int = 0,
+    *, idempotency_key: str = "", client: str = "", priority: int = 0, routing_strategy: str = "",
 ) -> dict[str, Any]:
     if not isinstance(payload, dict) or not isinstance(priority, int) or not 0 <= priority <= 2 or len(client) > 128 or len(idempotency_key) > 200:
         return {"status": 400, "body": _error_body("无效任务参数、优先级或标识长度")}
@@ -1909,8 +2104,10 @@ def create_task(
     explicit_sid = str(payload.get("service_id") or "").strip()
     model_ref = f"{explicit_sid}/{raw_model}" if (explicit_sid and "/" not in raw_model and raw_model) else raw_model
     is_alias = model_ref in _AUTO_ALIAS_MAP
+    raw_strategy = routing_strategy or str(payload.get("routing_strategy") or "").strip()
     try:
-        candidates = resolve_model_candidates(model_ref, services, get_api_key, runtime_cache=runtime_cache)
+        strategy = normalize_routing_strategy(raw_strategy)
+        candidates = resolve_model_candidates(model_ref, services, get_api_key, runtime_cache=runtime_cache, strategy=strategy)
     except V1Error as e:
         return {"body": _error_body(e.message), "status": e.status}
 
@@ -1942,6 +2139,7 @@ def create_task(
             "model": model,
             "requested_model": model_ref or model,
             "service": service_id,
+            "routing_strategy": strategy,
             "prompt": params["prompt"][:200],
             "request_snapshot": req_snapshot,
             "created_at": time.time(),
@@ -1957,7 +2155,7 @@ def create_task(
         _QUEUE.pending[task_id] = Job(task_id, _digest(client), priority, account,
                                      (kind, candidates, params, services, get_api_key), time.monotonic())
         _dispatch()
-    return {"body": {"id": task_id, "status": "queued", "model": model, "service": service_id}, "status": 200}
+    return {"body": {"id": task_id, "status": "queued", "model": model, "service": service_id, "routing_strategy": strategy}, "status": 200}
 
 
 def _lookup_task(task_id):

@@ -222,6 +222,7 @@ def get_gateway_tier_capabilities(workspace_dir: str = "", force_refresh: bool =
             "has_pro": has_pro,
             "has_ultra": has_ultra,
             "tiers": sorted(set(norm)),
+            "account_count": len(norm),
         }
 
     # AIStudio2API

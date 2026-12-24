@@ -629,6 +629,7 @@ def _enrich_capability_profile(service_id: str, model_id: str, meta: dict[str, A
         "requires_video_id": bool(meta.get("requires_video_id", False)),
         "supports_source_video": bool(service_id == "flow2api" and cat == "video" and "omni" in mid and "extend" not in mid),
         "supports_first_last_frame": bool(cat == "video" and int(meta.get("max_images", 0)) >= 2),
+        "supports_audio": bool(cat in ("audio", "music") or (cat == "video" and ("veo-3" in mid or "omni" in mid))),
         "supports_n": cat in ("image", "audio", "music"),
         "supports_negative_prompt": cat in ("image", "video"),
         "supports_resolution": cat in ("image", "video"),

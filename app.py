@@ -1151,6 +1151,24 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             })
             return
 
+        if path == "/api/v1-gateway/capabilities":
+            self._send_json({"ok": True, **v1_gateway.get_capabilities_catalog(SERVICES, _get_service_api_key)})
+            return
+
+        if path == "/api/v1-gateway/route-preview":
+            qs = urllib.parse.parse_qs(parsed.query)
+            model_ref = (qs.get("model") or [""])[0].strip()
+            strategy = (qs.get("strategy") or [""])[0].strip()
+            try:
+                decision = v1_gateway.explain_model_route(
+                    model_ref, SERVICES, _get_service_api_key, strategy=strategy, runtime_cache=_RUNTIME_CACHE
+                )
+            except v1_gateway.V1Error as exc:
+                self._send_json({"ok": False, "error": exc.message}, status=exc.status)
+                return
+            self._send_json({"ok": True, "route": decision})
+            return
+
         if path == "/api/admin-auth":
             self._send_json({"ok": True, "state": admin_auth.get_admin_auth_state(WORKSPACE_DIR, _SETTINGS)})
             return
@@ -1539,6 +1557,7 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                 idempotency_key=self.headers.get("Idempotency-Key", "").strip(),
                 client=self.headers.get("X-Client-Id", "").strip(),
                 priority=int(priority) if priority in ("0", "1", "2") else -1,
+                routing_strategy=self.headers.get("X-Routing-Strategy", "").strip(),
             ))
             return
 
