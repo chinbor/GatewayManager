@@ -18,6 +18,10 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import logging
+from core import layout
+from core.task_queue import Job, TaskQueue, limit
 import collections
 import http.client
 import json
@@ -32,45 +36,83 @@ import time
 import urllib.request
 import uuid
 from collections.abc import Callable
+from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from core import account_probe, colab_studio, colab_voice_clone, config as gm_config, model_catalog, model_health, model_tester, v1_task_store
+from core import account_probe, colab_studio, colab_voice_clone, config as gm_config, model_catalog, model_health, model_tester, task_history, v1_task_store
 
 # 按上游网关粒度的并发保护（如 flow2api 浏览器打码队列偏串行，限制为 1 并发自动排队）
 _GATEWAY_SEMAPHORES: dict[str, threading.Semaphore] = {
     "flow2api": threading.Semaphore(int(os.environ.get("GM_V1_FLOW_CONCURRENT", "1") or 1)),
 }
 
-_TASK_LOCK = threading.Lock()
+_TASK_LOCK = threading.RLock()
 _TASKS: dict[str, dict[str, Any]] = {}
 _MAX_TASKS = 500
-_TASK_DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "v1-tasks.db")
+_TASK_DB_PATH = layout.location(gm_config.APP_DIR, "v1-tasks.db")
 _TASK_DB_READY = False
+_TASK_DB_INIT_LOCK = threading.Lock()
 
 
 def _init_task_db() -> None:
     global _TASK_DB_READY
     if _TASK_DB_READY:
         return
+    # 重启恢复会将遗留的排队任务置为失败，不能与首次提交重复执行。
+    with _TASK_DB_INIT_LOCK:
+        if _TASK_DB_READY:
+            return
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(_TASK_DB_PATH)), exist_ok=True)
+            v1_task_store.init_task_db(_TASK_DB_PATH, _TASKS)
+        except Exception as exc:
+            _db_error(exc)
+            return
+        _DB_HEALTH["ready"] = True
+        _TASK_DB_READY = True
+
+
+_DB_HEALTH = {"ready": False, "errors": 0}
+_DIRTY = {}
+
+
+def maintain_task_backup():
     try:
-        v1_task_store.init_task_db(_TASK_DB_PATH, _TASKS)
-    except Exception:
-        pass
-    _TASK_DB_READY = True
+        layout.daily_db_backup(_TASK_DB_PATH)
+        _DB_HEALTH["backup_ok"] = True
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        _DB_HEALTH["backup_ok"] = False
+        logging.error("任务库自动备份失败 (%s)", type(exc).__name__)
 
 
-def _persist_task(task: dict[str, Any]) -> None:
+def _db_error(exc):
+    _DB_HEALTH.update(ready=False, errors=_DB_HEALTH["errors"] + 1,
+                      last_error=type(exc).__name__, last_error_at=time.time())
+    logging.error("任务数据库异常 (%s)，请检查磁盘空间和目录权限", type(exc).__name__)
+
+
+def _persist_task(task: dict[str, Any]) -> bool:
     """将任务状态轻量落盘，忽略超大内联 data URL 防止数据库膨胀。"""
     try:
         v1_task_store.persist_task(_TASK_DB_PATH, task)
-    except Exception:
-        pass
+        task.pop("_new_key", None)
+        _DIRTY.pop(task["id"], None)
+        _DB_HEALTH["ready"] = not _DIRTY
+        return True
+    except Exception as exc:
+        _db_error(exc)
+        if task["id"] in _TASKS:
+            _DIRTY[task["id"]] = task
+        return False
 
 # 异步任务并发上限：避免一次提交几十个任务把下游网关打爆或耗尽本机资源。
-_MAX_CONCURRENT_TASKS = int(os.environ.get("GM_V1_MAX_CONCURRENT", "4") or 4)
+_MAX_CONCURRENT_TASKS = limit("GM_V1_MAX_CONCURRENT", 4)
 # 单个任务最长处理时间；超时标记失败，防止线程被永远占住。
 _TASK_TIMEOUT_SEC = float(os.environ.get("GM_V1_TASK_TIMEOUT", "1080") or 1080)
+_QUEUE = TaskQueue(_MAX_CONCURRENT_TASKS)
+_WAKE = threading.Condition(_TASK_LOCK)
+_MONITOR = None
 _EXECUTOR = ThreadPoolExecutor(max_workers=_MAX_CONCURRENT_TASKS, thread_name_prefix="gm-v1-task")
 
 # 模型索引缓存：resolve_model 每次遍历全部网关模型会重复触发模型列表读取，
@@ -348,7 +390,7 @@ _PINNED_CACHE_SET: set[str] = set()
 def _load_model_overrides() -> tuple[set[str], set[str]]:
     """热读取 settings.json 中的 v1_disabled_models 与 v1_pinned_models。"""
     global _DISABLED_CACHE_MTIME, _DISABLED_CACHE_SET, _PINNED_CACHE_SET
-    settings_path = os.path.join(getattr(gm_config, "APP_DIR", ""), "settings.json")
+    settings_path = layout.location(gm_config.APP_DIR, "settings.json")
     try:
         st = os.stat(settings_path)
         if st.st_mtime == _DISABLED_CACHE_MTIME:
@@ -1036,6 +1078,7 @@ def _execute(
     voice: str = "",
     n: int = 1,
     source_videos: list[str] | None = None,
+    check_active=None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "service_id": service_id,
@@ -1063,11 +1106,16 @@ def _execute(
     if video_media_id:
         payload["video_media_id"] = str(video_media_id).strip()
     sem = _GATEWAY_SEMAPHORES.get(service_id)
-    if sem is not None:
-        with sem:
+    token = model_tester.active_check.set(check_active)
+    try:
+        with sem if sem is not None else nullcontext():
+            if check_active and not check_active():
+                return {"ok": False, "error": "任务已停止"}
             res = model_tester.run_model_test(payload, services, get_api_key)
-    else:
-        res = model_tester.run_model_test(payload, services, get_api_key)
+    finally:
+        model_tester.active_check.reset(token)
+    if check_active and not check_active():
+        return {"ok": False, "error": "任务已停止"}
     return _normalize_result_media(res, keep_url=keep_url, max_audios=max_audios)
 
 
@@ -1463,7 +1511,7 @@ def images_generations(
 
 # ======================== 异步任务（images / videos / audio 通用） ========================
 
-def _task_public(task: dict[str, Any], kind: str) -> dict[str, Any]:
+def _task_public(task: dict[str, Any], kind: str, *, summary: bool = False) -> dict[str, Any]:
     status = task["status"]
     out: dict[str, Any] = {
         "id": task["id"],
@@ -1474,6 +1522,14 @@ def _task_public(task: dict[str, Any], kind: str) -> dict[str, Any]:
         "created_at": task.get("created_at", 0),
         "updated_at": task.get("updated_at", 0),
     }
+    if status == "cancelled":
+        out.update(cancel_scope="local", upstream_cancelled=None, message="本地已停止，未确认上游取消或退款")
+    if status == "failed" and any(x in str(task.get("error")) for x in ("超时", "结果未知", "任务中断")):
+        out["outcome_unknown"] = True
+    if summary:
+        if status == "failed":
+            out["error"] = str(task.get("error") or "生成失败")[:500]
+        return out
     if status == "succeeded":
         media = task.get("media") or {}
         imgs = media.get("images") or []
@@ -1507,6 +1563,123 @@ def _task_public(task: dict[str, Any], kind: str) -> dict[str, Any]:
     return out
 
 
+def _active(tid):
+    with _TASK_LOCK:
+        task = _TASKS.get(tid)
+        if not task or task["status"] not in ("queued", "processing"):
+            return False
+        start = task.get("started_at") or task.get("created_at")
+        if start and _TASK_TIMEOUT_SEC > 0 and time.time() - start > _TASK_TIMEOUT_SEC:
+            task.update(status="failed", error="任务超时，已停止本地调度，上游结果未知", updated_at=time.time())
+            _QUEUE.pending.pop(tid, None)
+            _persist_task(task)
+            return False
+        return True
+
+
+def _monitor_queue():
+    global _MONITOR
+    with _WAKE:
+        while _QUEUE.running or _QUEUE.pending or _DIRTY:
+            _WAKE.wait(timeout=1)
+            for task in list(_DIRTY.values()):
+                if not _persist_task(task):
+                    break
+            for tid in list(_QUEUE.pending) + list(_QUEUE.running):
+                if not _active(tid):
+                    _QUEUE.pending.pop(tid, None)
+            _dispatch()
+        _MONITOR = None
+
+
+def _worker(job):
+    try:
+        _run_task(job.task_id, *job.args)
+    except Exception as exc:
+        with _TASK_LOCK:
+            if _active(job.task_id):
+                task = _TASKS[job.task_id]
+                task.update(status="failed", error=f"任务执行异常：{type(exc).__name__}", updated_at=time.time())
+                _persist_task(task)
+    finally:
+        with _WAKE:
+            _QUEUE.finish(job.task_id)
+            _WAKE.notify_all()
+
+
+def _dispatch():
+    global _MONITOR
+    if _MONITOR is None and (_QUEUE.pending or _DIRTY):
+        _MONITOR = threading.Thread(target=_monitor_queue, name="task-monitor", daemon=True)
+        _MONITOR.start()
+    while not _DIRTY and (job := _QUEUE.take()):
+        if _active(job.task_id):
+            _EXECUTOR.submit(_worker, job)
+        else:
+            _QUEUE.finish(job.task_id)
+
+
+def max_concurrent_tasks():
+    return _QUEUE.workers
+
+
+def queue_state():
+    _refresh_tasks()
+    with _TASK_LOCK:
+        return {**_QUEUE.snapshot(), "database": {**_DB_HEALTH, "unsaved": len(_DIRTY)}}
+
+
+def control_queue(action, ids=None):
+    with _WAKE:
+        if action in ("pause", "resume"):
+            _QUEUE.paused = action == "pause"
+        elif action == "cancel" and isinstance(ids, list) and 0 < len(ids) <= 500 and all(isinstance(i, str) for i in ids):
+            return {tid: cancel_task(tid)[0] for tid in dict.fromkeys(ids)}
+        elif action == "clear_pending":
+            return {tid: cancel_task(tid)[0] for tid in list(_QUEUE.pending)}
+        else:
+            raise ValueError("无效队列操作或任务列表")
+        _dispatch()
+        _WAKE.notify_all()
+        return {}
+
+
+def _switch_route(tid, service, model):
+    with _WAKE:
+        job = _QUEUE.running.get(tid)
+        if not job:
+            return _active(tid)
+        _QUEUE.routes.pop(tid, None)
+        _WAKE.notify_all()
+        while _active(tid):
+            if _QUEUE.available(service, model, job.account):
+                _QUEUE.routes[tid] = (service, model, job.account)
+                return True
+            _WAKE.wait(timeout=0.5)
+        return False
+
+
+def _digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _replay(key, fingerprint):
+    if not key:
+        return None
+    try:
+        found = v1_task_store.find_request(_TASK_DB_PATH, key)
+    except Exception as exc:
+        _db_error(exc)
+        return {"status": 503, "body": _error_body("任务数据库不可用")}
+    if not found:
+        return None
+    previous, task = found
+    if previous != fingerprint:
+        return {"status": 409, "body": _error_body("同一幂等键不能提交不同的请求")}
+    task = _TASKS.get(task["id"], task)
+    return {"status": 200, "body": {**_task_public(task, task["kind"], summary=True), "replayed": True}}
+
+
 def _run_task(
     task_id: str,
     kind: str,
@@ -1518,12 +1691,16 @@ def _run_task(
     t0 = time.monotonic()
     with _TASK_LOCK:
         task = _TASKS.get(task_id)
-        if task is None or task.get("status") == "cancelled":
+        if not _active(task_id):
+            return
+        if task["status"] != "queued":
             return
         task["status"] = "processing"
         task["started_at"] = time.time()
         task["updated_at"] = time.time()
-        _persist_task(task)
+        if _persist_task(task) is False:
+            task.update(status="failed", error="数据库写入失败，未提交上游")
+            return
 
     prompt = params["prompt"]
     images = params["images"]
@@ -1546,9 +1723,11 @@ def _run_task(
     used_failover = False
 
     for idx, (service_id, model, _meta) in enumerate(candidates):
+        if idx and not _switch_route(task_id, service_id, model):
+            return
         with _TASK_LOCK:
             task = _TASKS.get(task_id)
-            if task is None or task.get("status") == "cancelled":
+            if not _active(task_id):
                 return
             task["service"] = service_id
             task["model"] = model
@@ -1557,32 +1736,31 @@ def _run_task(
         final_sid, final_mid = service_id, model
         used_failover = idx > 0
         try:
-            if service_id == "colab":
-                res = colab_studio.execute_colab_task(kind, model, params)
-            else:
-                res = _execute(
-                service_id,
-                model,
-                prompt,
-                images,
-                aspect_ratio,
-                duration,
-                services,
-                get_api_key,
-                video_media_id=video_media_id,
-                keep_url=keep_url,
-                max_audios=max_audios,
-                resolution=resolution,
-                quality=quality,
-                negative_prompt=negative_prompt,
-                voice=voice,
-                n=target_n if kind == "image" else 1,
-                source_videos=source_videos if kind == "video" else None,
-            )
+            # 只对明确限流的请求退避，不重放网络超时等结果未知的调用。
+            for retry in range(3):
+                if not _active(task_id):
+                    return
+                if service_id == "colab":
+                    res = colab_studio.execute_colab_task(kind, model, params)
+                else:
+                    res = _execute(
+                        service_id, model, prompt, images, aspect_ratio, duration, services, get_api_key,
+                        video_media_id=video_media_id, keep_url=keep_url, max_audios=max_audios,
+                        resolution=resolution, quality=quality, negative_prompt=negative_prompt,
+                        voice=voice, n=target_n if kind == "image" else 1,
+                        source_videos=source_videos if kind == "video" else None,
+                        check_active=lambda: _active(task_id),
+                    )
+                if res.get("ok") or res.get("outcome_unknown") or res.get("status") != 429 or retry == 2:
+                    break
+                with _WAKE:
+                    _WAKE.wait_for(lambda: not _active(task_id), timeout=2 ** retry)
             # 生图且请求 n > 1 时，若上游单次仅返回 1 张则顺序补齐至 target_n 张
             if res.get("ok") and kind == "image" and target_n > 1:
                 collected_imgs = list(res.get("images") or [])
                 while len(collected_imgs) < target_n:
+                    if not _active(task_id):
+                        return
                     extra = _execute(
                         service_id,
                         model,
@@ -1596,6 +1774,7 @@ def _run_task(
                         resolution=resolution,
                         quality=quality,
                         negative_prompt=negative_prompt,
+                        check_active=lambda: _active(task_id),
                     )
                     if not extra.get("ok") or not extra.get("images"):
                         break
@@ -1606,6 +1785,8 @@ def _run_task(
         except Exception as exc:
             res = {"ok": False, "error": f"internal error: {exc}"}
 
+        if not _active(task_id):
+            return
         ok_now = bool(res.get("ok"))
         err_now = "" if ok_now else str(res.get("error") or "生成失败")
         attempts.append({"service": service_id, "model": model, "ok": ok_now, "error": err_now[:160]})
@@ -1617,13 +1798,13 @@ def _run_task(
             err_now,
         )
         final_res = res
-        if ok_now:
+        if ok_now or res.get("outcome_unknown") or res.get("status") in (408, 504) or "internal error:" in err_now:
             break
 
     elapsed_ms = (time.monotonic() - t0) * 1000
     with _TASK_LOCK:
         task = _TASKS.get(task_id)
-        if task is None or task.get("status") == "cancelled":
+        if not _active(task_id):
             return
         task["updated_at"] = time.time()
         task["service"] = final_sid
@@ -1643,6 +1824,8 @@ def _run_task(
         else:
             task["status"] = "failed"
             task["error"] = str(final_res.get("error") or "生成失败")
+            if final_res.get("outcome_unknown") or final_res.get("status") in (408, 504):
+                task["error"] = "上游结果未知，请先核对再重试：" + task["error"]
         _persist_task(task)
     record_metric(
         f"/v1/{kind}/task",
@@ -1668,35 +1851,39 @@ def _prune_tasks_locked() -> None:
         _TASKS.pop(t["id"], None)
 
 
-def list_tasks(limit: int = 50) -> list[dict[str, Any]]:
+def list_tasks(limit: int = 50, *, summary: bool = False) -> list[dict[str, Any]]:
     with _TASK_LOCK:
-        now = time.time()
         items = sorted(_TASKS.values(), key=lambda t: t.get("created_at", 0), reverse=True)[:limit]
         out: list[dict[str, Any]] = []
         for task in items:
-            if task["status"] in ("queued", "processing"):
-                started = task.get("started_at") or task.get("created_at") or 0
-                if started and (now - started) > _TASK_TIMEOUT_SEC:
-                    task["status"] = "failed"
-                    task["error"] = f"任务超时（超过 {int(_TASK_TIMEOUT_SEC)} 秒未完成）"
-                    task["updated_at"] = now
-            pub = _task_public(task, str(task.get("kind") or "image"))
+            _active(task["id"])
+            pub = _task_public(task, str(task.get("kind") or "image"), summary=summary)
             pub["prompt_preview"] = str(task.get("prompt") or "")[:80]
             out.append(pub)
         return out
 
 
 def cancel_task(task_id: str) -> tuple[bool, str]:
+    _init_task_db()
     with _TASK_LOCK:
         task = _TASKS.get(str(task_id))
         if task is None:
+            try:
+                persisted = _lookup_task(task_id)
+            except V1Error:
+                return False, "任务数据库无法读取"
+            if persisted is not None:
+                return False, f"任务当前状态为 {persisted['status']}，无法取消"
             return False, "任务不存在"
-        if task["status"] not in ("queued", "processing"):
+        if not _active(task_id):
             return False, f"任务当前状态为 {task['status']}，无法取消"
+        _QUEUE.pending.pop(str(task_id), None)
+        _WAKE.notify_all()
         task["status"] = "cancelled"
         task["error"] = "用户已取消"
         task["updated_at"] = time.time()
-        return True, "任务已标记取消"
+        _persist_task(task)
+        return True, "本地调度已取消，已发出的上游请求可能仍在运行，取消不等同于上游退款"
 
 
 def create_task(
@@ -1705,8 +1892,19 @@ def create_task(
     services: list[dict[str, Any]],
     get_api_key: Callable[[str], str],
     runtime_cache: dict[str, dict[str, Any]] | None = None,
+    *, idempotency_key: str = "", client: str = "", priority: int = 0,
 ) -> dict[str, Any]:
+    if not isinstance(payload, dict) or not isinstance(priority, int) or not 0 <= priority <= 2 or len(client) > 128 or len(idempotency_key) > 200:
+        return {"status": 400, "body": _error_body("无效任务参数、优先级或标识长度")}
     _init_task_db()
+    key = _digest(json.dumps([client, idempotency_key])) if idempotency_key else ""
+    fingerprint = _digest(json.dumps([kind, payload], sort_keys=True)) if key else ""
+    with _TASK_LOCK:
+        if not _TASK_DB_READY or _DIRTY:
+            return {"status": 503, "body": _error_body("任务数据库未就绪，请检查存储")}
+        replay = _replay(key, fingerprint)
+        if replay:
+            return replay
     raw_model = str(payload.get("model") or "").strip()
     explicit_sid = str(payload.get("service_id") or "").strip()
     model_ref = f"{explicit_sid}/{raw_model}" if (explicit_sid and "/" not in raw_model and raw_model) else raw_model
@@ -1722,24 +1920,52 @@ def create_task(
     except V1Error as e:
         return {"body": _error_body(e.message), "status": e.status}
 
+    req_snapshot = task_history.build_request_snapshot(
+        kind,
+        payload,
+        params,
+        requested_model=model_ref or model,
+        resolved_model=model,
+        resolved_service=service_id,
+    )
     task_id = uuid.uuid4().hex
     with _TASK_LOCK:
+        replay = _replay(key, fingerprint)
+        if replay:
+            return replay
+        if len(_QUEUE.pending) >= _QUEUE.capacity:
+            return {"status": 429, "body": _error_body("等待队列已满，请稍后提交")}
         task_rec = {
             "id": task_id,
             "status": "queued",
             "kind": kind,
             "model": model,
+            "requested_model": model_ref or model,
             "service": service_id,
             "prompt": params["prompt"][:200],
+            "request_snapshot": req_snapshot,
             "created_at": time.time(),
             "updated_at": time.time(),
         }
+        if key:
+            task_rec["_new_key"] = (key, fingerprint)
+        if _DIRTY or _persist_task(task_rec) is False:
+            return {"status": 503, "body": _error_body("任务写入失败，未提交上游")}
         _TASKS[task_id] = task_rec
         _prune_tasks_locked()
-        _persist_task(task_rec)
-
-    _EXECUTOR.submit(_run_task, task_id, kind, candidates, params, services, get_api_key)
+        account = str(params.get("email") or "").lower()
+        _QUEUE.pending[task_id] = Job(task_id, _digest(client), priority, account,
+                                     (kind, candidates, params, services, get_api_key), time.monotonic())
+        _dispatch()
     return {"body": {"id": task_id, "status": "queued", "model": model, "service": service_id}, "status": 200}
+
+
+def _lookup_task(task_id):
+    try:
+        return v1_task_store.get_task_by_id(_TASK_DB_PATH, str(task_id))
+    except (sqlite3.Error, OSError) as exc:
+        _db_error(exc)
+        raise V1Error(503, "任务数据库无法读取") from exc
 
 
 def get_task(task_id: str, kind: str) -> dict[str, Any]:
@@ -1747,15 +1973,75 @@ def get_task(task_id: str, kind: str) -> dict[str, Any]:
     with _TASK_LOCK:
         task = _TASKS.get(str(task_id))
         if task is None:
+            task = _lookup_task(task_id)
+        if task is None:
             raise V1Error(404, f"unknown task: {task_id}")
-        if task["status"] in ("queued", "processing"):
-            started = task.get("started_at") or task.get("created_at") or 0
-            if started and (time.time() - started) > _TASK_TIMEOUT_SEC:
-                task["status"] = "failed"
-                task["error"] = f"任务超时（超过 {int(_TASK_TIMEOUT_SEC)} 秒未完成）"
-                task["updated_at"] = time.time()
-                _persist_task(task)
+        _active(task_id)
         return _task_public(task, kind)
+
+
+def _refresh_tasks():
+    _init_task_db()
+    with _TASK_LOCK:
+        for tid in _TASKS:
+            _active(tid)
+
+
+def list_task_history(
+    *,
+    task_id: str = "",
+    limit: int = 20,
+    before_ts: float | None = None,
+    before_id: str = "",
+    offset: int = 0,
+    status: str = "",
+    kind: str = "",
+    service: str = "",
+    since_ts: float | None = None,
+    until_ts: float | None = None,
+) -> dict[str, Any]:
+    """按完整 ID 精确查询或按时间倒序分页读取任务历史轻摘要。"""
+    _refresh_tasks()
+    return task_history.query_history_page(
+        _TASK_DB_PATH,
+        _TASKS,
+        _TASK_LOCK,
+        task_id=task_id,
+        limit=limit,
+        before_ts=before_ts,
+        before_id=before_id,
+        offset=offset,
+        status=status,
+        kind=kind,
+        service=service,
+        since_ts=since_ts,
+        until_ts=until_ts,
+        timeout_sec=0,
+    )
+
+
+def get_task_history_detail(task_id: str) -> tuple[int, dict[str, Any]]:
+    """按完整 ID 获取任务历史详情（含失败日志目标与重试参数预览）。"""
+    _refresh_tasks()
+    return task_history.get_task_detail(
+        _TASK_DB_PATH,
+        _TASKS,
+        _TASK_LOCK,
+        task_id,
+        timeout_sec=0,
+    )
+
+
+def handle_history_get(path: str, query: str = "") -> tuple[int, dict[str, Any]] | None:
+    """供 app.py 挂载的 /api/v1-gateway/history* HTTP GET 统一分发入口。"""
+    _refresh_tasks()
+    try:
+        return task_history.handle_history_get(
+            path, query, _TASK_DB_PATH, _TASKS, _TASK_LOCK, timeout_sec=0,
+        )
+    except (sqlite3.Error, OSError) as exc:
+        _db_error(exc)
+        return 503, {"ok": False, "message": "任务数据库无法读取"}
 
 
 def audio_speech(

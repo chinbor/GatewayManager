@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="logo.png" width="96" height="96" alt="PrismGate Logo" />
+  <img src="assets/logo.png" width="96" height="96" alt="PrismGate Logo" />
 </p>
 
 <h1 align="center">PrismGate</h1>
@@ -31,7 +31,7 @@
 - **OpenAI-Compatible Multimodal `/v1/*` Aggregator**
   - Unified endpoints for streaming chat & tool calls, image generation/editing, text/image/reference video generation & video extend, AI music, TTS, ASR, and **Colab open-source voice cloning (`F5-TTS`)**.
   - Automatic media normalization: fetches external image/audio URLs into standard `data:<mime>;base64,...` (opt-out via `response_format="url"`) and transcodes M4A/MP4 audio to standard MP3 via `ffmpeg`.
-  - Lightweight SQLite task persistence (`v1-tasks.db`), concurrency limits, and task cancellation.
+  - Lightweight SQLite task persistence (`data/databases/v1-tasks.db`), concurrency limits, and task cancellation.
 - **Smart Routing & Dynamic Model Lifecycle**
   - **`auto/*` semantic aliases**: `auto/chat-best`, `auto/chat-fast`, `auto/image-best`, `auto/video-best`, `auto/video-ref`, `auto/music-best`, `auto/tts-best` — free-tier gateways first, credit-consuming gateways as fallback.
   - **3-class error governance**: automatically classifies upstream failures into *deprecated / 404* (auto-hidden with 7-day reprobe), *subscription tier required / 403* (dynamic visibility based on online Pro/Ultra accounts), and *transient / 429 / 5xx* (3–5 min in-memory circuit breaker).
@@ -64,7 +64,7 @@ git clone https://github.com/chinbor/PrismGate.git
 cd PrismGate
 
 pip install -r requirements.txt
-cp settings.example.json settings.json
+python -m core.layout migrate
 
 # Launch with native desktop window & system tray
 python app.py
@@ -73,7 +73,7 @@ python app.py
 python app.py --no-window
 ```
 
-Open the local dashboard at `http://127.0.0.1:18999/`. On first launch, a strong random Bearer API key (`gm_...`) is generated automatically and saved to local `settings.json`.
+Open the local dashboard at `http://127.0.0.1:18999/`. On first launch, a strong random Bearer API key (`gm_...`) is generated automatically and saved to local `data/settings.json`.
 
 ### Optional Environment Variables
 
@@ -129,7 +129,7 @@ All `/v1/*` endpoints require `Authorization: Bearer <v1_api_key>`.
 
 ## Contributing & License
 
-- Architecture & agent handbook: [AGENTS.md](AGENTS.md)
-- Contribution guide: [CONTRIBUTING.md](CONTRIBUTING.md)
+- [Architecture](docs/architecture.md) and [agent guide](AGENTS.md)
+- [Contributor guide](CONTRIBUTING.md) · Run `python scripts/check.py` from the repository root.
 - Third-party gateway attributions: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 - License: [MIT License](LICENSE)

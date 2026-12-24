@@ -37,6 +37,8 @@ class _FakeStreamResp:
 class EnhancementTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
+        self.enterContext(patch.multiple(v1_gateway, _TASKS={}, _TASK_DB_READY=False,
+                                         _TASK_DB_PATH=str(Path(self.temp.name) / "tasks.db")))
         self.health_patch = patch.object(model_health, "PATH", str(Path(self.temp.name) / "health.json"))
         self.health_patch.start()
         with model_catalog._MODELS_CACHE_LOCK:

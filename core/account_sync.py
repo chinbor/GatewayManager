@@ -34,6 +34,20 @@ from core.config import gateway_path
 AUTO_HEAL_COOLDOWN_SEC = 3600  # 单账号自动急救基础冷却 60 分钟
 AUTO_HEAL_BACKOFF_SECS = (3600, 21600, 86400)  # 连续失败指数退避：1h -> 6h -> 24h
 AUTO_HEAL_MAX_CONSECUTIVE_FAILURES = 3  # 同一目标连续自动急救失败达上限后熔断暂停，需人工重登恢复
+GATEWAY_TARGETS: tuple[str, ...] = (
+    "aistudio2api",
+    "gemini2api",
+    "flow2api",
+    "flowmusic2api",
+    "vids2api",
+)
+_GATEWAY_SYNC_FLAGS: dict[str, str] = {
+    "aistudio2api": "sync_aistudio2api",
+    "gemini2api": "sync_gemini2api",
+    "flow2api": "sync_flow2api",
+    "flowmusic2api": "sync_flowmusic2api",
+    "vids2api": "sync_vids2api",
+}
 FLOW_URL = "https://flow.google.com/projects"
 FLOWMUSIC_URL = "https://www.flowmusic.app/"
 VIDS_URL = "https://docs.google.com/videos/u/0/"
@@ -528,25 +542,29 @@ class AccountSyncManager:
                 continue
         return tiers
 
-    def _build_live_gateways(self, email: str, acc: dict[str, Any], acc_cache: dict[str, dict[str, Any]]) -> tuple[dict[str, dict[str, str]], str]:
-        """复用主界面 _ACCOUNT_CACHE 构造单账号四端实时状态，确保主界面与弹窗 100% 一致。"""
+    def _build_live_gateways(
+        self,
+        email: str,
+        acc: dict[str, Any],
+        acc_cache: dict[str, dict[str, Any]],
+        now: float | None = None,
+    ) -> tuple[dict[str, dict[str, Any]], str]:
+        """复用主界面 _ACCOUNT_CACHE 构造单账号五端实时状态，并融合按网关同步结果、上次成功与下次可重试时间。"""
         el = email.strip().lower()
-        gw_defs = (
-            ("aistudio2api", "sync_aistudio2api"),
-            ("gemini2api", "sync_gemini2api"),
-            ("flow2api", "sync_flow2api"),
-            ("flowmusic2api", "sync_flowmusic2api"),
-            ("vids2api", "sync_vids2api"),
-        )
-        gateways: dict[str, dict[str, str]] = {}
+        now_ts = float(now if now is not None else time.time())
+        gw_sync_map = acc.get("gateway_sync") if isinstance(acc.get("gateway_sync"), dict) else {}
+        fail_map = acc.get("heal_failures") if isinstance(acc.get("heal_failures"), dict) else {}
+        paused_set = set(acc.get("heal_paused_targets") or [])
+        gateways: dict[str, dict[str, Any]] = {}
         checked_states: list[str] = []
-        for sid, flag_key in gw_defs:
+        for sid in GATEWAY_TARGETS:
+            flag_key = _GATEWAY_SYNC_FLAGS[sid]
             enabled = bool(acc.get(flag_key, True))
             svc_info = acc_cache.get(sid) or {}
             svc_state = str(svc_info.get("state") or "offline")
             per_acc = svc_info.get("per_account") if isinstance(svc_info.get("per_account"), dict) else {}
             if svc_state == "offline":
-                entry = {"state": "offline", "label": "网关未运行"}
+                entry: dict[str, Any] = {"state": "offline", "label": "网关未运行"}
             elif el in per_acc and isinstance(per_acc[el], dict):
                 entry = {
                     "state": str(per_acc[el].get("state") or "ok"),
@@ -556,9 +574,26 @@ class AccountSyncManager:
                 entry = {"state": "missing", "label": "未导入"}
             else:
                 entry = {"state": svc_state, "label": str(svc_info.get("summary") or "未知")}
+
+            rec = gw_sync_map.get(sid) if isinstance(gw_sync_map.get(sid), dict) else {}
+            cd_until = self._get_target_cooldown_until(acc, sid)
+            retry_left_sec = max(0, int(cd_until - now_ts))
+            next_retry_at = int(cd_until) if retry_left_sec > 0 else 0
+            entry.update({
+                "enabled": enabled,
+                "sync_status": str(rec.get("status") or "idle"),
+                "sync_outcome": str(rec.get("outcome") or "idle"),
+                "sync_message": str(rec.get("message") or ""),
+                "last_sync_at": int(rec.get("last_sync_at") or 0),
+                "last_success_at": int(rec.get("last_success_at") or 0),
+                "next_retry_at": next_retry_at,
+                "retry_left_sec": retry_left_sec,
+                "heal_failures": int(fail_map.get(sid) or 0),
+                "heal_paused": sid in paused_set,
+            })
             gateways[sid] = entry
             if enabled:
-                checked_states.append(entry["state"])
+                checked_states.append(str(entry["state"]))
 
         if not checked_states or all(s == "offline" for s in checked_states):
             live_status = "offline"
@@ -581,8 +616,17 @@ class AccountSyncManager:
                 em = acc["email"]
                 pdir = os.path.join(self.profiles_root, acc["profile_dir"])
                 alive, _ = self._is_headed_alive(em)
-                cd_left = max(0, int(self._max_cooldown_until(acc) - now))
-                gateways, live_status = self._build_live_gateways(em, acc, acc_cache)
+                max_cd = self._max_cooldown_until(acc)
+                cd_left = max(0, int(max_cd - now))
+                gateways, live_status = self._build_live_gateways(em, acc, acc_cache, now=now)
+                failed_targets = [
+                    sid for sid in GATEWAY_TARGETS
+                    if gateways[sid]["enabled"] and gateways[sid]["sync_status"] == "err"
+                ]
+                gw_success_times = [int(gateways[sid].get("last_success_at") or 0) for sid in GATEWAY_TARGETS]
+                last_success_at = max(gw_success_times) if gw_success_times else 0
+                if last_success_at == 0 and str(acc.get("last_status") or "") == "ok":
+                    last_success_at = int(acc.get("last_sync_at") or 0)
                 items.append({
                     "email": em,
                     "tier": real_tiers.get(em.lower(), ""),
@@ -596,10 +640,13 @@ class AccountSyncManager:
                     "profile_ready": os.path.isdir(pdir) and bool(os.listdir(pdir)) if os.path.isdir(pdir) else False,
                     "browser_open": alive,
                     "last_sync_at": int(acc.get("last_sync_at") or 0),
+                    "last_success_at": last_success_at,
                     "last_status": str(acc.get("last_status") or "idle"),
                     "last_message": str(acc.get("last_message") or ""),
                     "cooldown_left_min": (cd_left + 59) // 60 if cd_left > 0 else 0,
+                    "next_retry_at": int(max_cd) if cd_left > 0 else 0,
                     "heal_paused_targets": list(acc.get("heal_paused_targets") or []),
+                    "failed_targets": failed_targets,
                     "gateways": gateways,
                     "live_status": live_status,
                 })
@@ -610,6 +657,62 @@ class AccountSyncManager:
             "healing": self._healing,
             "accounts": items,
         }
+
+    @staticmethod
+    def normalize_targets(targets: Any) -> set[str] | None:
+        """将外部传入的 targets（list/set/tuple/逗号分隔串）规范化为合法网关集合；None 表示未限定。"""
+        if targets is None:
+            return None
+        raw_items: list[str]
+        if isinstance(targets, str):
+            raw_items = [x.strip().lower() for x in targets.split(",") if x.strip()]
+        elif isinstance(targets, (list, tuple, set)):
+            raw_items = [str(x).strip().lower() for x in targets if str(x).strip()]
+        else:
+            return set()
+        valid = set(GATEWAY_TARGETS)
+        return {item for item in raw_items if item in valid}
+
+    def get_failed_targets(self, email: str) -> list[str]:
+        """返回该账号当前已启用且最近一次同步失败的网关 ID 列表（供局部重试使用）。"""
+        key = email.strip().lower()
+        with self._lock:
+            acc = self._find(key)
+            if not acc:
+                return []
+            gw_sync_map = acc.get("gateway_sync") if isinstance(acc.get("gateway_sync"), dict) else {}
+            failed: list[str] = []
+            for sid in GATEWAY_TARGETS:
+                if not bool(acc.get(_GATEWAY_SYNC_FLAGS[sid], True)):
+                    continue
+                rec = gw_sync_map.get(sid)
+                if isinstance(rec, dict) and str(rec.get("status") or "") == "err":
+                    failed.append(sid)
+            return failed
+
+    def retry_failed_targets(
+        self,
+        email: str,
+        targets: list[str] | set[str] | tuple[str, ...] | str | None = None,
+    ) -> tuple[bool, str]:
+        """局部重试：仅重试失败项（或调用方指定的失败网关子集），绝不触碰已成功的网关。"""
+        key = email.strip().lower()
+        with self._lock:
+            acc = self._find(key)
+            if not acc:
+                return False, f"未找到账号 {key}"
+            enabled_set = {sid for sid in GATEWAY_TARGETS if bool(acc.get(_GATEWAY_SYNC_FLAGS[sid], True))}
+        if targets is not None:
+            requested = self.normalize_targets(targets) or set()
+            chosen = requested & enabled_set & set(self.get_failed_targets(key))
+            if not chosen:
+                return False, f"{key} 未指定有效的已启用失败网关"
+        else:
+            failed = self.get_failed_targets(key)
+            chosen = set(failed) & enabled_set
+            if not chosen:
+                return False, f"{key} 当前没有待重试的失败网关"
+        return self.sync_account(key, is_auto_heal=False, only_targets=chosen)
 
     def upsert_account(self, payload: dict[str, Any]) -> tuple[bool, str]:
         email = str(payload.get("email") or "").strip().lower()
@@ -1448,23 +1551,24 @@ class AccountSyncManager:
         self,
         email: str,
         is_auto_heal: bool = False,
-        only_targets: set[str] | None = None,
+        only_targets: set[str] | list[str] | tuple[str, ...] | None = None,
     ) -> tuple[bool, str]:
         chrome = find_system_chrome()
         if not chrome:
             return False, "未检测到本机 Chrome 或 Edge 浏览器"
         key = email.strip().lower()
+        norm_targets = self.normalize_targets(only_targets) if only_targets is not None else None
         with self._lock:
             acc = self._find(key)
             if not acc:
                 return False, f"未找到账号 {key}"
             pdir = os.path.join(self.profiles_root, acc["profile_dir"])
-            if only_targets is not None:
-                sync_ai = ("aistudio2api" in only_targets) and bool(acc.get("sync_aistudio2api", True))
-                sync_gm = ("gemini2api" in only_targets) and bool(acc.get("sync_gemini2api", True))
-                sync_f2 = ("flow2api" in only_targets) and bool(acc.get("sync_flow2api", True))
-                sync_fm = ("flowmusic2api" in only_targets) and bool(acc.get("sync_flowmusic2api", True))
-                sync_vids = ("vids2api" in only_targets) and bool(acc.get("sync_vids2api", True))
+            if norm_targets is not None:
+                sync_ai = ("aistudio2api" in norm_targets) and bool(acc.get("sync_aistudio2api", True))
+                sync_gm = ("gemini2api" in norm_targets) and bool(acc.get("sync_gemini2api", True))
+                sync_f2 = ("flow2api" in norm_targets) and bool(acc.get("sync_flow2api", True))
+                sync_fm = ("flowmusic2api" in norm_targets) and bool(acc.get("sync_flowmusic2api", True))
+                sync_vids = ("vids2api" in norm_targets) and bool(acc.get("sync_vids2api", True))
             else:
                 sync_ai = (not is_auto_heal) and bool(acc.get("sync_aistudio2api", True))
                 sync_gm = (not is_auto_heal) and bool(acc.get("sync_gemini2api", True))
@@ -1504,6 +1608,7 @@ class AccountSyncManager:
         with self._sync_lock:
             alive, headed_port = self._is_headed_alive(key, check_cdp=True)
             results: list[str] = []
+            target_outcomes: dict[str, dict[str, Any]] = {}
             all_ok = True
 
             # 1) 全 5 个 Google 系网关低风险防冲突处理（未打开人工登录窗口时生效）：
@@ -1511,33 +1616,45 @@ class AccountSyncManager:
             #    - 自动急救（is_auto_heal）：Flow2API / FlowMusic2API 优先走后台纯 HTTP 协议刷新，失败再兜底无头 Chrome。
             if sync_ai and not alive and not is_auto_heal:
                 if self._is_cached_gateway_account_healthy("aistudio2api", key):
-                    results.append("AIStudio2API: 后台长期凭证正常（跳过覆盖防冲突）")
+                    msg = "AIStudio2API: 后台长期凭证正常（跳过覆盖防冲突）"
+                    results.append(msg)
+                    target_outcomes["aistudio2api"] = {"ok": True, "outcome": "skipped_healthy", "message": msg}
                     sync_ai = False
             if sync_gm and not alive and not is_auto_heal:
                 if self._is_cached_gateway_account_healthy("gemini2api", key):
-                    results.append("Gemini2API: 后台长期凭证正常（跳过覆盖防冲突）")
+                    msg = "Gemini2API: 后台长期凭证正常（跳过覆盖防冲突）"
+                    results.append(msg)
+                    target_outcomes["gemini2api"] = {"ok": True, "outcome": "skipped_healthy", "message": msg}
                     sync_gm = False
             if sync_f2 and not alive:
                 if is_auto_heal:
                     ok_f2_proto, msg_f2_proto = self._try_flow2api_protocol_refresh(key)
                     if ok_f2_proto:
                         results.append(msg_f2_proto)
+                        target_outcomes["flow2api"] = {"ok": True, "outcome": "synced", "message": msg_f2_proto}
                         sync_f2 = False
                 elif self._is_flow2api_account_healthy(key):
-                    results.append("Flow2API: 后台协议保活正常（跳过浏览器覆盖防冲突）")
+                    msg = "Flow2API: 后台协议保活正常（跳过浏览器覆盖防冲突）"
+                    results.append(msg)
+                    target_outcomes["flow2api"] = {"ok": True, "outcome": "skipped_healthy", "message": msg}
                     sync_f2 = False
             if sync_fm and not alive:
                 if is_auto_heal:
                     ok_proto, msg_proto = self._try_flowmusic_protocol_refresh(key)
                     if ok_proto:
                         results.append(msg_proto)
+                        target_outcomes["flowmusic2api"] = {"ok": True, "outcome": "synced", "message": msg_proto}
                         sync_fm = False
                 elif self._is_flowmusic_account_healthy(key):
-                    results.append("FlowMusic2API: 后台协议保活正常（跳过浏览器覆盖防冲突）")
+                    msg = "FlowMusic2API: 后台协议保活正常（跳过浏览器覆盖防冲突）"
+                    results.append(msg)
+                    target_outcomes["flowmusic2api"] = {"ok": True, "outcome": "skipped_healthy", "message": msg}
                     sync_fm = False
             if sync_vids and not alive and not is_auto_heal:
                 if self._is_vids2api_account_healthy(key):
-                    results.append("Vids2API: 后台 HTTP 保活正常（跳过浏览器覆盖防冲突）")
+                    msg = "Vids2API: 后台 HTTP 保活正常（跳过浏览器覆盖防冲突）"
+                    results.append(msg)
+                    target_outcomes["vids2api"] = {"ok": True, "outcome": "skipped_healthy", "message": msg}
                     sync_vids = False
 
             cookies: list[dict[str, Any]] | None = None
@@ -1613,12 +1730,34 @@ class AccountSyncManager:
                         cookies = _normalize_chrome_cookies(raw_cookies)
                     elif sync_f2 or sync_fm:
                         msg = f"{key} 尚未建立独立环境，请先点「登录」完成首次人工登录"
-                        self._record_result(key, "warn", msg, set_cooldown=is_auto_heal, targets=planned_targets)
+                        for pending_t in planned_targets:
+                            if pending_t not in target_outcomes:
+                                target_outcomes[pending_t] = {"ok": False, "outcome": "failed", "message": msg}
+                        self._record_result(
+                            key,
+                            "warn",
+                            msg,
+                            set_cooldown=is_auto_heal,
+                            targets=planned_targets,
+                            is_auto_heal=is_auto_heal,
+                            target_outcomes=target_outcomes,
+                        )
                         return False, msg
                 except Exception as e:
                     if sync_f2 or sync_fm:
                         msg = f"采集 {key} Cookie 失败: {e}"
-                        self._record_result(key, "err", msg, set_cooldown=is_auto_heal, targets=planned_targets)
+                        for pending_t in planned_targets:
+                            if pending_t not in target_outcomes:
+                                target_outcomes[pending_t] = {"ok": False, "outcome": "failed", "message": msg}
+                        self._record_result(
+                            key,
+                            "err",
+                            msg,
+                            set_cooldown=is_auto_heal,
+                            targets=planned_targets,
+                            is_auto_heal=is_auto_heal,
+                            target_outcomes=target_outcomes,
+                        )
                         return False, msg
                 finally:
                     if temp_proc is not None:
@@ -1639,26 +1778,31 @@ class AccountSyncManager:
             if sync_ai:
                 ok_ai, msg_ai = self._push_to_aistudio2api(key, cookies, proxy)
                 results.append(msg_ai)
+                target_outcomes["aistudio2api"] = {"ok": bool(ok_ai), "outcome": "synced" if ok_ai else "failed", "message": msg_ai}
                 if not ok_ai:
                     all_ok = False
             if sync_gm:
                 ok_gm, msg_gm = self._push_to_gemini2api(key, cookies, proxy)
                 results.append(msg_gm)
+                target_outcomes["gemini2api"] = {"ok": bool(ok_gm), "outcome": "synced" if ok_gm else "failed", "message": msg_gm}
                 if not ok_gm:
                     all_ok = False
             if sync_f2:
                 ok_f2, msg_f2 = self._push_to_flow2api(key, cookies or [])
                 results.append(msg_f2)
+                target_outcomes["flow2api"] = {"ok": bool(ok_f2), "outcome": "synced" if ok_f2 else "failed", "message": msg_f2}
                 if not ok_f2:
                     all_ok = False
             if sync_fm:
                 ok_fm, msg_fm = self._push_to_flowmusic2api(key, cookies or [])
                 results.append(msg_fm)
+                target_outcomes["flowmusic2api"] = {"ok": bool(ok_fm), "outcome": "synced" if ok_fm else "failed", "message": msg_fm}
                 if not ok_fm:
                     all_ok = False
             if sync_vids:
                 ok_vids, msg_vids = self._push_to_vids2api(key, cookies or [], proxy=proxy, editor_url=vids_editor_url)
                 results.append(msg_vids)
+                target_outcomes["vids2api"] = {"ok": bool(ok_vids), "outcome": "synced" if ok_vids else "failed", "message": msg_vids}
                 if not ok_vids:
                     all_ok = False
 
@@ -1670,6 +1814,7 @@ class AccountSyncManager:
                 set_cooldown=is_auto_heal,
                 targets=planned_targets,
                 is_auto_heal=is_auto_heal,
+                target_outcomes=target_outcomes,
             )
             if is_auto_heal:
                 self._emit_event(
@@ -1691,6 +1836,7 @@ class AccountSyncManager:
         set_cooldown: bool = False,
         targets: list[str] | None = None,
         is_auto_heal: bool = False,
+        target_outcomes: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         now = int(time.time())
         paused_notice: list[str] = []
@@ -1704,39 +1850,98 @@ class AccountSyncManager:
                 if not isinstance(fail_map, dict):
                     fail_map = {}
                 paused_set = set(acc.get("heal_paused_targets") or [])
+                gw_sync = acc.get("gateway_sync")
+                if not isinstance(gw_sync, dict):
+                    gw_sync = {}
+                cd_map = acc.get("cooldowns")
+                if not isinstance(cd_map, dict):
+                    cd_map = {}
 
-                if status == "ok":
-                    # 无论自动急救还是人工同步成功，均清零对应目标的连续失败计数与熔断暂停状态
-                    for t in (targets or list(fail_map.keys())):
-                        fail_map.pop(t, None)
-                        paused_set.discard(t)
-                elif is_auto_heal and targets:
-                    for t in targets:
-                        cnt = int(fail_map.get(t) or 0) + 1
-                        fail_map[t] = cnt
-                        if cnt >= AUTO_HEAL_MAX_CONSECUTIVE_FAILURES:
-                            paused_set.add(t)
-                            paused_notice.append(t)
+                if target_outcomes:
+                    for t, info in target_outcomes.items():
+                        ok_t = bool(info.get("ok"))
+                        outcome_t = str(info.get("outcome") or ("synced" if ok_t else "failed"))
+                        msg_t = str(info.get("message") or "")[:200]
+                        prev = gw_sync.get(t) if isinstance(gw_sync.get(t), dict) else {}
+                        prev_success = int(prev.get("last_success_at") or 0)
+                        gw_sync[t] = {
+                            "status": "ok" if ok_t else "err",
+                            "outcome": outcome_t,
+                            "message": msg_t,
+                            "last_sync_at": now,
+                            "last_success_at": now if ok_t else prev_success,
+                        }
+                        if ok_t:
+                            fail_map.pop(t, None)
+                            paused_set.discard(t)
+                            if not is_auto_heal:
+                                cd_map.pop(t, None)
+                        elif is_auto_heal:
+                            cnt = int(fail_map.get(t) or 0) + 1
+                            fail_map[t] = cnt
+                            if cnt >= AUTO_HEAL_MAX_CONSECUTIVE_FAILURES:
+                                paused_set.add(t)
+                                paused_notice.append(t)
 
-                acc["heal_failures"] = fail_map
-                acc["heal_paused_targets"] = sorted(paused_set)
-
-                if set_cooldown:
-                    cd_map = acc.get("cooldowns")
-                    if not isinstance(cd_map, dict):
-                        cd_map = {}
-                    if targets:
-                        for t in targets:
-                            if status == "ok":
+                    if set_cooldown:
+                        for t, info in target_outcomes.items():
+                            if bool(info.get("ok")):
                                 backoff = AUTO_HEAL_COOLDOWN_SEC
                             else:
                                 cnt = max(1, int(fail_map.get(t) or 1))
                                 idx = min(cnt - 1, len(AUTO_HEAL_BACKOFF_SECS) - 1)
                                 backoff = AUTO_HEAL_BACKOFF_SECS[idx]
                             cd_map[t] = now + backoff
+                    if cd_map or "cooldowns" in acc:
                         acc["cooldowns"] = cd_map
-                    else:
-                        acc["cooldown_until"] = now + AUTO_HEAL_COOLDOWN_SEC
+                else:
+                    if targets:
+                        for t in targets:
+                            prev = gw_sync.get(t) if isinstance(gw_sync.get(t), dict) else {}
+                            prev_success = int(prev.get("last_success_at") or 0)
+                            ok_t = status == "ok"
+                            gw_sync[t] = {
+                                "status": "ok" if ok_t else "err",
+                                "outcome": "synced" if ok_t else "failed",
+                                "message": message[:200],
+                                "last_sync_at": now,
+                                "last_success_at": now if ok_t else prev_success,
+                            }
+
+                    if status == "ok":
+                        # 无论自动急救还是人工同步成功，均清零对应目标的连续失败计数与熔断暂停状态
+                        for t in (targets or list(fail_map.keys())):
+                            fail_map.pop(t, None)
+                            paused_set.discard(t)
+                            if not is_auto_heal:
+                                cd_map.pop(t, None)
+                    elif is_auto_heal and targets:
+                        for t in targets:
+                            cnt = int(fail_map.get(t) or 0) + 1
+                            fail_map[t] = cnt
+                            if cnt >= AUTO_HEAL_MAX_CONSECUTIVE_FAILURES:
+                                paused_set.add(t)
+                                paused_notice.append(t)
+
+                    if set_cooldown:
+                        if targets:
+                            for t in targets:
+                                if status == "ok":
+                                    backoff = AUTO_HEAL_COOLDOWN_SEC
+                                else:
+                                    cnt = max(1, int(fail_map.get(t) or 1))
+                                    idx = min(cnt - 1, len(AUTO_HEAL_BACKOFF_SECS) - 1)
+                                    backoff = AUTO_HEAL_BACKOFF_SECS[idx]
+                                cd_map[t] = now + backoff
+                            acc["cooldowns"] = cd_map
+                        else:
+                            acc["cooldown_until"] = now + AUTO_HEAL_COOLDOWN_SEC
+                    elif cd_map or "cooldowns" in acc:
+                        acc["cooldowns"] = cd_map
+
+                acc["gateway_sync"] = gw_sync
+                acc["heal_failures"] = fail_map
+                acc["heal_paused_targets"] = sorted(paused_set)
                 self._save()
         if paused_notice:
             self._emit_event(

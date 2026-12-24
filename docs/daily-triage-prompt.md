@@ -33,7 +33,7 @@ gh issue list --repo chinbor/GatewayManager --label "radar/daily" --state open -
 
 3. 🟢 低优先级（常规上游同步 & 文档/小修）
    - 列出可直接同步的上游仓库（如无本地冲突）；
-   - 同步完成后，执行 `python scripts/daily_radar.py --config radar-sources.json --mark-synced <id> <latest_sha>` 推进基线，避免重复提醒。
+   - 同步完成后，执行 `python scripts/daily_radar.py --config config/radar-sources.json --mark-synced <id> <latest_sha>` 推进基线，避免重复提醒。
 
 要求：过滤掉纯文档拼写或无关杂音；每条行动项用 1~2 句话讲清“为什么值得做 + 预计改哪些文件”；最后询问我今天要优先落地哪几项，不要擅自直接修改代码。
 ```
@@ -42,7 +42,7 @@ gh issue list --repo chinbor/GatewayManager --label "radar/daily" --state open -
 
 ## 三、后续接入 X (Twitter) 与其他社交媒体反馈
 
-当项目推广到 **X (Twitter)、Reddit、Linux.do、V2EX 或自建反馈表** 后，无需改动任何脚本代码，只需编辑仓库根目录的 [radar-sources.json](../radar-sources.json) 中的 `social_feeds`：
+当项目推广到 **X (Twitter)、Reddit、Linux.do、V2EX 或自建反馈表** 后，无需改动任何脚本代码，只需编辑仓库根目录的 [config/radar-sources.json](../config/radar-sources.json) 中的 `social_feeds`：
 
 1. **RSS / Atom / RSSHub 源（推荐，零 API 费用）**：
    - 例如通过自建或公共 RSSHub 订阅 X 关键词搜索或官方账号回复，将 `"type": "rss"`、`"url"`、`"keywords"` 填好并将 `"enabled": true`。

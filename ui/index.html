@@ -7,37 +7,81 @@
 <script>
 (function(){try{var t=localStorage.getItem('prismgate_theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t);}}catch(e){}})();
 </script>
-<link rel="stylesheet" href="/style.css?v=20261223theme" />
+<link rel="stylesheet" href="/style.css?v=20261224b2" />
+<link rel="stylesheet" href="/history.css?v=20261224hist" />
+<link rel="stylesheet" href="/access.css?v=20261224access" />
+<link rel="stylesheet" href="/model_details.css?v=20261224models" />
 </head>
 <body>
 
 <div class="app-shell">
-  <!-- 1. 极简单行顶栏（只保留最高频 5 入口，低频开关收进「设置」，运维收进下拉菜单） -->
+  <!-- 1. 极简单行顶栏（统一线性图标，主按钮仅保留聚合网关，确有异常时显示“需处理 N 项”） -->
   <div class="topbar">
     <div class="brand">
       <img src="/logo.png?v=prismgate" class="brand-logo" alt="PrismGate">
       <h1>PrismGate</h1>
       <span class="status-pill" id="statPill">加载中...</span>
+      <div class="issues-menu-wrap" id="issuesMenuWrap">
+        <button class="issue-pill" id="btnIssuesPill" type="button" hidden aria-expanded="false" aria-controls="issuesDropdown" onclick="toggleIssuesDropdown(event)">
+          <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          <span id="btnIssuesPillText">需处理 0 项</span>
+        </button>
+        <div class="issues-dropdown" id="issuesDropdown" role="region" aria-label="需处理异常清单" hidden>
+          <div class="issues-dropdown-head">
+            <span class="issues-dropdown-title" id="issuesDropdownTitle">需处理异常</span>
+            <span class="issues-dropdown-hint">点选即可直达修复入口</span>
+          </div>
+          <div class="issues-list" id="issuesList"></div>
+        </div>
+      </div>
       <span class="tray-hint">（× 最小化到托盘）</span>
     </div>
 
     <div class="top-actions">
-      <button class="btn" id="btnAccountSyncTop" onclick="openAccountSyncModal()" title="一处统一登录 Google 账号并低风险自动同步到 5 个 Google 系网关">🔑 账号托管</button>
-      <button class="btn btn-primary" id="btnV1Gateway" onclick="openV1Gateway()" title="查看聚合网关的接入地址、API Key、可用端点与模型清单">🔌 聚合网关</button>
-      <button class="btn" id="btnAlertSettings" onclick="openAlertSettingsModal()" title="配置代理、开机自启、崩溃自愈、后台密码与预警阈值">⚙ 设置</button>
-      <button class="btn" id="btnPreflight" onclick="openPreflightModal()" title="检查内置 Python 运行时、全部网关文件、Chrome、代理与端口状态">🧪 自检</button>
-      <button class="btn btn-icon" id="btnThemeToggle" onclick="toggleTheme()" title="切换午夜棱镜暗色 / 冰晶浅色主题">☀️</button>
+      <button class="btn" id="btnAccountSyncTop" type="button" onclick="openAccountSyncModal()" title="一处统一登录 Google 账号并低风险自动同步到 5 个 Google 系网关">
+        <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3L22 7l-3-3"/></svg>
+        <span>账号托管</span>
+      </button>
+      <button class="btn btn-primary" id="btnV1Gateway" type="button" onclick="openV1Gateway()" title="查看聚合网关的接入地址、API Key、可用端点与模型清单">
+        <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+        <span>聚合网关</span>
+      </button>
+      <button class="btn" id="btnAlertSettings" type="button" onclick="openAlertSettingsModal()" title="配置代理、开机自启、崩溃自愈、后台密码与预警阈值">
+        <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>设置</span>
+      </button>
+      <button class="btn" id="btnPreflight" type="button" onclick="openPreflightModal()" title="检查内置 Python 运行时、全部网关文件、Chrome、代理与端口状态">
+        <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6"/><path d="M10 3v6.5L4.8 18.4A2 2 0 0 0 6.5 21h11a2 2 0 0 0 1.7-2.6L14 9.5V3"/><path d="M8.5 14h7"/></svg>
+        <span id="btnPreflightText">自检</span>
+      </button>
+      <button class="btn btn-icon" id="btnThemeToggle" type="button" onclick="toggleTheme()" aria-label="切换暗色或浅色主题" title="切换午夜棱镜暗色 / 冰晶浅色主题">
+        <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+      </button>
       <div class="ops-menu-wrap" id="opsMenuWrap">
-        <button class="btn" id="btnOpsMenu" onclick="toggleOpsMenu(event)" title="启停全部、过期巡检、低速体检、清理日志与新手引导">🛠 运维 ▾</button>
-        <div class="ops-dropdown" id="opsDropdown">
-          <button class="btn btn-sm btn-danger" id="btnBatchToggle" onclick="closeOpsMenu();toggleAllRunning()">⏹ 全部停止</button>
-          <button class="btn btn-sm" id="btnInspect" onclick="closeOpsMenu();inspectAccounts()" title="主动向各网关及上游验证 Cookie/Token 是否过期或限流">🔍 过期巡检</button>
-          <button class="btn btn-sm" id="btnHealthSweep" onclick="closeOpsMenu();toggleHealthSweep()" title="按 6 秒间隔低速串行测试各运行中网关的代表模型，更新模型健康状态">🩺 低速体检</button>
-          <button class="btn btn-sm" id="btnTrimLogs" onclick="closeOpsMenu();trimLogs()" title="单文件超 20MB 自动轮转，点击立即清理大日志">🧹 日志 (0M)</button>
-          <button class="btn btn-sm" onclick="closeOpsMenu();toggleOnboardingPreview()" title="在当前窗口切换显示或隐藏 4 步新手引导条">👋 新手引导</button>
+        <button class="btn" id="btnOpsMenu" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="opsDropdown" onclick="toggleOpsMenu(event)" title="启停全部、过期巡检、低速体检、清理日志与新手引导">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+          <span>运维</span>
+          <svg class="ui-icon ui-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <div class="ops-dropdown" id="opsDropdown" role="menu" aria-label="运维操作">
+          <button class="btn btn-sm btn-danger" id="btnBatchToggle" type="button" role="menuitem" onclick="closeOpsMenu();toggleAllRunning()">全部停止</button>
+          <button class="btn btn-sm" id="btnInspect" type="button" role="menuitem" onclick="closeOpsMenu();inspectAccounts()" title="主动向各网关及上游验证 Cookie/Token 是否过期或限流">过期巡检</button>
+          <button class="btn btn-sm" id="btnHealthSweep" type="button" role="menuitem" onclick="closeOpsMenu();toggleHealthSweep()" title="按 6 秒间隔低速串行测试各运行中网关的代表模型，更新模型健康状态">低速体检</button>
+          <button class="btn btn-sm" id="btnTrimLogs" type="button" role="menuitem" onclick="closeOpsMenu();trimLogs()" title="单文件超 20MB 自动轮转，点击立即清理大日志">清理日志 (0M)</button>
+          <button class="btn btn-sm" id="btnOnboardingMenu" type="button" role="menuitem" onclick="closeOpsMenu();toggleOnboardingPreview()" title="在当前窗口切换显示或隐藏 4 步新手引导条">新手引导</button>
         </div>
       </div>
     </div>
+  </div>
+
+  <!-- 状态断连提醒横幅（连续两次 /api/status 读取失败时显示，恢复后自动隐藏） -->
+  <div class="connection-banner" id="connectionBanner" role="alert" aria-live="assertive" hidden>
+    <div class="connection-banner-main">
+      <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+      <span id="connectionBannerText">连接中断 · 最后更新于 --:--:--</span>
+      <span class="connection-banner-sub">已暂停依赖旧状态的批量开关</span>
+    </div>
+    <button class="btn btn-sm" id="btnRetryStatus" type="button" onclick="pollStatus({ manual: true })">立即重试</button>
   </div>
 
   <!-- 新手首次 4 步快速上手引导条（检测到已有健康网关凭证后自动收起；可在「🛠 运维 -> 👋 新手引导」随时预览） -->
@@ -59,16 +103,20 @@
     <button class="btn btn-sm" onclick="dismissOnboardingBanner()" title="暂时隐藏此引导条">✕ 隐藏</button>
   </div>
 
-  <!-- 2. 极简单行摘要条（释放垂直空间给网关主表） -->
-  <div class="summary-strip">
-    <span class="sum-item">💾 内存 <strong id="kpiMem">--</strong></span>
-    <span class="sum-sep">|</span>
-    <span class="sum-item">🪙 额度 <strong id="kpiCredits">--</strong></span>
-    <span class="sum-sep">|</span>
-    <span class="sum-item">⚡ 模型 <strong id="kpiModels">统计中...</strong></span>
-    <span class="sum-sep">|</span>
-    <span class="sum-item">🛡️ 守护 <strong id="kpiWatchdog">--</strong></span>
-    <span style="margin-left:auto;font-size:11.5px;color:var(--muted-2);" id="lastRefreshTime">--:--:--</span>
+  <!-- 2. 极简单行摘要条（分别标注“模型”与“自动路由”，额度注明来源且不合并不同单位） -->
+  <div class="summary-strip" id="summaryStrip">
+    <span class="sum-item">内存 <strong id="kpiMem">--</strong></span>
+    <span class="sum-sep" aria-hidden="true">|</span>
+    <span class="sum-item">额度 <strong id="kpiCredits">Flow 积分 -- · Music 积分 --</strong></span>
+    <span class="sum-sep" aria-hidden="true">|</span>
+    <span class="sum-item">Colab 算力 <strong id="kpiColabCu">--</strong></span>
+    <span class="sum-sep" aria-hidden="true">|</span>
+    <span class="sum-item">模型 <strong id="kpiModels">统计中...</strong></span>
+    <span class="sum-sep" aria-hidden="true">|</span>
+    <span class="sum-item">自动路由 <strong id="kpiAliases">—</strong></span>
+    <span class="sum-sep" aria-hidden="true">|</span>
+    <span class="sum-item">守护 <strong id="kpiWatchdog">--</strong></span>
+    <span class="summary-refresh" id="lastRefreshTime">--:--:--</span>
   </div>
 
   <!-- 3. 中部：极简 5 列网关主表（信息零丢失，视野清爽呼吸感拉满） -->
@@ -87,45 +135,48 @@
     </table>
   </div>
 
-  <!-- 4. 底部：可折叠实时日志抽屉（默认收起成 1 行干净底栏，点击任意「日志」自动展开） -->
+  <!-- 4. 底部：可折叠实时日志抽屉（收起暂停请求，展开立即拉取） -->
   <div class="log-drawer collapsed" id="logDrawer">
-    <div class="panel-head" style="cursor:pointer;user-select:none;" onclick="toggleLogDrawer()">
+    <div class="panel-head">
       <div class="panel-title">
-        <span>📋 实时日志</span>
-        <div class="log-tabs" id="logTabs" onclick="event.stopPropagation()">
-          <button class="log-tab" data-sid="aistudio2api" onclick="selectLogTab('aistudio2api', true)">AIStudio</button>
-          <button class="log-tab" data-sid="gemini2api" onclick="selectLogTab('gemini2api', true)">Gemini</button>
-          <button class="log-tab" data-sid="flowmusic2api" onclick="selectLogTab('flowmusic2api', true)">FlowMusic</button>
-          <button class="log-tab active" data-sid="flow2api" onclick="selectLogTab('flow2api', true)">Flow</button>
-          <button class="log-tab" data-sid="vids2api" onclick="selectLogTab('vids2api', true)">Vids</button>
-          <button class="log-tab" data-sid="muse2api" onclick="selectLogTab('muse2api', true)">Muse</button>
-          <span style="width:1px;height:14px;background:#cbd5e1;margin:0 2px;"></span>
-          <button class="log-tab" data-sid="manager" onclick="selectLogTab('manager', true)">管家</button>
+        <button class="log-drawer-title-btn" id="btnLogDrawerTitle" type="button" aria-expanded="false" aria-controls="logDrawerBody" onclick="toggleLogDrawer()">
+          <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          <span>实时日志</span>
+        </button>
+        <div class="log-tabs" id="logTabs" role="tablist" aria-label="日志来源切换">
+          <button class="log-tab" type="button" role="tab" aria-selected="false" data-sid="aistudio2api" onclick="selectLogTab('aistudio2api', true)">AIStudio</button>
+          <button class="log-tab" type="button" role="tab" aria-selected="false" data-sid="gemini2api" onclick="selectLogTab('gemini2api', true)">Gemini</button>
+          <button class="log-tab" type="button" role="tab" aria-selected="false" data-sid="flowmusic2api" onclick="selectLogTab('flowmusic2api', true)">FlowMusic</button>
+          <button class="log-tab active" type="button" role="tab" aria-selected="true" data-sid="flow2api" onclick="selectLogTab('flow2api', true)">Flow</button>
+          <button class="log-tab" type="button" role="tab" aria-selected="false" data-sid="vids2api" onclick="selectLogTab('vids2api', true)">Vids</button>
+          <button class="log-tab" type="button" role="tab" aria-selected="false" data-sid="muse2api" onclick="selectLogTab('muse2api', true)">Muse</button>
+          <span class="log-tab-sep" aria-hidden="true"></span>
+          <button class="log-tab" type="button" role="tab" aria-selected="false" data-sid="manager" onclick="selectLogTab('manager', true)">管家</button>
         </div>
       </div>
-      <div style="display:flex;align-items:center;gap:6px;" onclick="event.stopPropagation()">
-        <button class="btn btn-sm" onclick="copyEmbeddedLog()" title="复制当前显示的日志">📋</button>
-        <button class="btn btn-sm" onclick="refreshEmbeddedLog()">🔄</button>
-        <button class="btn btn-sm" id="btnToggleLogDrawer" onclick="toggleLogDrawer()">▲ 展开</button>
+      <div class="log-head-actions">
+        <button class="btn btn-sm" type="button" onclick="copyEmbeddedLog()" aria-label="复制当前显示的日志" title="复制当前显示的日志">复制</button>
+        <button class="btn btn-sm" type="button" onclick="refreshEmbeddedLog({ manual: true })" aria-label="刷新当前日志" title="刷新当前日志">刷新</button>
+        <button class="btn btn-sm" id="btnToggleLogDrawer" type="button" aria-expanded="false" aria-controls="logDrawerBody" onclick="toggleLogDrawer()">▲ 展开</button>
       </div>
     </div>
-    <div class="log-drawer-body">
+    <div class="log-drawer-body" id="logDrawerBody">
       <div class="log-filter-bar">
         <input type="text" id="logFilterInput" placeholder="过滤关键字（如 429 / error / model）..." oninput="renderFilteredLog()" />
         <label class="log-opt"><input type="checkbox" id="logErrorsOnly" onchange="renderFilteredLog()"> 仅看异常</label>
         <label class="log-opt"><input type="checkbox" id="logAutoScroll" checked> 自动滚动</label>
       </div>
-      <pre class="live-log-pre" id="embeddedLogContent">正在加载网关日志...</pre>
+      <pre class="live-log-pre" id="embeddedLogContent">展开日志抽屉后自动加载当前服务日志。</pre>
     </div>
   </div>
 </div>
 
 <!-- 多模态模型在线测试弹窗 -->
-<div class="overlay" id="testModal">
-  <div class="modal">
+<div class="overlay" id="testModal" onclick="if(event.target===this)closeModal('testModal')">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="testTitle">
     <div class="modal-head">
-      <span id="testTitle">多模态模型在线测试</span>
-      <button class="btn btn-sm" onclick="closeModal('testModal')">关闭</button>
+      <span class="modal-title" id="testTitle" tabindex="-1">多模态模型在线测试</span>
+      <button class="btn btn-sm" type="button" onclick="closeModal('testModal')">关闭</button>
     </div>
     <div class="modal-body">
       <div class="cat-tabs" id="catTabs"></div>
@@ -177,36 +228,46 @@
 <div class="toast" id="toast"></div>
 
 <!-- 聚合网关（/v1）接入信息弹窗 -->
-<div class="overlay" id="v1Overlay">
-  <div class="modal v1-modal">
+<div class="overlay" id="v1Overlay" onclick="if(event.target===this)closeV1Gateway()">
+  <div class="modal v1-modal" role="dialog" aria-modal="true" aria-labelledby="v1ModalTitle">
     <div class="modal-head">
-      <span>🔌 聚合网关</span>
+      <span class="modal-title" id="v1ModalTitle" tabindex="-1">🔌 聚合网关</span>
       <div class="v1-head-actions">
-        <button class="btn btn-sm" onclick="regenV1Key()">🔄 重新生成 Key</button>
-        <button class="btn btn-sm" onclick="closeV1Gateway()">✕ 关闭</button>
+        <button class="btn btn-sm" type="button" onclick="regenV1Key()">🔄 重新生成 Key</button>
+        <button class="btn btn-sm" type="button" onclick="closeV1Gateway()">✕ 关闭</button>
       </div>
     </div>
 
-    <div class="v1-tabs" id="v1Tabs">
-      <button class="v1-tab active" data-tab="connect" onclick="switchV1Tab('connect')">快速接入</button>
-      <button class="v1-tab" data-tab="endpoints" onclick="switchV1Tab('endpoints')">端点清单</button>
-      <button class="v1-tab" data-tab="models" onclick="switchV1Tab('models')">可用模型</button>
-      <button class="v1-tab" data-tab="monitor" onclick="switchV1Tab('monitor')">调用监控 & 任务</button>
+    <div class="v1-tabs" id="v1Tabs" role="tablist" aria-label="聚合网关视图">
+      <button class="v1-tab active" type="button" role="tab" aria-selected="true" aria-controls="v1PanelConnect" data-tab="connect" onclick="switchV1Tab('connect')">快速接入</button>
+      <button class="v1-tab" type="button" role="tab" aria-selected="false" aria-controls="v1PanelEndpoints" data-tab="endpoints" onclick="switchV1Tab('endpoints')">端点清单</button>
+      <button class="v1-tab" type="button" role="tab" aria-selected="false" aria-controls="v1PanelModels" data-tab="models" onclick="switchV1Tab('models')">可用模型</button>
+      <button class="v1-tab" type="button" role="tab" aria-selected="false" aria-controls="v1PanelMonitor" data-tab="monitor" onclick="switchV1Tab('monitor')">调用监控 & 任务</button>
     </div>
 
     <div class="modal-body">
       <!-- Tab 1：快速接入 -->
-      <div class="v1-panel active" id="v1PanelConnect">
+      <div class="v1-panel active" id="v1PanelConnect" role="tabpanel">
+        <div class="v1-alert-bar" id="v1ConnectError" role="alert" aria-live="polite" hidden>
+          <span class="v1-alert-text" id="v1ConnectErrorText">读取聚合网关信息失败</span>
+          <button class="btn btn-sm" type="button" id="btnRetryV1Connect" onclick="refreshV1Gateway()">重试</button>
+        </div>
+
         <div class="v1-cred">
           <div class="v1-cred-row">
             <div class="v1-cred-label">Base URL</div>
             <code class="v1-cred-val" id="v1BaseUrl">—</code>
-            <button class="btn btn-sm v1-cred-copy" onclick="copyV1Field('v1BaseUrl')">复制</button>
+            <div class="v1-cred-actions">
+              <button class="btn btn-sm v1-cred-copy" id="btnCopyV1BaseUrl" type="button" onclick="copyV1Field('v1BaseUrl')" disabled>复制</button>
+            </div>
           </div>
           <div class="v1-cred-row">
             <div class="v1-cred-label">API Key</div>
-            <code class="v1-cred-val" id="v1ApiKey">—</code>
-            <button class="btn btn-sm v1-cred-copy" onclick="copyV1Field('v1ApiKey')">复制</button>
+            <code class="v1-cred-val" id="v1ApiKey" data-masked="true">—</code>
+            <div class="v1-cred-actions">
+              <button class="btn btn-sm" id="btnToggleV1Key" type="button" aria-pressed="false" aria-label="显示或隐藏 API Key" onclick="toggleV1KeyReveal()" disabled>👁 显示</button>
+              <button class="btn btn-sm v1-cred-copy" id="btnCopyV1ApiKey" type="button" onclick="copyV1Field('v1ApiKey')" disabled>复制</button>
+            </div>
           </div>
         </div>
 
@@ -217,14 +278,14 @@
         </div>
 
         <div class="v1-note">
-          这是 OpenAI 兼容接口。任何支持自定义 Base URL 的客户端，把地址填 <b>Base URL</b>、密钥填 <b>API Key</b> 就能直接用。
+          这是 OpenAI 兼容接口。任何支持自定义 Base URL 的客户端，把地址填 <b>Base URL</b>、密钥填 <b>API Key</b> 就能直接用；页面默认脱敏展示，点击「复制」会复制真实密钥与可直接运行的命令。
         </div>
 
         <div class="v1-examples" id="v1Examples"></div>
       </div>
 
       <!-- Tab 2：端点清单 -->
-      <div class="v1-panel" id="v1PanelEndpoints">
+      <div class="v1-panel" id="v1PanelEndpoints" role="tabpanel">
         <div class="v1-note" style="margin-bottom:12px;">
           带 <b>{id}</b> 的端点是异步任务：POST 提交后拿到 <code>id</code>，再 GET 轮询直到 <code>status</code> 变为 <code>succeeded</code> 或 <code>failed</code>。
         </div>
@@ -232,7 +293,7 @@
       </div>
 
       <!-- Tab 3：可用模型 -->
-      <div class="v1-panel" id="v1PanelModels">
+      <div class="v1-panel" id="v1PanelModels" role="tabpanel">
         <div class="v1-model-bar" style="flex-direction:column;align-items:stretch;gap:8px;">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <input type="text" id="v1ModelSearch" placeholder="搜索模型名 / 用途 / 标签 / 网关…" oninput="renderV1Models()" style="flex:1;min-width:180px;">
@@ -250,23 +311,49 @@
       </div>
 
       <!-- Tab 4：调用监控 & 异步任务队列 -->
-      <div class="v1-panel" id="v1PanelMonitor">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
-          <div class="v1-meta" id="v1StatsSummary" style="margin:0;">
+      <div class="v1-panel" id="v1PanelMonitor" role="tabpanel">
+        <div class="v1-mon-toolbar">
+          <div class="v1-meta v1-mon-stats" id="v1StatsSummary">
             <span class="v1-chip">总调用 <b id="v1StatTotal">0</b></span>
-            <span class="v1-chip">成功率 <b id="v1StatRate">100%</b></span>
+            <span class="v1-chip">成功率 <b id="v1StatRate">—</b></span>
             <span class="v1-chip">平均耗时 <b id="v1StatLatency">0ms</b></span>
             <span class="v1-chip">活跃任务 <b id="v1StatActive">0</b></span>
           </div>
-          <div style="display:flex;gap:6px;">
-            <button class="btn btn-sm" onclick="refreshV1Monitor()">🔄 刷新</button>
-            <button class="btn btn-sm" onclick="resetV1Stats()">🧹 清零统计</button>
+          <div class="v1-mon-actions">
+            <button class="btn btn-sm" id="btnRefreshV1Monitor" type="button" onclick="refreshV1Monitor({ manual: true })">🔄 刷新</button>
+            <button class="btn btn-sm" id="btnResetV1Stats" type="button" onclick="resetV1Stats()">🧹 清零统计</button>
           </div>
         </div>
-        <div style="font-size:12px;font-weight:700;color:#334155;margin:8px 0 6px;">异步任务队列（images / videos / audio）</div>
-        <div id="v1TaskList" style="display:flex;flex-direction:column;gap:6px;max-height:170px;overflow-y:auto;margin-bottom:12px;"></div>
-        <div style="font-size:12px;font-weight:700;color:#334155;margin:8px 0 6px;">最近 /v1 请求记录</div>
-        <div id="v1RecentCalls" style="display:flex;flex-direction:column;gap:5px;max-height:210px;overflow-y:auto;"></div>
+
+        <div class="v1-alert-bar" id="v1MonitorError" role="alert" aria-live="polite" hidden>
+          <span class="v1-alert-text" id="v1MonitorErrorText">加载监控数据失败</span>
+          <button class="btn btn-sm" type="button" id="btnRetryV1Monitor" onclick="refreshV1Monitor({ manual: true })">重试</button>
+        </div>
+
+        <div class="v1-mon-section">
+          <div class="v1-mon-section-head">
+            <div class="v1-mon-section-title">异步任务队列（images / videos / audio）</div>
+            <div class="v1-task-filters" id="v1TaskFilterBar" role="group" aria-label="任务状态筛选">
+              <button class="v1-filter-btn active" type="button" data-filter="all" aria-pressed="true" onclick="setV1TaskFilter('all')">全部 <span class="v1-filter-count" id="v1TaskCountAll">0</span></button>
+              <button class="v1-filter-btn" type="button" data-filter="active" aria-pressed="false" onclick="setV1TaskFilter('active')">进行中 <span class="v1-filter-count" id="v1TaskCountActive">0</span></button>
+              <button class="v1-filter-btn" type="button" data-filter="failed" aria-pressed="false" onclick="setV1TaskFilter('failed')">失败 <span class="v1-filter-count" id="v1TaskCountFailed">0</span></button>
+              <button class="v1-filter-btn" type="button" data-filter="done" aria-pressed="false" onclick="setV1TaskFilter('done')">已完成/取消 <span class="v1-filter-count" id="v1TaskCountDone">0</span></button>
+            </div>
+          </div>
+          <div class="queue-tools" id="queueTools" hidden>
+            <span id="queueSummary" role="status"></span>
+            <button type="button" class="btn btn-sm" id="queueToggle" onclick="changeQueue(this.dataset.action)">暂停派发</button>
+            <button type="button" class="btn btn-sm btn-danger" id="queueClear" onclick="changeQueue('clear_pending')">取消全部排队</button>
+          </div>
+          <div class="v1-mon-list v1-mon-task-list" id="v1TaskList"></div>
+        </div>
+
+        <div class="v1-mon-section">
+          <div class="v1-mon-section-head">
+            <div class="v1-mon-section-title">最近 /v1 请求记录</div>
+          </div>
+          <div class="v1-mon-list v1-mon-call-list" id="v1RecentCalls"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -274,10 +361,10 @@
 
 <!-- 弹窗：统一后台密码与永久免登录 -->
 <div class="overlay" id="adminAuthModal" onclick="if(event.target===this)closeModal('adminAuthModal')">
-  <div class="modal" style="max-width:640px;">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="adminAuthTitle" style="max-width:640px;">
     <div class="modal-head">
-      <span>🔐 后台密码与免登录设置</span>
-      <button class="btn btn-sm" onclick="closeModal('adminAuthModal')">关闭</button>
+      <span class="modal-title" id="adminAuthTitle" tabindex="-1">🔐 后台密码与免登录设置</span>
+      <button class="btn btn-sm" type="button" onclick="closeModal('adminAuthModal')">关闭</button>
     </div>
     <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
       <div style="font-size:12px;color:#475569;line-height:1.65;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:4px;">
@@ -332,12 +419,12 @@
 
 <!-- 弹窗：Google 四合一账号托管中心 -->
 <div class="overlay" id="accountSyncModal" onclick="if(event.target===this)closeModal('accountSyncModal')">
-  <div class="modal" style="max-width:760px;">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="accountSyncTitle" style="max-width:760px;">
     <div class="modal-head">
-      <span>🔑 Google 五合一账号托管中心</span>
+      <span class="modal-title" id="accountSyncTitle" tabindex="-1">🔑 Google 五合一账号托管中心</span>
       <div style="display:flex;align-items:center;gap:6px;">
-        <button class="btn btn-sm btn-primary" id="btnSyncAllAccounts" onclick="runSyncAllAccounts()">🔄 全部同步</button>
-        <button class="btn btn-sm" onclick="closeModal('accountSyncModal')">关闭</button>
+        <button class="btn btn-sm btn-primary" type="button" id="btnSyncAllAccounts" onclick="runSyncAllAccounts()">🔄 全部同步</button>
+        <button class="btn btn-sm" type="button" onclick="closeModal('accountSyncModal')">关闭</button>
       </div>
     </div>
     <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
@@ -374,13 +461,13 @@
 
 <!-- 弹窗：Google Colab 云端 GPU 算力台 -->
 <div class="overlay" id="colabModal" onclick="if(event.target===this)closeModal('colabModal')">
-  <div class="modal" style="max-width:760px;">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="colabModalTitle" style="max-width:760px;">
     <div class="modal-head">
-      <span>⚡ Google Colab 云端 GPU 算力台</span>
+      <span class="modal-title" id="colabModalTitle" tabindex="-1">⚡ Google Colab 云端 GPU 算力台</span>
       <div style="display:flex;align-items:center;gap:6px;">
         <a class="btn btn-sm" href="https://colab.research.google.com/github/chinbor/PrismGate/blob/main/notebooks/MiniMax_H3_A100.ipynb" target="_blank" rel="noopener" style="text-decoration:none;" title="受 colab-cli 老接口限制，点此在 Google Colab 网页端一键载入 MiniMax-H3 A100 Notebook；连上后本地网关会自动复用该 A100">📓 A100 Notebook</a>
-        <button class="btn btn-sm" onclick="refreshColabModal(true)">🔄 刷新额度</button>
-        <button class="btn btn-sm" onclick="closeModal('colabModal')">关闭</button>
+        <button class="btn btn-sm" type="button" onclick="refreshColabModal(true)">🔄 刷新额度</button>
+        <button class="btn btn-sm" type="button" onclick="closeModal('colabModal')">关闭</button>
       </div>
     </div>
     <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
@@ -480,62 +567,62 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
 
 <!-- 弹窗：系统设置（代理与预警阈值） -->
 <div class="overlay" id="alertSettingsModal" onclick="if(event.target===this)closeModal('alertSettingsModal')">
-  <div class="modal" style="max-width:490px;">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="alertSettingsTitle" style="max-width:500px;">
     <div class="modal-head">
-      <span>⚙ 系统与预警设置</span>
-      <button class="btn btn-sm" onclick="closeModal('alertSettingsModal')">关闭</button>
+      <span class="modal-title" id="alertSettingsTitle" tabindex="-1">⚙ 系统与预警设置</span>
+      <button class="btn btn-sm" type="button" onclick="closeModal('alertSettingsModal')">关闭</button>
     </div>
     <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
-      <!-- 系统守护与开机自启（从顶栏聚合进设置，保持主界面极简） -->
+      <!-- 系统守护与开机自启（原生 button role="switch" 支持完整键盘交互） -->
       <div style="display:flex;flex-direction:column;gap:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;">
         <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:#334155;">
-          <span>崩溃自愈守护（网关意外退出 4 秒内自动拉起）</span>
-          <div class="switch on" id="swWatchdog" onclick="toggleWatchdog()"></div>
+          <span id="lblSwWatchdog">崩溃自愈守护（网关意外退出 4 秒内自动拉起）</span>
+          <button type="button" class="switch on" id="swWatchdog" role="switch" aria-checked="true" aria-labelledby="lblSwWatchdog" onclick="toggleWatchdog()"></button>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:#334155;">
-          <span>全部网关随管家自动启动</span>
-          <div class="switch" id="swAllAutostart" onclick="toggleAllAutostart()"></div>
+          <span id="lblSwAllAutostart">全部网关随管家自动启动</span>
+          <button type="button" class="switch" id="swAllAutostart" role="switch" aria-checked="false" aria-labelledby="lblSwAllAutostart" onclick="toggleAllAutostart()"></button>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:#334155;">
-          <span>管家加入 Windows 开机自启</span>
-          <div class="switch" id="swMgrAutostart" onclick="toggleManagerAutostart()"></div>
+          <span id="lblSwMgrAutostart">管家加入 Windows 开机自启</span>
+          <button type="button" class="switch" id="swMgrAutostart" role="switch" aria-checked="false" aria-labelledby="lblSwMgrAutostart" onclick="toggleManagerAutostart()"></button>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #e2e8f0;padding-top:8px;font-size:12.5px;color:#334155;">
           <span>6 个网关统一后台密码与本机免密登录</span>
-          <button class="btn btn-sm" type="button" onclick="closeModal('alertSettingsModal');openAdminAuthModal()">🔐 管理后台密码</button>
+          <button class="btn btn-sm" type="button" onclick="openAdminAuthModal()">🔐 管理后台密码</button>
         </div>
       </div>
 
-      <div style="display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:#334155;">
+      <div id="cfgProxyFieldWrap" style="display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:#334155;">
         <div style="display:flex;align-items:center;justify-content:space-between;">
-          <span><strong>科学上网代理地址</strong>（留空表示直连）</span>
+          <label for="cfgProxyUrl"><strong>科学上网代理地址</strong>（留空表示直连）</label>
           <button class="btn btn-sm" type="button" id="btnDetectProxy" onclick="detectLocalProxy()">🔍 自动探测</button>
         </div>
-        <div style="font-size:11.5px;color:#64748b;line-height:1.45;">
+        <div style="font-size:12px;color:#475569;line-height:1.45;">
           用于访问 Google 系网关（AIStudio / Gemini / Flow / Vids）、Muse AI 与 Colab；如果你在海外、或代理软件已开 TUN 全局模式，留空直连即可。
         </div>
         <input type="text" id="cfgProxyUrl" placeholder="例如 http://127.0.0.1:7897（Clash Verge / Mihomo / v2rayN 等）" style="width:100%;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;box-sizing:border-box;font-family:monospace;font-size:12px;">
-        <div id="proxyDetectHint" style="font-size:11.5px;color:#64748b;display:none;"></div>
+        <div id="proxyDetectHint" style="font-size:12px;color:#475569;display:none;"></div>
       </div>
       <label style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:#334155;">
         <span>开启桌面托盘预警通知</span>
         <input type="checkbox" id="cfgNotifyEnabled" checked>
       </label>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;color:#334155;">
-        <span>Flow / Music 低积分预警阈值（0 为关闭）</span>
+        <label for="cfgLowCreditWarn">Flow / Music 低积分预警阈值（0 为关闭）</label>
         <input type="number" id="cfgLowCreditWarn" min="0" step="50" style="width:96px;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;">
       </div>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;color:#334155;">
-        <span>Cookie 临期提醒天数（0 为关闭）</span>
+        <label for="cfgCookieExpireDays">Cookie 临期提醒天数（0 为关闭）</label>
         <input type="number" id="cfgCookieExpireDays" min="0" max="90" step="1" style="width:96px;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;">
       </div>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;color:#334155;">
-        <span>Colab 空闲自动释放防烧 CU（分钟，0 为关闭）</span>
+        <label for="cfgColabIdleStop">Colab 空闲自动释放防烧 CU（分钟，0 为关闭）</label>
         <input type="number" id="cfgColabIdleStop" min="0" max="360" step="5" style="width:96px;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;">
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
-        <button class="btn btn-sm" onclick="closeModal('alertSettingsModal')">取消</button>
-        <button class="btn btn-sm btn-primary" onclick="saveAlertSettings()">💾 保存设置</button>
+        <button class="btn btn-sm" type="button" onclick="closeModal('alertSettingsModal')">取消</button>
+        <button class="btn btn-sm btn-primary" type="button" id="btnSaveAlertSettings" onclick="saveAlertSettings()">💾 保存设置</button>
       </div>
     </div>
   </div>
@@ -543,20 +630,68 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
 
 <!-- 弹窗：首次启动与环境自检 -->
 <div class="overlay" id="preflightModal" onclick="if(event.target===this)closeModal('preflightModal')">
-  <div class="modal" style="max-width:560px;">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="preflightTitle" style="max-width:560px;">
     <div class="modal-head">
-      <span>🧪 运行环境自检</span>
+      <span class="modal-title" id="preflightTitle" tabindex="-1">🧪 运行环境自检</span>
       <div style="display:flex;gap:6px;">
-        <button class="btn btn-sm" onclick="refreshPreflight()">🔄 重新检测</button>
-        <button class="btn btn-sm" onclick="closeModal('preflightModal')">关闭</button>
+        <button class="btn btn-sm" type="button" onclick="refreshPreflight()">🔄 重新检测</button>
+        <button class="btn btn-sm" type="button" onclick="closeModal('preflightModal')">关闭</button>
       </div>
     </div>
     <div class="modal-body" id="preflightBody" style="display:flex;flex-direction:column;gap:10px;font-size:12.5px;">
-      <div style="color:#64748b;">正在检测运行环境...</div>
+      <div style="color:#475569;">正在检测运行环境...</div>
     </div>
   </div>
 </div>
 
-<script src="/app.js?v=20261223theme"></script>
+<!-- 弹窗：全部停止二次确认（列出受影响服务与活动任务数，默认焦点在取消） -->
+<div class="overlay overlay-confirm" id="batchStopModal" onclick="if(event.target===this)closeModal('batchStopModal')">
+  <div class="modal confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="batchStopTitle" aria-describedby="batchStopWarning">
+    <div class="modal-head">
+      <span class="modal-title" id="batchStopTitle" tabindex="-1">确认停止全部运行中的服务？</span>
+      <button class="btn btn-sm" type="button" onclick="closeModal('batchStopModal')">关闭</button>
+    </div>
+    <div class="modal-body confirm-body">
+      <div class="confirm-warning" id="batchStopWarning">
+        停止全部服务后，依赖本机聚合网关的客户端（如 BeefTV 或 IDE）将暂时无法生成内容。
+      </div>
+      <div class="confirm-block">
+        <div class="confirm-label">受影响的运行中服务</div>
+        <div class="confirm-services" id="batchStopServicesList">—</div>
+      </div>
+      <div class="confirm-block">
+        <div class="confirm-label">当前活动任务</div>
+        <div class="confirm-active-tasks" id="batchStopActiveTasks">查询中...</div>
+      </div>
+      <div class="confirm-actions">
+        <button class="btn" type="button" id="btnCancelBatchStop" onclick="closeModal('batchStopModal')">取消</button>
+        <button class="btn btn-danger" type="button" id="btnConfirmBatchStop" onclick="confirmBatchStop()">确认全部停止</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 弹窗：未保存设置离开确认（盖在设置弹窗之上，Esc 只关此层） -->
+<div class="overlay overlay-top" id="unsavedConfirmModal" onclick="if(event.target===this)closeModal('unsavedConfirmModal')">
+  <div class="modal confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="unsavedConfirmTitle" aria-describedby="unsavedConfirmDesc">
+    <div class="modal-head">
+      <span class="modal-title" id="unsavedConfirmTitle" tabindex="-1">有未保存的设置更改</span>
+      <button class="btn btn-sm" type="button" onclick="closeModal('unsavedConfirmModal')">关闭</button>
+    </div>
+    <div class="modal-body confirm-body">
+      <div class="confirm-desc" id="unsavedConfirmDesc">当前表单包含尚未保存的修改。是否先保存，或放弃本次修改？</div>
+      <div class="confirm-actions">
+        <button class="btn" type="button" id="btnUnsavedKeepEditing" onclick="closeModal('unsavedConfirmModal')">继续编辑</button>
+        <button class="btn btn-danger" type="button" id="btnUnsavedDiscard" onclick="discardUnsavedModalChanges()">放弃修改</button>
+        <button class="btn btn-primary" type="button" id="btnUnsavedSaveClose" onclick="saveAndCloseUnsavedModal()">保存并关闭</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js?v=20261224b2"></script>
+<script src="/history.js?v=20261224hist"></script>
+<script src="/access.js?v=20261224access"></script>
+<script src="/model_details.js?v=20261224models"></script>
 </body>
 </html>

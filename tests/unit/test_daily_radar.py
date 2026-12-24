@@ -236,7 +236,7 @@ class DailyRadarTests(unittest.TestCase):
                 daily_radar.mark_repo_synced(cfg_path, "unknown", "deadbee")
 
     def test_daily_radar_workflow_uses_offpeak_cron(self):
-        wf_path = os.path.join(os.path.dirname(__file__), ".github", "workflows", "daily-radar.yml")
+        wf_path = os.path.join(os.path.dirname(__file__), "..", "..", ".github", "workflows", "daily-radar.yml")
         with open(wf_path, encoding="utf-8") as f:
             content = f.read()
         self.assertIn('cron: "17 23 * * *"', content)

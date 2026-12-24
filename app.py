@@ -28,14 +28,20 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from core.config import APP_DIR
+from core import layout
+
+if __name__ == "__main__":
+    layout.prepare(APP_DIR)
+
 from core import account_probe, account_sync, admin_auth, colab_client, colab_studio, colab_voice_clone, config as gm_config, health_check_runner, log_manager, model_catalog, model_health, model_tester, preflight, v1_gateway
-from core.config import APP_DIR, BUNDLE_DIR, gateway_path, load_services
+from core.config import BUNDLE_DIR, gateway_path, load_services
 
 MANAGER_DIR = APP_DIR
 WORKSPACE_DIR = MANAGER_DIR
 UI_DIR = os.path.join(BUNDLE_DIR, "ui") if os.path.isdir(os.path.join(BUNDLE_DIR, "ui")) else os.path.join(MANAGER_DIR, "ui")
-LOGO_ICO_PATH = os.path.join(BUNDLE_DIR, "logo.ico") if os.path.isfile(os.path.join(BUNDLE_DIR, "logo.ico")) else os.path.join(MANAGER_DIR, "logo.ico")
-LOGO_PNG_PATH = os.path.join(BUNDLE_DIR, "logo.png") if os.path.isfile(os.path.join(BUNDLE_DIR, "logo.png")) else os.path.join(MANAGER_DIR, "logo.png")
+LOGO_ICO_PATH = os.path.join(BUNDLE_DIR, "assets", "logo.ico")
+LOGO_PNG_PATH = os.path.join(BUNDLE_DIR, "assets", "logo.png")
 STARTUP_DIR = os.path.join(
     os.environ.get("APPDATA", ""),
     r"Microsoft\Windows\Start Menu\Programs\Startup",
@@ -66,7 +72,7 @@ _LAST_ALERT_STATE: dict[str, str] = {}
 _TOTAL_LOG_MB: float = 0.0
 _MODEL_SUMMARY_CACHE: dict[str, Any] = {"total": 0, "by_category": {}, "updated_at": 0.0}
 
-SETTINGS_PATH = os.path.join(MANAGER_DIR, "settings.json")
+SETTINGS_PATH = layout.location(MANAGER_DIR, "settings.json")
 _SETTINGS: dict[str, Any] = {
     "watchdog_enabled": True,
     "notify_enabled": True,
@@ -107,7 +113,7 @@ def _on_after_account_sync() -> None:
 
 
 _ACCOUNT_SYNC = account_sync.AccountSyncManager(
-    manager_dir=MANAGER_DIR,
+    manager_dir=os.path.dirname(layout.location(MANAGER_DIR, "account-profiles.json")),
     workspace_dir=WORKSPACE_DIR,
     default_proxy_url=PROXY_URL,
     admin_token_getter=_get_gateway_admin_token,
@@ -143,6 +149,7 @@ def _load_settings() -> None:
 
 def _save_settings() -> None:
     try:
+        os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
         with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
             json.dump(_SETTINGS, f, ensure_ascii=False, indent=2)
     except Exception:
@@ -207,7 +214,7 @@ def _v1_gateway_info() -> dict[str, Any]:
         "openai_base_url": f"{base}/v1",
         "api_key": key,
         "auth_required": _v1_auth_required(),
-        "max_concurrent": int(_SETTINGS.get("v1_max_concurrent") or 4),
+        "max_concurrent": v1_gateway.max_concurrent_tasks(),
         "model_total": len(models),
         "models_by_category": by_cat,
         "models_by_gateway": by_gateway,
@@ -250,6 +257,7 @@ def _refresh_model_summary_once(force: bool = False) -> dict[str, Any]:
             cat = str(m.get("category") or "text")
             by_cat[cat] = by_cat.get(cat, 0) + 1
         _MODEL_SUMMARY_CACHE["total"] = len(models)
+        _MODEL_SUMMARY_CACHE["alias_count"] = len(all_models) - len(models)
         _MODEL_SUMMARY_CACHE["by_category"] = by_cat
         _MODEL_SUMMARY_CACHE["updated_at"] = now
     except Exception:
@@ -410,12 +418,16 @@ $s.Save()
 
 def set_service_autostart(service_id: str, enable: bool) -> tuple[bool, str]:
     if service_id == "gateway_manager":
-        vbs_path = os.path.join(MANAGER_DIR, "启动管理器.vbs")
-        wscript = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), r"System32\wscript.exe")
+        if getattr(sys, "frozen", False):
+            target, arguments = sys.executable, "--no-window"
+        else:
+            target = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), r"System32\wscript.exe")
+            launcher = os.path.join(MANAGER_DIR, "scripts", "启动管理器.vbs")
+            arguments = f'"{launcher}"'
         return _set_autostart_lnk(
             MANAGER_SHORTCUT_NAME,
-            wscript,
-            f'"{vbs_path}"',
+            target,
+            arguments,
             MANAGER_DIR,
             enable,
             icon_location=LOGO_ICO_PATH if os.path.isfile(LOGO_ICO_PATH) else "",
@@ -700,6 +712,8 @@ def _background_monitor_loop() -> None:
             _refresh_accounts_once()
         if tick % 20 == 0:
             threading.Thread(target=_refresh_model_summary_once, daemon=True).start()
+        if tick % 1800 == 0:
+            v1_gateway.maintain_task_backup()
         if tick % 30 == 0:
             f2_acc = _ACCOUNT_CACHE.get("flow2api") or {}
             fm_acc = _ACCOUNT_CACHE.get("flowmusic2api") or {}
@@ -953,6 +967,7 @@ def get_fast_status() -> dict[str, Any]:
             "admin_url": _ADMIN_PROXY.get_effective_admin_url(sid, svc["admin_url"]),
             "raw_admin_url": svc["admin_url"],
             "running": running,
+            "user_stopped": sid in _USER_STOPPED,
             "pending": _PENDING_ACTION.get(sid),
             "pid": rt.get("pid"),
             "mem_mb": rt.get("mem_mb", 0.0),
@@ -976,6 +991,7 @@ def get_fast_status() -> dict[str, Any]:
         "proxy_url": PROXY_URL,
         "total_log_mb": _TOTAL_LOG_MB,
         "model_total": int(_MODEL_SUMMARY_CACHE.get("total") or 0),
+        "model_alias_count": int(_MODEL_SUMMARY_CACHE.get("alias_count") or 0),
         "models_by_category": dict(_MODEL_SUMMARY_CACHE.get("by_category") or {}),
         "total_watchdog_restarts": sum(_WATCHDOG_RESTARTS.values()),
         "last_watchdog_event": _LAST_WATCHDOG_EVENT,
@@ -1051,7 +1067,12 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(content)
             return
 
-        if path in ("/style.css", "/app.js"):
+        if path in (
+            "/style.css", "/app.js",
+            "/access.css", "/access.js",
+            "/history.css", "/history.js",
+            "/model_details.css", "/model_details.js",
+        ):
             fpath = os.path.join(UI_DIR, path.lstrip("/"))
             ctype = "text/css; charset=utf-8" if path.endswith(".css") else "application/javascript; charset=utf-8"
             if os.path.isfile(fpath):
@@ -1111,8 +1132,15 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "stats": v1_gateway.get_stats()})
             return
 
+        if path == "/api/v1-gateway/history" or path.startswith("/api/v1-gateway/history/"):
+            handled = v1_gateway.handle_history_get(path, parsed.query)
+            if handled is not None:
+                self._send_json(handled[1], status=handled[0])
+                return
+
         if path == "/api/v1-gateway/tasks":
-            self._send_json({"ok": True, "tasks": v1_gateway.list_tasks()})
+            summary = urllib.parse.parse_qs(parsed.query).get("summary") == ["1"]
+            self._send_json({"ok": True, "queue": v1_gateway.queue_state(), "tasks": v1_gateway.list_tasks(summary=summary)})
             return
 
         if path == "/api/v1-gateway/lifecycle":
@@ -1272,6 +1300,18 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "message": "设置已保存", "status": get_fast_status()})
             return
 
+        if path == "/api/v1-gateway/queue":
+            if not isinstance(payload, dict) or not content_type_hdr.lower().startswith("application/json"):
+                self._send_json({"ok": False}, status=400)
+                return
+            try:
+                results = v1_gateway.control_queue(payload.get("action"), payload.get("ids"))
+            except ValueError as exc:
+                self._send_json({"ok": False, "message": str(exc)}, status=400)
+                return
+            self._send_json({"ok": True, "results": results, "queue": v1_gateway.queue_state()})
+            return
+
         if path == "/api/v1-gateway/tasks/cancel":
             tid = str(payload.get("id") or "").strip()
             ok, msg = v1_gateway.cancel_task(tid)
@@ -1348,7 +1388,13 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/account-sync/sync":
-            ok, msg = _ACCOUNT_SYNC.sync_account(str(payload.get("email") or ""), is_auto_heal=False)
+            email = str(payload.get("email") or "")
+            if payload.get("only_failed") is True:
+                ok, msg = _ACCOUNT_SYNC.retry_failed_targets(email, targets=payload.get("targets"))
+            elif "targets" in payload or payload.get("only_failed") not in (None, False):
+                ok, msg = False, "局部重试需要设置 only_failed 为 true"
+            else:
+                ok, msg = _ACCOUNT_SYNC.sync_account(email, is_auto_heal=False)
             self._send_json({
                 "ok": ok,
                 "message": msg,
@@ -1483,22 +1529,17 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if path == "/v1/images/tasks":
+        task_kinds = {"/v1/images/tasks": "image", "/v1/videos": "video", "/v1/audio/tasks": "audio"}
+        if path in task_kinds:
             if not self._check_v1_auth():
                 return
-            self._v1_call(lambda: v1_gateway.create_task("image", payload, SERVICES, _get_service_api_key, runtime_cache=_RUNTIME_CACHE))
-            return
-
-        if path == "/v1/videos":
-            if not self._check_v1_auth():
-                return
-            self._v1_call(lambda: v1_gateway.create_task("video", payload, SERVICES, _get_service_api_key, runtime_cache=_RUNTIME_CACHE))
-            return
-
-        if path == "/v1/audio/tasks":
-            if not self._check_v1_auth():
-                return
-            self._v1_call(lambda: v1_gateway.create_task("audio", payload, SERVICES, _get_service_api_key, runtime_cache=_RUNTIME_CACHE))
+            priority = self.headers.get("X-Task-Priority", "0")
+            self._v1_call(lambda: v1_gateway.create_task(
+                task_kinds[path], payload, SERVICES, _get_service_api_key, runtime_cache=_RUNTIME_CACHE,
+                idempotency_key=self.headers.get("Idempotency-Key", "").strip(),
+                client=self.headers.get("X-Client-Id", "").strip(),
+                priority=int(priority) if priority in ("0", "1", "2") else -1,
+            ))
             return
 
         if path == "/v1/audio/speech":
@@ -1719,6 +1760,8 @@ def main() -> None:
                 pass
             return
 
+    v1_gateway.maintain_task_backup()
+    v1_gateway.queue_state()
     threading.Thread(target=_background_monitor_loop, daemon=True).start()
 
     _ADMIN_PROXY.start()

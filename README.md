@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="logo.png" width="96" height="96" alt="PrismGate Logo" />
+  <img src="assets/logo.png" width="96" height="96" alt="PrismGate Logo" />
 </p>
 
 <h1 align="center">PrismGate（棱镜网关）</h1>
@@ -37,18 +37,18 @@
   - **免费 CPU（0 CU）**：`colab/video-to-gif`（高清循环 GIF）、`colab/kokoro-tts`（82M 极速旁白）、`colab/whisper-srt`（字级 SRT 字幕）、`colab/stem-split`（Demucs 人声分离）。
   - **经济 T4（3 秒秒开）**：`colab/voice-clone`（F5-TTS 音色克隆）、`colab/talking-sonic`（Sonic + `spandrel` RealESRGAN 2x 超分数字人口播）、`colab/music-acestep`（带歌词人声歌曲）、`colab/sdxl-lightning`（4 步极速生图/LoRA）、`colab/ltx-video`（2B 极速分镜视频）、`colab/upscale-rife`（`spandrel` RealESRGAN_x2plus AI 真超分）、`colab/foley`（MMAudio 画面拟音）、`colab/rmbg`（透明 PNG 抠图）。
   - **高阶 A100（网页连后自动复用）**：`colab/talking-minimax-h3`（ComfyUI v3 + MiniMax-H3 `int8_convrot` 精品数字人口播，算力台右上角提供一键直达 Colab 网页端 A100 Notebook）。
-  - 内置多账号 CU 智能选号与 **空闲自动释放守护**（默认 30 分钟自动销毁闲置 VM 防烧额度）。
+  - 内置多账号 CU 智能选号与 **空闲自动释放守护**（默认 30 分钟自动销毁闲置 VM 防烧额度）。这 13 个 `colab/*` 虚拟模型已包含在 `GET /v1/models` 目录中，不再与目录总数重复相加（完整离线清单见 [docs/inventory.md](docs/inventory.md)）。
 - **OpenAI 兼容统一多模态聚合层（`/v1/*`）**
   - 统一文本对话（真流式 SSE + 工具调用透传）、文/图生图、文/图/多图参考生视频、视频续写、AI 作曲、TTS 语音合成与 ASR 语音转写。
   - **跨平台媒体输出标准化**：自动代下载受限外链图片/音频为标准 `data:<mime>;base64,...`（支持 `response_format="url"` 透传），并将 MP4/M4A 音频自动转码为通用 MP3。
   - **参数归一化与前置校验**：自动将 OpenAI `size` 换算为 `aspect_ratio`，统一承接 `first_frame` / `last_frame`、`negative_prompt`、`n`、`video_media_id` 等参数，不合法请求直接秒返 `400`。
-  - **SQLite 轻量持久化**：异步任务状态落盘至 `v1-tasks.db`，支持并发排队控制与取消任务。
+  - **SQLite 轻量持久化**：异步任务状态落盘至 `data/databases/v1-tasks.db`，支持并发排队控制与取消任务。
 - **智能路由与动态模型生命周期治理**
   - **`auto/*` 语义化场景别名**：`auto/chat-best`、`auto/chat-fast`、`auto/image-best`、`auto/video-best`、`auto/video-ref`、`auto/music-best`、`auto/tts-best`，按「免积分优先 → 高阶兜底」自动选型与多网关容灾。
   - **三分类错误治理**：自动区分「确认下架 / 404」（临时下架并定期复探）、「订阅权限受限 / 403」（按账号池是否含 Pro/Ultra 动态显隐）与「临时波动 / 429 / 5xx」（3~5 分钟内存短熔断，供 `auto/*` 快速切换）。
-  - **人工最高优先级覆盖**：支持在 `settings.json` 中热配置 `v1_disabled_models`（强制禁用）与 `v1_pinned_models`（强制保留）。
+  - **人工最高优先级覆盖**：支持在 `data/settings.json` 中热配置 `v1_disabled_models`（强制禁用）与 `v1_pinned_models`（强制保留）。
 - **零依赖本机 MCP Server（`mcp_server.py`）**
-  - 开箱即用的 stdio JSON-RPC 2.0 服务，让 Claude Code、Codex、Cursor、Antigravity 等 AI Agent 直接调用生图、生视频、作曲与配音工具。
+  - 开箱即用的 stdio JSON-RPC 2.0 服务，声明 6 个工具，让 Claude Code、Codex、Cursor、Antigravity 等 AI Agent 直接调用模型查询、生图、生视频、作曲、配音与音频转写（ASR）。
 
 ---
 
@@ -60,7 +60,7 @@
 │ ├─ 桌面创作客户端 / 自定义脚本 / OpenAI SDK   → http://127.0.0.1:18999/v1 │
 │ └─ AI Agent（Claude Code / Codex / Cursor）  → python mcp_server.py   │
 └──────────────────────────────────┬───────────────────────────────────┘
-                                   │ Bearer Token (settings.json)
+                                   │ Bearer Token (data/settings.json)
                                    ▼
 ┌──────────────────────────────────────────────────────────────────────┐
 │ PrismGate (http://127.0.0.1:18999)                                   │
@@ -72,7 +72,7 @@
                                    │ 127.0.0.1 直连（绕过系统代理）
                                    ▼
 ┌──────────────────────────────────────────────────────────────────────┐
-│ 底层本地 2API 网关（由 services.json 声明，可自由增删）                 │
+│ 底层本地 2API 网关（由 config/services.json 声明，可自由增删）                 │
 │ ├─ AIStudio2API  (:2048)   文本 / 生图 / 视频 / 音乐 / TTS            │
 │ ├─ Gemini2API    (:8007)   Gemini Web 文本 / 生图 / 视频 / 音乐       │
 │ ├─ FlowMusic2API (:8008)   Lyria 音乐生成                             │
@@ -112,11 +112,11 @@ cd PrismGate
 # 安装桌面端与托盘可选依赖（仅做纯命令行 API 中转时可跳过）
 pip install -r requirements.txt
 
-# 复制示例配置（settings.json 已在 .gitignore 中，不会被提交）
-cp settings.example.json settings.json
+# 新安装可直接启动。旧版用户请先退出管理器，再迁移并自动备份
+python -m core.layout migrate
 ```
 
-> 首次启动时，若 `settings.json` 中的 `v1_api_key` 为空，程序会自动生成高强度随机密钥（`gm_...`）并写回本地 `settings.json`。
+> 首次启动时，若 `data/settings.json` 中的 `v1_api_key` 为空，程序会自动生成高强度随机密钥（`gm_...`）并写回本地 `data/settings.json`。
 
 ### 3. 启动服务
 
@@ -130,6 +130,8 @@ python app.py --no-window
 
 启动后访问控制台：`http://127.0.0.1:18999/`。
 
+详见[任务队列、幂等重试与数据恢复](docs/queue-and-storage.md)。
+
 ### 环境变量（可选）
 
 | 环境变量 | 说明 | 默认值 |
@@ -137,8 +139,12 @@ python app.py --no-window
 | `GM_PROXY_URL` | 外链媒体代下载与远端更新检查使用的 HTTP 代理（海外直连可设为空字符串 `""`） | `http://127.0.0.1:7897` |
 | `GM_MEDIA_PROXY` | 单独覆盖 `/v1` 外链媒体代下载代理（优先于 `GM_PROXY_URL`） | 继承 `GM_PROXY_URL` |
 | `GM_V1_MAX_CONCURRENT` | `/v1` 异步媒体任务最大并发数 | `4` |
+| `GM_V1_MAX_PENDING` | 最大排队数 | `64` |
+| `GM_V1_GATEWAY_CONCURRENT` | 每个网关的并发上限 | 全局上限 |
+| `GM_V1_MODEL_CONCURRENT` | 同网关同模型的并发上限 | 全局上限 |
+| `GM_V1_ACCOUNT_CONCURRENT` | 显式指定 email 的任务并发上限，网关内部自动分配的账号不可见 | `1` |
 | `GM_V1_FLOW_CONCURRENT` | `flow2api` 网关并发信号量上限 | `1` |
-| `GM_V1_TASK_TIMEOUT` | 单个异步任务超时秒数 | `900` |
+| `GM_V1_TASK_TIMEOUT` | 单个异步任务超时秒数 | `1080` |
 
 ---
 
@@ -180,7 +186,7 @@ curl -N http://127.0.0.1:18999/v1/chat/completions \
 
 ## 接入本机 MCP Server
 
-`mcp_server.py` 零第三方依赖，自动读取同目录 `settings.json` 中的 `v1_api_key`，提供 `list_models`、`generate_image`、`generate_video`、`generate_music`、`text_to_speech` 5 个工具。
+`mcp_server.py` 零第三方依赖，自动读取 `data/settings.json` 中的 `v1_api_key`，提供 `list_models`、`generate_image`、`generate_video`、`generate_music`、`text_to_speech`、`transcribe_audio` 6 个工具。
 
 在支持 MCP 的客户端配置中加入：
 
@@ -200,19 +206,21 @@ curl -N http://127.0.0.1:18999/v1/chat/completions \
 ## 安全与隐私说明
 
 - `GatewayManager` **仅设计用于本机回环地址（`127.0.0.1`）运行**，请勿直接暴露至公网。
-- 所有密钥、账号配置、Cookie、任务数据库均位于 `.gitignore` 忽略清单中（如 `settings.json`、`account-profiles.json`、`v1-tasks.db`）。
+- 所有密钥、账号配置、Cookie、任务数据库均位于 `.gitignore` 忽略清单中（如 `data/settings.json`、`data/accounts/account-profiles.json`、`data/databases/v1-tasks.db`）。
 - 更多安全实践请查阅 [SECURITY.md](SECURITY.md)。
 
 ---
 
 ## 开发与贡献
 
-- 面向开发者与 AI Agent 的详细架构说明见 [AGENTS.md](AGENTS.md)。
-- 提交 Issue 与 Pull Request 规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+- [贡献指南](CONTRIBUTING.md)涵盖本地环境、测试分层、调试与提交流程。
+- [架构索引](docs/architecture.md)介绍模块边界和请求链路。[能力清单](docs/inventory.md)由源码与配置生成。
+- [Agent 协作指南](AGENTS.md)说明自动化修改的边界与验收要求。
 
-```bash
-# 运行全部单元测试（零网络依赖）
-python -m unittest discover -s . -p "test_*.py"
+```powershell
+python scripts/check.py
+# 已安装 Playwright 和 Microsoft Edge 时，额外执行端到端测试
+python scripts/check.py --e2e
 ```
 
 ---

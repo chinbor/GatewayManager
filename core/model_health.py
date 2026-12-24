@@ -1,5 +1,7 @@
 """模型测试结果与动态生命周期账本：区分永久下架、订阅权限受限与临时波动短熔断。"""
 import json
+from core.config import APP_DIR
+from core.layout import location
 import os
 import re
 import threading
@@ -7,8 +9,8 @@ import time
 from datetime import datetime, timezone
 
 LOCK = threading.Lock()
-PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'model-health.json')
-LIFECYCLE_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'model-lifecycle.json')
+PATH = location(APP_DIR, 'model-health.json')
+LIFECYCLE_PATH = location(APP_DIR, 'model-lifecycle.json')
 
 # 确认废弃/下架后的自动复探间隔（默认 7 天）
 REPROBE_INTERVAL_SEC = 7 * 86400

@@ -57,7 +57,8 @@ class ColabClient:
         self.workspace_dir = workspace_dir
         self.proxy_url = proxy_url
         self.emails_getter = emails_getter
-        self.accounts_root = os.path.join(manager_dir, "colab-accounts")
+        from core.layout import location
+        self.accounts_root = location(manager_dir, "colab-accounts")
         self._lock = threading.Lock()
         self._op_lock = threading.Lock()
         self._version = ""

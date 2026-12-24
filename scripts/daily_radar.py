@@ -503,7 +503,7 @@ def render_markdown_report(snapshot: dict[str, Any]) -> str:
     socials = snapshot.get("social") or []
     enabled_socials = [s for s in socials if s.get("enabled")]
     if not enabled_socials:
-        lines.append("- 暂未启用外部社媒源（在 `radar-sources.json` 的 `social_feeds` 中填入 RSSHub / JSON Feed 地址并将 `enabled` 设为 `true` 即可自动纳入每日巡检）。")
+        lines.append("- 暂未启用外部社媒源（在 `config/radar-sources.json` 的 `social_feeds` 中填入 RSSHub / JSON Feed 地址并将 `enabled` 设为 `true` 即可自动纳入每日巡检）。")
     else:
         for s in enabled_socials:
             items = s.get("items") or []
@@ -654,7 +654,7 @@ def run_radar(config_path: str, token: str = "", lookback_override: int | None =
 
 
 def mark_repo_synced(config_path: str, repo_id: str, new_sha: str) -> tuple[str, str]:
-    """将 radar-sources.json 中指定上游仓库的 synced_sha 推进到新基线。"""
+    """将 config/radar-sources.json 中指定上游仓库的 synced_sha 推进到新基线。"""
     sha_clean = new_sha.strip()
     if not re.fullmatch(r"[0-9a-fA-F]{7,40}", sha_clean):
         raise ValueError(f"Invalid commit SHA: {new_sha!r} (expected 7-40 hex chars)")
@@ -673,7 +673,7 @@ def mark_repo_synced(config_path: str, repo_id: str, new_sha: str) -> tuple[str,
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="GatewayManager 每日多源巡检雷达")
-    parser.add_argument("--config", default="radar-sources.json", help="信号源配置文件路径")
+    parser.add_argument("--config", default="config/radar-sources.json", help="信号源配置文件路径")
     parser.add_argument("--hours", type=int, default=None, help="覆盖回溯小时数")
     parser.add_argument("--out-md", default="", help="输出 Markdown 文件路径")
     parser.add_argument("--out-json", default="", help="输出 JSON 快照路径")
@@ -682,7 +682,7 @@ def main() -> int:
         "--mark-synced",
         nargs=2,
         metavar=("REPO_ID", "SHA"),
-        help="更新 radar-sources.json 中指定上游仓库的 synced_sha 基线",
+        help="更新 config/radar-sources.json 中指定上游仓库的 synced_sha 基线",
     )
     args = parser.parse_args()
 

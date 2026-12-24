@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       hours:
-        description: "回溯小时数（留空使用 radar-sources.json 默认值 48）"
+        description: "回溯小时数（留空使用 config/radar-sources.json 默认值 48）"
         required: false
         default: ""
 
@@ -42,9 +42,9 @@ jobs:
           INPUT_HOURS: ${{ github.event.inputs.hours }}
         run: |
           if [ -n "$INPUT_HOURS" ]; then
-            python scripts/daily_radar.py --config radar-sources.json --hours "$INPUT_HOURS" --out-md radar-report.md --out-json radar-snapshot.json --upsert-issue
+            python scripts/daily_radar.py --config config/radar-sources.json --hours "$INPUT_HOURS" --out-md radar-report.md --out-json radar-snapshot.json --upsert-issue
           else
-            python scripts/daily_radar.py --config radar-sources.json --out-md radar-report.md --out-json radar-snapshot.json --upsert-issue
+            python scripts/daily_radar.py --config config/radar-sources.json --out-md radar-report.md --out-json radar-snapshot.json --upsert-issue
           fi
 
       - name: Upload full radar snapshot artifact

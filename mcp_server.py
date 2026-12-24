@@ -50,7 +50,9 @@ def _load_api_key() -> str:
     env_k = os.environ.get("GM_API_KEY", "").strip()
     if env_k:
         return env_k
-    settings_path = os.path.join(MANAGER_DIR, "settings.json")
+    settings_path = os.path.join(MANAGER_DIR, "data", "settings.json")
+    if not os.path.isfile(settings_path):
+        settings_path = os.path.join(MANAGER_DIR, "settings.json")
     if os.path.isfile(settings_path):
         try:
             with open(settings_path, encoding="utf-8") as f:

@@ -12,6 +12,8 @@ __pycache__/
 /browser-profiles/
 /colab-accounts/
 /logs/
+/data/
+/v1-tasks.db-journal
 /runtime/
 /dist/
 /build/

@@ -44,6 +44,39 @@ class V1RoutesAndPersistenceTests(unittest.TestCase):
         self.health_patch.stop()
         self.temp.cleanup()
 
+    def test_task_summary_skips_media_and_limits_errors(self):
+        task = {"id": "image1", "status": "succeeded", "prompt": "例" * 100,
+                "media": {"images": ["data:image/png;base64," + "A" * 600000]},
+                "text": "长结果", "attempts": [{"service": "test"}]}
+        v1_gateway._TASKS["image1"] = task
+        with patch.object(v1_gateway, "_media_url_to_item", side_effect=AssertionError):
+            row = v1_gateway.list_tasks(summary=True)[0]
+        self.assertEqual(row["prompt_preview"], "例" * 80)
+        self.assertTrue({"data", "images", "attempts", "text"}.isdisjoint(row))
+        task.update(status="failed", error="错" * 600)
+        self.assertEqual(v1_gateway.list_tasks(summary=True)[0]["error"], "错" * 500)
+        self.assertEqual(v1_gateway.list_tasks()[0]["error"], "错" * 600)
+
+    def test_http_task_summary_opt_in(self):
+        url = "http://127.0.0.1:8009/tmp/v.mp4"
+        v1_gateway._TASKS["vid"] = {"id": "vid", "kind": "video", "status": "succeeded",
+                                     "media": {"videos": [url]}, "model": "test"}
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with ThreadingHTTPServer(("127.0.0.1", 0), gm_app.ManagerRequestHandler) as srv:
+            worker = threading.Thread(target=srv.serve_forever, daemon=True)
+            worker.start()
+            try:
+                base = f"http://127.0.0.1:{srv.server_port}/api/v1-gateway/tasks"
+                with opener.open(base + "?summary=1", timeout=5) as res:
+                    row = json.load(res)["tasks"][0]
+                self.assertEqual(row["id"], "vid")
+                self.assertNotIn(url, json.dumps(row))
+                with opener.open(base, timeout=5) as res:
+                    self.assertEqual(json.load(res)["tasks"][0]["video_url"], url)
+            finally:
+                srv.shutdown()
+                worker.join()
+
     def test_sqlite_task_persistence_and_restart_recovery(self):
         v1_gateway._init_task_db()
         done_task = {

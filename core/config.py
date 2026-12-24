@@ -12,7 +12,7 @@ else:
     BUNDLE_DIR = APP_DIR
 WORKSPACE_DIR = APP_DIR
 GATEWAYS_DIR = os.path.join(APP_DIR, "gateways")
-SERVICES_JSON_PATH = os.path.join(APP_DIR, "services.json")
+SERVICES_JSON_PATH = os.path.join(APP_DIR, "config", "services.json")
 PROXY_URL = os.environ.get("GM_PROXY_URL", "http://127.0.0.1:7897").strip()
 
 

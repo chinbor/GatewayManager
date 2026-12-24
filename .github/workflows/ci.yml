@@ -30,14 +30,8 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Compile check Python entrypoints
-        run: python -m py_compile app.py mcp_server.py scripts/daily_radar.py
-
-      - name: Syntax check frontend JS
-        run: node --check ui/app.js
-
-      - name: Run full unittest suite
-        run: python -m unittest discover -s . -p "test_*.py" -v
+      - name: Check syntax, inventory and offline tests
+        run: python scripts/check.py
 
   secret-scan:
     name: Secret Leak Scan (Gitleaks)

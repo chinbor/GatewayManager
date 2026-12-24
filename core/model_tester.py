@@ -11,6 +11,7 @@ import urllib.parse
 import uuid
 import wave
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any
 
 from core import model_health
@@ -19,6 +20,10 @@ from core.model_catalog import classify_model_meta
 
 _VIDEO_HTTP_TIMEOUT_SEC = 900
 _CHAT_HTTP_TIMEOUT_SEC = 360
+
+
+# 异步生成可在轮询前停止，避免把函数对象塞入请求体或日志。
+active_check = ContextVar("active_check", default=None)
 
 
 def _http_json(
@@ -36,14 +41,15 @@ def _http_json(
         resp = conn.getresponse()
         raw = resp.read().decode("utf-8", "replace")
         if resp.status >= 400:
-            raise _LocalHttpError(resp.status, resp.reason or "", raw[:400])
+            raise _LocalHttpError(resp.status, resp.reason or "", raw[:400], method)
         return json.loads(raw)
     finally:
         conn.close()
 
 
 class _LocalHttpError(Exception):
-    def __init__(self, status: int, reason: str, detail: str) -> None:
+    def __init__(self, status: int, reason: str, detail: str, method: str = "POST") -> None:
+        self.method = method
         super().__init__(detail or reason)
         self.status = status
         self.reason = reason
@@ -104,6 +110,7 @@ def _run_model_test(
     services: list[dict[str, Any]],
     get_api_key: Callable[[str], str],
 ) -> dict[str, Any]:
+    check = active_check.get()
     service_id = payload.get("service_id") or payload.get("id") or ""
     model = (payload.get("model") or "").strip()
     prompt = (payload.get("prompt") or "").strip()
@@ -203,7 +210,7 @@ def _run_model_test(
                     resp = conn.getresponse()
                     raw = resp.read()
                     if resp.status >= 400:
-                        raise _LocalHttpError(resp.status, resp.reason or "", raw.decode("utf-8", "replace")[:300])
+                        raise _LocalHttpError(resp.status, resp.reason or "", raw.decode("utf-8", "replace")[:300], "GET")
                     return raw
                 finally:
                     conn.close()
@@ -256,6 +263,8 @@ def _run_model_test(
                     gid = ((rec.get("error") or {}).get("vids_receipt") or {}).get("id") or rec.get("id")
                     while gid and (time.time() - t0) < 300:
                         time.sleep(2)
+                        if check and not check():
+                            return {"ok": False, "stopped": True}
                         st_d = _http_json(port, "GET", f"/v1/vids/generations/{urllib.parse.quote(str(gid))}", poll_headers, timeout=15)
                         st = str(st_d.get("status") or "").lower()
                         if st == "completed":
@@ -271,7 +280,7 @@ def _run_model_test(
                             }
                         if st in ("failed", "error"):
                             return {"ok": False, "elapsed_sec": round(time.time() - t0, 2), "error": f"Vids2API 语音失败: {st_d}"}
-                    return {"ok": False, "elapsed_sec": round(time.time() - t0, 2), "error": "Vids2API 语音合成超时"}
+                    return {"ok": False, "elapsed_sec": round(time.time() - t0, 2), "outcome_unknown": True, "error": "Vids2API 语音合成超时"}
                 finally:
                     conn.close()
 
@@ -303,11 +312,13 @@ def _run_model_test(
                 if status_v in ("failed", "error", "cancelled"):
                     return {"ok": False, "elapsed_sec": round(time.time() - t0, 2), "error": f"Vids2API 视频失败: {v_data}"}
                 time.sleep(3)
+                if check and not check():
+                    return {"ok": False, "stopped": True}
                 v_data = _http_json(port, "GET", f"/v1/videos/{urllib.parse.quote(vid_id)}", poll_headers, timeout=15)
                 status_v = str(v_data.get("status") or "").lower()
                 content_url = str(v_data.get("content_url") or content_url)
             if status_v != "completed" or not content_url:
-                return {"ok": False, "elapsed_sec": round(time.time() - t0, 2), "error": f"Vids2API 视频未完成: {v_data}"}
+                return {"ok": False, "elapsed_sec": round(time.time() - t0, 2), "outcome_unknown": True, "error": f"Vids2API 视频未完成: {v_data}"}
             mp4_bytes = _fetch_vids_binary(content_url)
             mp4_b64 = base64.b64encode(mp4_bytes).decode("ascii")
             return {
@@ -369,6 +380,8 @@ def _run_model_test(
             poll_headers = {"Authorization": f"Bearer {key}"} if key else {}
             while not video_url and task_id and (time.time() - t0) < _VIDEO_HTTP_TIMEOUT_SEC:
                 time.sleep(3)
+                if check and not check():
+                    return {"ok": False, "stopped": True}
                 pdata = _http_json(
                     port,
                     "GET",
@@ -383,6 +396,8 @@ def _run_model_test(
                 if not video_url and isinstance(pdata.get("data"), list) and pdata["data"]:
                     video_url = pdata["data"][0].get("url")
 
+            if task_id and not video_url:
+                return {"ok": False, "outcome_unknown": True, "error": "视频查询超时"}
             return {
                 "ok": True,
                 "elapsed_sec": round(time.time() - t0, 2),
@@ -534,9 +549,9 @@ def _run_model_test(
             res_obj["video_media_id"] = extracted_vid_id
         return res_obj
     except _LocalHttpError as he:
-        return {"ok": False, "elapsed_sec": round(time.time() - t0, 2), "error": f"HTTP {he.status}: {he.detail or he.reason}"}
+        return {"ok": False, "status": he.status, "outcome_unknown": he.method != "POST" or he.status in (408, 504), "elapsed_sec": round(time.time() - t0, 2), "error": f"HTTP {he.status}: {he.detail or he.reason}"}
     except Exception as e:
-        return {"ok": False, "elapsed_sec": round(time.time() - t0, 2), "error": str(e)}
+        return {"ok": False, "outcome_unknown": True, "elapsed_sec": round(time.time() - t0, 2), "error": str(e)}
 
 
 def run_model_test(
@@ -559,5 +574,8 @@ def run_model_test(
     if payload.get("protocol", "auto") not in ["auto", *meta["protocols"]]:
         return {"ok": False, "error": "当前模型不支持所选协议"}
     result = model_health.validate_result(meta["category"], _run_model_test(payload, services, get_api_key))
+    check = active_check.get()
+    if result.get("stopped") or (check and not check()):
+        return result
     result["health"] = model_health.record(service, model, payload, result)
     return result

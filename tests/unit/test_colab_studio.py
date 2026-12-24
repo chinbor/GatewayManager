@@ -1,5 +1,7 @@
 import base64
 import json
+import tempfile
+from pathlib import Path
 import unittest
 from unittest import mock
 
@@ -40,6 +42,11 @@ class _FakeColabClient:
 
 
 class ColabStudioTests(unittest.TestCase):
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.multiple(v1_gateway, _TASKS={}, _TASK_DB_READY=False,
+                                              _TASK_DB_PATH=str(Path(temp) / "tasks.db")))
+
     def tearDown(self):
         colab_studio.set_colab_client(None)
 

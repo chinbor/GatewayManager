@@ -256,7 +256,8 @@ def run_preflight_checks(
 
     # 6. 账号与初始化配置状态
     total_accounts = sum(int((v or {}).get("total") or 0) for v in account_cache.values() if isinstance(v, dict))
-    settings_exists = os.path.isfile(os.path.join(app_dir, "settings.json"))
+    from core.layout import location
+    settings_exists = os.path.isfile(location(app_dir, "settings.json"))
     if total_accounts > 0:
         checks.append({
             "id": "setup_state",

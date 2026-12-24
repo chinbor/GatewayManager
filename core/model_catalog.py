@@ -388,11 +388,23 @@ def _enrich_capability_profile(service_id: str, model_id: str, meta: dict[str, A
     cat = meta.get("category", "text")
     tags: list[str] = []
 
-    # 额度/成本标签
+    # 额度/成本标签与结构化费用类型（仅对已知内置网关声明，未知网关留空由展示层标「未知」）
     if service_id in ("flow2api", "flowmusic2api"):
         tags.append("耗积分")
-    else:
+        cost_type = "credits"
+        cost_label = "耗积分（Google Flow 积分）"
+    elif service_id == "vids2api":
         tags.append("免积分")
+        tags.append("Vids配额")
+        cost_type = "account_quota"
+        cost_label = "免积分（Vids 账号配额）"
+    elif service_id in ("aistudio2api", "gemini2api", "muse2api"):
+        tags.append("免积分")
+        cost_type = "free_quota"
+        cost_label = "免积分（账号配额）"
+    else:
+        cost_type = "unknown"
+        cost_label = "未知"
 
     sub_cat = "general"
     sub_label = "通用能力"
@@ -494,6 +506,10 @@ def _enrich_capability_profile(service_id: str, model_id: str, meta: dict[str, A
                 tier = "A"
                 tags.append("高性价比")
                 use_case = "出图快、画质稳，适合批量分镜与日常图生图"
+            elif service_id == "vids2api":
+                tier = "A"
+                tags.append("免打码")
+                use_case = "Google Vids 免打码生图与图像编辑，支持 1 张参考图"
             else:
                 tier = "Legacy"
                 tags.append("旧代兼容")
@@ -523,6 +539,11 @@ def _enrich_capability_profile(service_id: str, model_id: str, meta: dict[str, A
             tier = "A"
             tags.append("快速出片")
             use_case = "速度与画质均衡，日常批量生视频主力"
+        elif service_id == "vids2api":
+            sub_cat, sub_label = "t2v_i2v", "文/图生视频"
+            tier = "A"
+            tags.extend(["免打码", "多模式"])
+            use_case = "Google Vids 免打码视频模型，支持 3~15 秒文/图/多参考/延长生成"
         elif "lite" in mid:
             sub_cat, sub_label = "t2v_i2v", "文/图生视频"
             tier = "B"
@@ -565,6 +586,10 @@ def _enrich_capability_profile(service_id: str, model_id: str, meta: dict[str, A
         elif any(k in mid for k in ("3.8-flash-lite-tts", "3.1-flash-tts")):
             tier = "A"
             use_case = "高性价比快速配音，适合批量字幕朗读"
+        elif service_id == "vids2api":
+            tier = "A"
+            tags.append("30声线")
+            use_case = "Google Vids 30 声线英文 TTS 语音合成（输出 WAV）"
         else:
             tier = "B"
             use_case = "轻量语音合成，适合短提示音与快速测试"
@@ -579,18 +604,41 @@ def _enrich_capability_profile(service_id: str, model_id: str, meta: dict[str, A
     meta["recommended"] = recommended
     meta["tags"] = tags
     meta["use_case"] = use_case
-    meta["supported_params"] = {
-        "aspect_ratios": list(meta.get("aspect_ratios") or []),
-        "durations": list(meta.get("durations") or []),
+    meta["cost_type"] = cost_type
+    meta["cost_label"] = cost_label
+
+    clean_ratios = [str(x).strip() for x in (meta.get("aspect_ratios") or []) if str(x).strip()]
+    clean_durations = [str(x).strip() for x in (meta.get("durations") or []) if str(x).strip()]
+    if cat == "image":
+        endpoint = "/v1/images/tasks"
+    elif cat == "video":
+        endpoint = "/v1/videos"
+    elif cat in ("music", "audio"):
+        endpoint = "/v1/audio/tasks"
+    elif cat == "text" and sub_cat == "transcribe":
+        endpoint = "/v1/audio/transcriptions"
+    else:
+        endpoint = "/v1/chat/completions"
+
+    sp: dict[str, Any] = {
+        "endpoint": endpoint,
+        "aspect_ratios": clean_ratios,
+        "durations": clean_durations,
         "min_images": int(meta.get("min_images", 0)),
         "max_images": int(meta.get("max_images", 0)),
         "requires_video_id": bool(meta.get("requires_video_id", False)),
         "supports_source_video": bool(service_id == "flow2api" and cat == "video" and "omni" in mid and "extend" not in mid),
+        "supports_first_last_frame": bool(cat == "video" and int(meta.get("max_images", 0)) >= 2),
         "supports_n": cat in ("image", "audio", "music"),
         "supports_negative_prompt": cat in ("image", "video"),
         "supports_resolution": cat in ("image", "video"),
         "supports_voice": cat == "audio",
+        "supports_temperature": bool(meta.get("supports_temperature", False)),
+        "parameter_note": str(meta.get("parameter_note") or ""),
     }
+    if meta.get("default_duration"):
+        sp["default_duration"] = str(meta["default_duration"])
+    meta["supported_params"] = sp
 
 
 def list_service_models(
