@@ -9,12 +9,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   test-and-lint:
-    name: Unit Tests & Syntax Check (Windows)
+    name: Unit Tests, Syntax & Core E2E (Windows)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -32,6 +36,29 @@ jobs:
 
       - name: Check syntax, inventory and offline tests
         run: python scripts/check.py
+
+      - name: Run non-browser E2E tests
+        run: python -m unittest tests.e2e.e2e_task_service tests.e2e.e2e_launchers tests.e2e.e2e_layout -v
+
+  ui-e2e:
+    name: UI E2E (Playwright + Edge, Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Playwright
+        run: |
+          python -m pip install --upgrade pip
+          pip install playwright
+
+      - name: Run Playwright Edge UI E2E tests
+        run: python -m unittest tests.e2e.e2e_access_ui tests.e2e.e2e_history_ui tests.e2e.e2e_home_ui tests.e2e.e2e_model_details tests.e2e.e2e_v1_ui -v
 
   secret-scan:
     name: Secret Leak Scan (Gitleaks)

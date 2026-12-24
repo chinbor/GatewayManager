@@ -1,0 +1,27 @@
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+    authors:
+      - dependabot[bot]
+  categories:
+    - title: 新功能
+      labels:
+        - feat
+        - enhancement
+    - title: 问题修复
+      labels:
+        - fix
+        - bug
+    - title: 性能与重构
+      labels:
+        - refactor
+        - perf
+    - title: 文档与工程化
+      labels:
+        - docs
+        - ci
+        - chore
+    - title: 其他变更
+      labels:
+        - "*"
