@@ -13,8 +13,8 @@ from pathlib import Path
 class WindowsLauncherTests(unittest.TestCase):
     def test_launch_from_unrelated_directory(self):
         scripts = Path(__file__).resolve().parents[2] / "scripts"
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "本地 PrismGate"
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp).resolve() / "本地 PrismGate"
             (root / "scripts").mkdir(parents=True)
             venv.EnvBuilder(with_pip=False).create(root / ".venv")
             (root / "app.py").write_text(
@@ -34,5 +34,9 @@ class WindowsLauncherTests(unittest.TestCase):
                         if marker.exists() and marker.stat().st_size:
                             break
                         time.sleep(0.1)
-                    self.assertEqual(Path(marker.read_text(encoding="utf8")), root / ".venv")
+                    self.assertEqual(
+                        Path(marker.read_text(encoding="utf8")).resolve(),
+                        (root / ".venv").resolve(),
+                    )
                     marker.unlink()
+                    time.sleep(0.3)

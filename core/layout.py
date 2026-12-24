@@ -6,6 +6,7 @@ import os
 import shutil
 import socket
 import sqlite3
+import sys
 import time
 import uuid
 
@@ -207,6 +208,11 @@ def daily_db_backup(db_path):
 
 def main():
     import argparse
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     parser = argparse.ArgumentParser(description="停服后迁移、备份或恢复 PrismGate 本地数据")
     parser.add_argument("action", choices=("migrate", "backup", "restore", "rollback", "restore-db"))
     parser.add_argument("snapshot", nargs="?")
