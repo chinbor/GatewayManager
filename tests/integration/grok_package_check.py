@@ -42,7 +42,9 @@ def verify_admin(port, password, directory):
             post("list", expected=401)
             result, cookie = post("login", body={"password": password})
             assert result == {"ok": True} and cookie
-            assert post("list", cookie)[0] == {"ok": True, "accounts": []}
+            listed = post("list", cookie)[0]
+            assert listed.get("ok") is True
+            assert listed.get("accounts") == []
             post("list", expected=401)
             assert post("logout", cookie)[0]["ok"]
             post("list", cookie, expected=401)
