@@ -34,7 +34,7 @@ from core import layout
 if __name__ == "__main__":
     layout.prepare(APP_DIR)
 
-from core import account_probe, account_sync, admin_auth, analytics, asset_store, colab_client, colab_studio, colab_voice_clone, config as gm_config, diagnostics, health_check_runner, log_manager, model_catalog, model_health, model_tester, preflight, v1_gateway
+from core import account_probe, account_sync, admin_auth, analytics, api_keys, asset_store, colab_client, colab_studio, colab_voice_clone, config as gm_config, diagnostics, health_check_runner, log_manager, model_catalog, model_health, model_tester, openapi, preflight, v1_gateway
 from core.config import BUNDLE_DIR, gateway_path, load_services
 
 MANAGER_DIR = APP_DIR
@@ -1046,6 +1046,8 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             token = (self.headers.get("x-api-key") or self.headers.get("x-goog-api-key") or "").strip()
         if secrets.compare_digest(token, expected):
             return True
+        if token and api_keys.verify_key(v1_gateway._TASK_DB_PATH, token) is not None:
+            return True
         self._send_json(
             v1_gateway._error_body("缺少或错误的 API Key；请在管家面板的「聚合网关」区块查看", "invalid_api_key"),
             status=401,
@@ -1202,6 +1204,14 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "diagnostics": bundle})
             return
 
+        if path == "/openapi.json":
+            self._send_json(openapi.build_openapi_spec(port=18999))
+            return
+
+        if path == "/api/v1-gateway/keys":
+            self._send_json({"ok": True, "keys": api_keys.list_keys(v1_gateway._TASK_DB_PATH)})
+            return
+
         if path == "/api/admin-auth":
             self._send_json({"ok": True, "state": admin_auth.get_admin_auth_state(WORKSPACE_DIR, _SETTINGS)})
             return
@@ -1349,6 +1359,23 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             _bump_seq()
             log_manager.append_event("已更新系统与预警设置")
             self._send_json({"ok": True, "message": "设置已保存", "status": get_fast_status()})
+            return
+
+        if path == "/api/v1-gateway/keys":
+            name = str(payload.get("name") or "").strip() if isinstance(payload, dict) else ""
+            client_id = str(payload.get("client_id") or "").strip() if isinstance(payload, dict) else ""
+            try:
+                created = api_keys.create_key(v1_gateway._TASK_DB_PATH, name=name, client_id=client_id)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
+                return
+            self._send_json({"ok": True, "key": created})
+            return
+
+        if path == "/api/v1-gateway/keys/revoke":
+            key_id = str(payload.get("id") or "").strip() if isinstance(payload, dict) else ""
+            revoked = api_keys.revoke_key(v1_gateway._TASK_DB_PATH, key_id)
+            self._send_json({"ok": revoked}, status=200 if revoked else 404)
             return
 
         if path == "/api/v1-gateway/queue":
