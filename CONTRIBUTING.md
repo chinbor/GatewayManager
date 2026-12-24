@@ -77,10 +77,27 @@ python scripts/check.py --e2e
 
 更改协作规则时先更新主指南。入口文件只负责导入或引导读取。客户端版本、工作区信任设置和组织策略可能影响自动加载。无法自动读取时，手动把主指南加入上下文。
 
+## 维护与编码约定
+
+### 提交信息与 Changelog 策略
+
+推荐使用 Conventional Commits 前缀：`feat`（新功能）、`fix`（修复）、`refactor`（重构）、`perf`（性能）、`docs`（文档）、`test`（测试）、`ci`（流水线）、`chore`（杂项），格式如 `fix(v1): 修复视频参数归一化`。
+
+- **`CHANGELOG.md` 人工按里程碑维护**：不在 `main` 上挂载自动回写 bot，避免污染提交历史和引发推送冲突。
+- **GitHub Release 说明自动生成**：打 `v*` tag 发版时由 `.github/workflows/release-windows.yml`（`generate_release_notes: true` + `.github/release.yml`）在远端 Release 页生成中文分类说明。若直接 `push` 到 `main`（无 PR 标签），提交会归入「其他变更」；重要版本建议顺手补全 `CHANGELOG.md` 摘要。
+
+### 常见踩坑与硬性约束
+
+- **`/api/status` 热路径禁忌**：`get_fast_status()` 及其回调链不能做同步 HTTP 请求、查外部命令或扫 Chrome Profile（例如 `ColabClient` 需调用 `AccountSyncManager.list_emails()` 而非 `list_state()`），否则在网关离线或冷启动时会造成数秒阻塞。
+- **英文 Windows / CI 兼容性**：CLI 输出中文前调用 `sys.stdout.reconfigure(encoding="utf-8", errors="replace")`（避开 `cp1252` 崩溃）；测试路径断言统一 `.resolve()`（避开 `RUNNER~1` 短路径差异）；Playwright 断言异步文案必须用 `wait_for_function` 等待。
+- **静态资源与白名单**：在 `ui/` 新增 `.js` / `.css` 后，必须加入 `app.py` 的静态文件白名单并在 `ui/index.html` 中携带 `?v=` 查询参数。
+- **Gitleaks 误报处理**：仅在 `.gitleaks.toml` 用 `commits + paths + regexes` 精准豁免已核实的假阳性（如 DOM 按钮 ID），禁止全局放宽或关闭扫描。
+
 ## 送审前
 
 - 功能改动补充单元和端到端用例。使用临时数据库和虚拟凭据，显式关闭 SQLite 连接。本地请求直连 `127.0.0.1` 并禁用系统代理。
 - 修改服务、路由别名、Colab 或 MCP 清单后执行 `python scripts/generate_inventory.py`，检查 [生成结果](docs/inventory.md)。
+- 本地跑通 `python scripts/check.py --e2e`（涉及 CLI 中文输出时可加 `$env:PYTHONIOENCODING='cp1252'` 自检）；推送后确认 GitHub Actions `CI` 全部 3 个 Job 通过。
 - 服务代码变动后确认没有活动任务，重启目标服务，验证 `/api/status`、鉴权后的 `/v1/models` 和改动路径。记录真实验证范围，标明未验证的外部依赖。
 - 检查 `git status --short` 和 `git diff --cached`。不要提交本机配置、账号、数据库、Cookie、令牌、日志、个人路径、浏览器资料或生成产物。
-- 建议使用 `fix(v1): 修复视频参数归一化` 这样的提交标题。PR 写清问题、复现步骤、方案、兼容性、测试结果与回退方法。界面截图先脱敏。
+- PR 写清问题、复现步骤、方案、兼容性、测试结果与回退方法。界面截图先脱敏。
