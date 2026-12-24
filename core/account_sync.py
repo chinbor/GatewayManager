@@ -615,6 +615,11 @@ class AccountSyncManager:
             live_status = "ok"
         return gateways, live_status
 
+    def list_emails(self) -> list[str]:
+        """轻量读取已登记账号邮箱列表（不做 HTTP 探测或查找 Chrome）。"""
+        with self._lock:
+            return [str(acc.get("email") or "").strip().lower() for acc in self._accounts if acc.get("email")]
+
     def list_state(self) -> dict[str, Any]:
         chrome_path = find_system_chrome()
         now = time.time()

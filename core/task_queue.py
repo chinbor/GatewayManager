@@ -77,5 +77,5 @@ class TaskQueue:
         avg = sum(self.durations) / len(self.durations) if self.durations else None
         return dict(paused=self.paused, queued=count, running=len(self.running),
                     capacity=self.capacity, workers=self.workers,
-                    estimated_wait_seconds=(None if self.paused or not avg else
+                    estimated_wait_seconds=(None if self.paused or avg is None else
                                             round(avg * ((count + len(self.running)) // self.workers), 1)))

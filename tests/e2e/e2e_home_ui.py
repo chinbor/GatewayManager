@@ -536,7 +536,10 @@ class HomeBatch2PlaywrightE2ETests(unittest.TestCase):
             page.click("#btnIssuesPill")
             page.locator("button[data-issue-log='flow2api']").click()
             page.wait_for_function("() => !document.getElementById('logDrawer').classList.contains('collapsed')")
-            self.assertIn("flow2api LOG LINE", page.locator("#embeddedLogContent").inner_text())
+            page.wait_for_function(
+                "() => document.getElementById('embeddedLogContent').innerText.includes('flow2api LOG LINE')",
+                timeout=5000,
+            )
 
             # 严禁自动重启或自动发起付费测试
             self.assertEqual(len(self.state.action_calls), 0)

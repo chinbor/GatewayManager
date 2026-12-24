@@ -1,0 +1,10 @@
+title = "PrismGate Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "False positive: DOM element ID 'btnToggleV1Key' in ui/app.js"
+commits = ["35303f0c6c053eef02333219b8964cb4a1088e1c"]
+paths = ['''^ui/app\.js$''']
+regexes = ['''btnToggleV1Key''']

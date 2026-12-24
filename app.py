@@ -126,7 +126,7 @@ _COLAB_CLIENT = colab_client.ColabClient(
     manager_dir=MANAGER_DIR,
     workspace_dir=WORKSPACE_DIR,
     proxy_url=PROXY_URL,
-    emails_getter=lambda: [a["email"] for a in (_ACCOUNT_SYNC.list_state().get("accounts") or [])],
+    emails_getter=lambda: _ACCOUNT_SYNC.list_emails(),
 )
 colab_voice_clone.set_colab_client(_COLAB_CLIENT)
 colab_studio.set_colab_client(_COLAB_CLIENT)
