@@ -459,7 +459,7 @@ def set_all_autostart(enable: bool) -> tuple[bool, str]:
                 except Exception:
                     pass
         _bump_seq()
-        return True, "已关闭全部 5 个网关的开机自启"
+        return True, f"已关闭全部 {len(SERVICES)} 个网关的开机自启"
 
     lines = ["$ws = New-Object -ComObject WScript.Shell"]
     for svc in SERVICES:
@@ -485,7 +485,7 @@ def set_all_autostart(enable: bool) -> tuple[bool, str]:
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         _bump_seq()
-        return True, "已开启全部 5 个网关的开机自启"
+        return True, f"已开启全部 {len(SERVICES)} 个网关的开机自启"
     except Exception as e:
         return False, f"批量设置自启失败: {e}"
 
@@ -689,6 +689,23 @@ def _check_watchdog() -> None:
             _notify_tray("🛡 进程守护自动自愈", f"检测到 {svc['name']} 意外退出，已自动重新拉起。")
 
 
+def _is_proxy_reachable(proxy_url: str, timeout: float = 0.6) -> bool:
+    """开机或代理重启初期检测本地代理端口是否已监听，避免无意义触发续登失败与长冷却。"""
+    raw = str(proxy_url or "").strip()
+    if not raw:
+        return True
+    try:
+        parsed = urllib.parse.urlparse(raw if "://" in raw else f"http://{raw}")
+        host = parsed.hostname
+        port = parsed.port
+        if not host or not port:
+            return True
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
 def _background_monitor_loop() -> None:
     log_manager.append_event("PrismGate 后台监控线程启动")
     _refresh_runtime_once()
@@ -699,6 +716,7 @@ def _background_monitor_loop() -> None:
     threading.Thread(target=lambda: _COLAB_CLIENT.refresh_all_accounts(force=False), daemon=True).start()
     _rotate_logs_if_needed(force_trim=False)
     tick = 0
+    proxy_wait_logged = False
     while not _FORCE_EXIT:
         time.sleep(2.0)
         _refresh_runtime_once()
@@ -715,32 +733,41 @@ def _background_monitor_loop() -> None:
         if tick % 1800 == 0:
             v1_gateway.maintain_task_backup()
         if tick % 30 == 0:
-            f2_acc = _ACCOUNT_CACHE.get("flow2api") or {}
-            fm_acc = _ACCOUNT_CACHE.get("flowmusic2api") or {}
-            ai_acc = _ACCOUNT_CACHE.get("aistudio2api") or {}
-            gm_acc = _ACCOUNT_CACHE.get("gemini2api") or {}
-            vids_acc = _ACCOUNT_CACHE.get("vids2api") or {}
-            f2_running = bool((_RUNTIME_CACHE.get("flow2api") or {}).get("running"))
-            fm_running = bool((_RUNTIME_CACHE.get("flowmusic2api") or {}).get("running"))
-            ai_running = bool((_RUNTIME_CACHE.get("aistudio2api") or {}).get("running"))
-            gm_running = bool((_RUNTIME_CACHE.get("gemini2api") or {}).get("running"))
-            vids_running = bool((_RUNTIME_CACHE.get("vids2api") or {}).get("running"))
-            bad_emails_by_service: dict[str, list[str]] = {}
-            if f2_running and f2_acc.get("bad_emails"):
-                bad_emails_by_service["flow2api"] = list(f2_acc["bad_emails"])
-            if fm_running and fm_acc.get("bad_emails"):
-                bad_emails_by_service["flowmusic2api"] = list(fm_acc["bad_emails"])
-            if ai_running and ai_acc.get("bad_emails"):
-                bad_emails_by_service["aistudio2api"] = list(ai_acc["bad_emails"])
-            if gm_running and gm_acc.get("bad_emails"):
-                bad_emails_by_service["gemini2api"] = list(gm_acc["bad_emails"])
-            if vids_running and vids_acc.get("bad_emails"):
-                bad_emails_by_service["vids2api"] = list(vids_acc["bad_emails"])
-            _ACCOUNT_SYNC.trigger_auto_heal_if_needed(
-                flow2api_bad=f2_running and f2_acc.get("state") in ("warn", "err"),
-                flowmusic_bad=fm_running and fm_acc.get("state") in ("warn", "err"),
-                bad_emails_by_service=bad_emails_by_service,
-            )
+            eff_proxy = str(_SETTINGS.get("proxy_url") or "").strip()
+            if not _is_proxy_reachable(eff_proxy):
+                if not proxy_wait_logged:
+                    log_manager.append_event(f"代理 {eff_proxy} 尚未就绪，暂缓自动续登以防误触发退避冷却", "WARN")
+                    proxy_wait_logged = True
+            else:
+                if proxy_wait_logged:
+                    log_manager.append_event(f"代理 {eff_proxy} 已就绪，恢复自动续登检查", "INFO")
+                    proxy_wait_logged = False
+                f2_acc = _ACCOUNT_CACHE.get("flow2api") or {}
+                fm_acc = _ACCOUNT_CACHE.get("flowmusic2api") or {}
+                ai_acc = _ACCOUNT_CACHE.get("aistudio2api") or {}
+                gm_acc = _ACCOUNT_CACHE.get("gemini2api") or {}
+                vids_acc = _ACCOUNT_CACHE.get("vids2api") or {}
+                f2_running = bool((_RUNTIME_CACHE.get("flow2api") or {}).get("running"))
+                fm_running = bool((_RUNTIME_CACHE.get("flowmusic2api") or {}).get("running"))
+                ai_running = bool((_RUNTIME_CACHE.get("aistudio2api") or {}).get("running"))
+                gm_running = bool((_RUNTIME_CACHE.get("gemini2api") or {}).get("running"))
+                vids_running = bool((_RUNTIME_CACHE.get("vids2api") or {}).get("running"))
+                bad_emails_by_service: dict[str, list[str]] = {}
+                if f2_running and f2_acc.get("bad_emails"):
+                    bad_emails_by_service["flow2api"] = list(f2_acc["bad_emails"])
+                if fm_running and fm_acc.get("bad_emails"):
+                    bad_emails_by_service["flowmusic2api"] = list(fm_acc["bad_emails"])
+                if ai_running and ai_acc.get("bad_emails"):
+                    bad_emails_by_service["aistudio2api"] = list(ai_acc["bad_emails"])
+                if gm_running and gm_acc.get("bad_emails"):
+                    bad_emails_by_service["gemini2api"] = list(gm_acc["bad_emails"])
+                if vids_running and vids_acc.get("bad_emails"):
+                    bad_emails_by_service["vids2api"] = list(vids_acc["bad_emails"])
+                _ACCOUNT_SYNC.trigger_auto_heal_if_needed(
+                    flow2api_bad=f2_running and f2_acc.get("state") in ("warn", "err"),
+                    flowmusic_bad=fm_running and fm_acc.get("state") in ("warn", "err"),
+                    bad_emails_by_service=bad_emails_by_service,
+                )
         if tick % 15 == 0:
             _rotate_logs_if_needed(force_trim=False)
 
@@ -1153,7 +1180,10 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             self._send_json({
                 "ok": True,
                 "lifecycle": model_health.get_lifecycle_snapshot(),
-                "tier_capabilities": account_probe.get_gateway_tier_capabilities(WORKSPACE_DIR),
+                "tier_capabilities": account_probe.get_gateway_tier_capabilities(
+                    WORKSPACE_DIR,
+                    get_api_key=_get_service_api_key,
+                ),
             })
             return
 
@@ -1439,7 +1469,10 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             self._send_json({
                 "ok": True,
                 "lifecycle": model_health.get_lifecycle_snapshot(),
-                "tier_capabilities": account_probe.get_gateway_tier_capabilities(WORKSPACE_DIR),
+                "tier_capabilities": account_probe.get_gateway_tier_capabilities(
+                    WORKSPACE_DIR,
+                    get_api_key=_get_service_api_key,
+                ),
             })
             return
 

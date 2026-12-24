@@ -417,7 +417,17 @@ class AccountSyncManager:
                 with open(self.store_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
                 if isinstance(data, list):
+                    changed = False
+                    for acc in data:
+                        if not isinstance(acc, dict):
+                            continue
+                        for flag_key in _GATEWAY_SYNC_FLAGS.values():
+                            if flag_key not in acc:
+                                acc[flag_key] = True
+                                changed = True
                     self._accounts = data
+                    if changed:
+                        self._save()
                     return
             except Exception:
                 pass
@@ -927,6 +937,53 @@ class AccountSyncManager:
         except Exception:
             return False
 
+    _ADMIN_PROXY_PORTS: dict[str, tuple[int, int]] = {
+        "flow2api": (8009, 18991),
+        "flowmusic2api": (8008, 18992),
+        "vids2api": (8687, 18993),
+    }
+
+    def _open_with_admin_proxy_retry(
+        self,
+        service_id: str,
+        path: str,
+        headers: dict[str, str],
+        opener: urllib.request.OpenerDirector,
+        method: str = "GET",
+        data: bytes | None = None,
+        timeout: float = 15.0,
+    ) -> bytes:
+        """直连网关后台 API；若因重启导致缓存的管理员 Token 返回 401，自动经本机免密代理静默重登并刷新 Token。"""
+        direct_port, proxy_port = self._ADMIN_PROXY_PORTS[service_id]
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{direct_port}{path}",
+            data=data,
+            headers=headers,
+            method=method,
+        )
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            if e.code != 401:
+                raise
+            proxy_headers = {k: v for k, v in headers.items() if k.lower() != "authorization"}
+            proxy_req = urllib.request.Request(
+                f"http://127.0.0.1:{proxy_port}{path}",
+                data=data,
+                headers=proxy_headers,
+                method=method,
+            )
+            try:
+                with opener.open(proxy_req, timeout=timeout) as resp:
+                    body = resp.read()
+            except Exception:
+                raise e
+            fresh = self.admin_token_getter(service_id) if self.admin_token_getter else ""
+            if fresh:
+                headers["Authorization"] = f"Bearer {fresh}"
+            return body
+
     def _try_flow2api_protocol_refresh(self, email: str) -> tuple[bool, str]:
         """优先调用 Flow2API 自带纯 HTTP 协议刷新（POST /api/tokens/{id}/refresh-at），避免无故拉起 Chrome。"""
         admin_token = self.admin_token_getter("flow2api") if self.admin_token_getter else ""
@@ -939,21 +996,10 @@ class AccountSyncManager:
         }
         tid: int | None = None
         try:
-            def _fetch_tokens() -> Any:
-                req_list = urllib.request.Request("http://127.0.0.1:8009/api/tokens", headers=headers, method="GET")
-                with opener.open(req_list, timeout=10) as resp:
-                    return json.loads(resp.read().decode("utf-8", errors="replace"))
-
-            try:
-                rows = _fetch_tokens()
-            except urllib.error.HTTPError as e:
-                if e.code != 401:
-                    raise
-                with opener.open(urllib.request.Request("http://127.0.0.1:18991/api/tokens", method="GET"), timeout=10) as resp:
-                    rows = json.loads(resp.read().decode("utf-8", errors="replace"))
-                fresh = self.admin_token_getter("flow2api") if self.admin_token_getter else ""
-                if fresh:
-                    headers["Authorization"] = f"Bearer {fresh}"
+            raw_rows = self._open_with_admin_proxy_retry(
+                "flow2api", "/api/tokens", headers, opener, method="GET", timeout=10.0
+            )
+            rows = json.loads(raw_rows.decode("utf-8", errors="replace"))
             items = rows.get("tokens") if isinstance(rows, dict) else rows
             if isinstance(items, list):
                 for item in items:
@@ -965,14 +1011,10 @@ class AccountSyncManager:
         if tid is None:
             return False, "Flow2API: 账号尚未导入"
         try:
-            req_ref = urllib.request.Request(
-                f"http://127.0.0.1:8009/api/tokens/{tid}/refresh-at",
-                data=b"{}",
-                headers=headers,
-                method="POST",
+            raw_body = self._open_with_admin_proxy_retry(
+                "flow2api", f"/api/tokens/{tid}/refresh-at", headers, opener, method="POST", data=b"{}", timeout=30.0
             )
-            with opener.open(req_ref, timeout=30) as resp:
-                body_txt = resp.read().decode("utf-8", errors="replace")
+            body_txt = raw_body.decode("utf-8", errors="replace")
             try:
                 res_obj = json.loads(body_txt) if body_txt.strip() else {}
             except Exception:
@@ -980,14 +1022,9 @@ class AccountSyncManager:
             if isinstance(res_obj, dict) and (res_obj.get("error") or res_obj.get("success") is False):
                 return False, f"Flow2API 协议续签失败: {res_obj.get('error') or res_obj.get('message') or body_txt[:120]}"
             try:
-                req_cr = urllib.request.Request(
-                    f"http://127.0.0.1:8009/api/tokens/{tid}/refresh-credits",
-                    data=b"{}",
-                    headers=headers,
-                    method="POST",
+                self._open_with_admin_proxy_retry(
+                    "flow2api", f"/api/tokens/{tid}/refresh-credits", headers, opener, method="POST", data=b"{}", timeout=15.0
                 )
-                with opener.open(req_cr, timeout=15):
-                    pass
             except Exception:
                 pass
             return True, f"Flow2API: 后台协议续签成功 ({email})"
@@ -1046,9 +1083,10 @@ class AccountSyncManager:
         }
         tid: int | None = None
         try:
-            req_list = urllib.request.Request("http://127.0.0.1:8008/api/tokens", headers=headers, method="GET")
-            with opener.open(req_list, timeout=10) as resp:
-                rows = json.loads(resp.read().decode("utf-8", errors="replace"))
+            raw_rows = self._open_with_admin_proxy_retry(
+                "flowmusic2api", "/api/tokens", headers, opener, method="GET", timeout=10.0
+            )
+            rows = json.loads(raw_rows.decode("utf-8", errors="replace"))
             if isinstance(rows, list):
                 for item in rows:
                     if str(item.get("email") or "").strip().lower() == email.strip().lower():
@@ -1059,14 +1097,10 @@ class AccountSyncManager:
         if tid is None:
             return False, "FlowMusic2API: 账号尚未导入"
         try:
-            req_ref = urllib.request.Request(
-                f"http://127.0.0.1:8008/api/tokens/{tid}/refresh-at",
-                data=b"{}",
-                headers=headers,
-                method="POST",
+            raw_body = self._open_with_admin_proxy_retry(
+                "flowmusic2api", f"/api/tokens/{tid}/refresh-at", headers, opener, method="POST", data=b"{}", timeout=25.0
             )
-            with opener.open(req_ref, timeout=25) as resp:
-                body_txt = resp.read().decode("utf-8", errors="replace")
+            body_txt = raw_body.decode("utf-8", errors="replace")
             try:
                 res_obj = json.loads(body_txt) if body_txt.strip() else {}
             except Exception:
@@ -1074,14 +1108,9 @@ class AccountSyncManager:
             if isinstance(res_obj, dict) and (res_obj.get("error") or res_obj.get("success") is False):
                 return False, f"FlowMusic2API 协议续签失败: {res_obj.get('error') or res_obj.get('message') or body_txt[:120]}"
             try:
-                req_cr = urllib.request.Request(
-                    f"http://127.0.0.1:8008/api/tokens/{tid}/refresh-credits",
-                    data=b"{}",
-                    headers=headers,
-                    method="POST",
+                self._open_with_admin_proxy_retry(
+                    "flowmusic2api", f"/api/tokens/{tid}/refresh-credits", headers, opener, method="POST", data=b"{}", timeout=15.0
                 )
-                with opener.open(req_cr, timeout=15):
-                    pass
             except Exception:
                 pass
             return True, f"FlowMusic2API: 后台协议续签成功 ({email})"
@@ -1110,9 +1139,10 @@ class AccountSyncManager:
         }
         existing_id: int | None = None
         try:
-            req_list = urllib.request.Request("http://127.0.0.1:8008/api/tokens", headers=headers, method="GET")
-            with opener.open(req_list, timeout=10) as resp:
-                rows = json.loads(resp.read().decode("utf-8", errors="replace"))
+            raw_rows = self._open_with_admin_proxy_retry(
+                "flowmusic2api", "/api/tokens", headers, opener, method="GET", timeout=10.0
+            )
+            rows = json.loads(raw_rows.decode("utf-8", errors="replace"))
             if isinstance(rows, list):
                 for item in rows:
                     if str(item.get("email") or "").strip().lower() == email:
@@ -1129,27 +1159,29 @@ class AccountSyncManager:
 
         try:
             if existing_id is not None:
-                url = f"http://127.0.0.1:8008/api/tokens/{existing_id}"
+                path = f"/api/tokens/{existing_id}"
                 method = "PUT"
             else:
-                url = "http://127.0.0.1:8008/api/tokens"
+                path = "/api/tokens"
                 method = "POST"
-            req = urllib.request.Request(url, data=body, headers=headers, method=method)
-            with opener.open(req, timeout=20) as resp:
-                res_data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            raw_res = self._open_with_admin_proxy_retry(
+                "flowmusic2api", path, headers, opener, method=method, data=body, timeout=20.0
+            )
+            res_data = json.loads(raw_res.decode("utf-8", errors="replace"))
             tid = existing_id or (res_data.get("id") if isinstance(res_data, dict) else None)
             if tid:
                 # 触发一次立即刷新激活 Bearer 并拉取最新余额
                 for suffix in ("refresh-at", "refresh-credits"):
                     try:
-                        req_ref = urllib.request.Request(
-                            f"http://127.0.0.1:8008/api/tokens/{tid}/{suffix}",
-                            data=b"{}",
-                            headers=headers,
+                        self._open_with_admin_proxy_retry(
+                            "flowmusic2api",
+                            f"/api/tokens/{tid}/{suffix}",
+                            headers,
+                            opener,
                             method="POST",
+                            data=b"{}",
+                            timeout=20.0,
                         )
-                        with opener.open(req_ref, timeout=20):
-                            pass
                     except Exception:
                         pass
             act = "已更新" if existing_id is not None else "已新增"
@@ -1433,7 +1465,11 @@ class AccountSyncManager:
             is_host_only = not cdom.startswith(".")
             if cname.startswith("__Host-") and (not is_host_only or cpath != "/"):
                 continue
-            google_cookies.append({
+            exp_val = c.get("expirationDate")
+            if not isinstance(exp_val, (int, float)):
+                exp_val = c.get("expires")
+            has_exp = isinstance(exp_val, (int, float)) and float(exp_val) > 0 and not bool(c.get("session", False))
+            ck_item: dict[str, Any] = {
                 "name": cname,
                 "value": cval,
                 "domain": cdom,
@@ -1441,8 +1477,11 @@ class AccountSyncManager:
                 "secure": is_secure,
                 "httpOnly": bool(c.get("httpOnly", False)),
                 "hostOnly": is_host_only,
-                "session": True,
-            })
+                "session": not has_exp,
+            }
+            if has_exp:
+                ck_item["expirationDate"] = float(exp_val)
+            google_cookies.append(ck_item)
         if not google_cookies:
             return False, "Vids2API: 未提取到 Google Cookie，请先完成登录"
 
@@ -1462,24 +1501,10 @@ class AccountSyncManager:
         existing_id: int | None = None
         existing_active = True
         try:
-            def _fetch_vids_accounts() -> dict[str, Any]:
-                req_list = urllib.request.Request("http://127.0.0.1:8687/api/accounts", headers=headers, method="GET")
-                with opener.open(req_list, timeout=10) as resp:
-                    return json.loads(resp.read().decode("utf-8", errors="replace"))
-
-            try:
-                data = _fetch_vids_accounts()
-            except urllib.error.HTTPError as e:
-                if e.code != 401:
-                    raise
-                try:
-                    with opener.open(urllib.request.Request("http://127.0.0.1:18993/api/accounts", method="GET"), timeout=10) as resp:
-                        data = json.loads(resp.read().decode("utf-8", errors="replace"))
-                    fresh_token = self.admin_token_getter("vids2api") if self.admin_token_getter else ""
-                    if fresh_token:
-                        headers["Authorization"] = f"Bearer {fresh_token}"
-                except Exception:
-                    raise e
+            raw_data = self._open_with_admin_proxy_retry(
+                "vids2api", "/api/accounts", headers, opener, method="GET", timeout=10.0
+            )
+            data = json.loads(raw_data.decode("utf-8", errors="replace"))
             for item in (data.get("data") or []):
                 if str(item.get("email") or "").strip().lower() == email.lower():
                     existing_id = int(item["id"])
@@ -1491,24 +1516,26 @@ class AccountSyncManager:
         if existing_id is not None:
             try:
                 body = json.dumps({"cookies": cookies_json}, ensure_ascii=False).encode("utf-8")
-                req_rep = urllib.request.Request(
-                    f"http://127.0.0.1:8687/api/accounts/{existing_id}/replace-cookies",
-                    data=body,
-                    headers=headers,
+                self._open_with_admin_proxy_retry(
+                    "vids2api",
+                    f"/api/accounts/{existing_id}/replace-cookies",
+                    headers,
+                    opener,
                     method="POST",
+                    data=body,
+                    timeout=30.0,
                 )
-                with opener.open(req_rep, timeout=30) as resp:
-                    resp.read()
                 if not existing_active:
                     try:
-                        req_en = urllib.request.Request(
-                            f"http://127.0.0.1:8687/api/accounts/{existing_id}/enable",
-                            data=b"{}",
-                            headers=headers,
+                        self._open_with_admin_proxy_retry(
+                            "vids2api",
+                            f"/api/accounts/{existing_id}/enable",
+                            headers,
+                            opener,
                             method="POST",
+                            data=b"{}",
+                            timeout=10.0,
                         )
-                        with opener.open(req_en, timeout=10) as resp:
-                            resp.read()
                     except Exception:
                         pass
                 return True, "Vids2API: 已自动续签 Cookie"
@@ -1532,14 +1559,15 @@ class AccountSyncManager:
                 "video_enabled": True,
                 "speech_enabled": True,
             }
-            req_imp = urllib.request.Request(
-                "http://127.0.0.1:8687/api/accounts/import",
-                data=json.dumps(imp_payload, ensure_ascii=False).encode("utf-8"),
-                headers=headers,
+            self._open_with_admin_proxy_retry(
+                "vids2api",
+                "/api/accounts/import",
+                headers,
+                opener,
                 method="POST",
+                data=json.dumps(imp_payload, ensure_ascii=False).encode("utf-8"),
+                timeout=35.0,
             )
-            with opener.open(req_imp, timeout=35) as resp:
-                resp.read()
             return True, "Vids2API: 已自动发现 Vids 文档并导入账号"
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", errors="replace")[:160]
@@ -1664,7 +1692,7 @@ class AccountSyncManager:
                 or sync_fm
                 or sync_vids
                 or (alive and (sync_ai or sync_gm))
-                or ((sync_ai or sync_gm) and has_profile and not is_auto_heal)
+                or ((sync_ai or sync_gm) and has_profile)
             )
             temp_proc: subprocess.Popen[Any] | None = None
             headless_port = 0
@@ -1728,7 +1756,7 @@ class AccountSyncManager:
                             vids_editor_url = _cdp_find_vids_editor_url(port, auto_create=not self._vids_account_exists(key))
                         raw_cookies = _cdp_collect_cookies(port)
                         cookies = _normalize_chrome_cookies(raw_cookies)
-                    elif sync_f2 or sync_fm:
+                    elif sync_f2 or sync_fm or sync_vids:
                         msg = f"{key} 尚未建立独立环境，请先点「登录」完成首次人工登录"
                         for pending_t in planned_targets:
                             if pending_t not in target_outcomes:
@@ -1744,7 +1772,7 @@ class AccountSyncManager:
                         )
                         return False, msg
                 except Exception as e:
-                    if sync_f2 or sync_fm:
+                    if sync_f2 or sync_fm or sync_vids:
                         msg = f"采集 {key} Cookie 失败: {e}"
                         for pending_t in planned_targets:
                             if pending_t not in target_outcomes:
@@ -1759,6 +1787,7 @@ class AccountSyncManager:
                             target_outcomes=target_outcomes,
                         )
                         return False, msg
+                    self._emit_event(f"采集 {key} 独立环境 Cookie 失败，将尝试默认 Chrome 回退: {e}", "WARN")
                 finally:
                     if temp_proc is not None:
                         if headless_port > 0:

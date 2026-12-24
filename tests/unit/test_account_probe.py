@@ -138,6 +138,58 @@ class AccountProbeTests(unittest.TestCase):
         self.assertEqual(rows["t15@gmail.com"], "PAYGATE_TIER_TIER1P5")
         self.assertEqual(rows["free@gmail.com"], "PAYGATE_TIER_NOT_PAID")
 
+    def test_vids2api_session_error_is_unhealthy_and_quota_aware(self):
+        vdb = self.ws / "gateways" / "Vids2API" / "data" / "vids2api.db"
+        vdb.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(vdb)
+        try:
+            conn.execute(
+                "CREATE TABLE accounts (email TEXT, is_active INTEGER, status TEXT, "
+                "quota_image_available INTEGER, quota_video_available INTEGER, "
+                "quota_speech_available INTEGER, last_error TEXT)"
+            )
+            conn.execute("INSERT INTO accounts VALUES ('pro@gmail.com', 1, 'session_error', 29, 495, 999999, 'HTTP 401')")
+            conn.execute("INSERT INTO accounts VALUES ('free@gmail.com', 1, 'session_error', 0, 250, 50, 'HTTP 401')")
+            conn.commit()
+        finally:
+            conn.close()
+
+        res = account_probe._probe_vids2api(str(self.ws))
+        self.assertEqual(res["state"], "err")
+        self.assertEqual(res["active"], 0)
+        self.assertIn("0/2", res["summary"])
+        self.assertEqual(len(res["bad_emails"]), 2)
+        self.assertEqual(res["per_account"]["pro@gmail.com"]["quota_image"], 29)
+
+    def test_count_model_accounts_and_tier_capabilities_per_model(self):
+        # Flow2API 最小等级推断对齐 upstream account_tiers.py
+        self.assertEqual(account_probe.infer_flow2api_min_tier("veo_3_4k"), "ultra")
+        self.assertEqual(account_probe.infer_flow2api_min_tier("veo_3_8k"), "tier1p5")
+        self.assertEqual(account_probe.infer_flow2api_min_tier("veo_3_1080p"), "pro")
+        self.assertEqual(account_probe.infer_flow2api_min_tier("gemini-omni-12s"), "pro")
+        self.assertEqual(account_probe.infer_flow2api_min_tier("gemini-2.5-flash"), "free")
+
+        # 单模型精确计数优先于网关总数
+        ais_cap = {
+            "account_count": 4,
+            "paid_account_count": 1,
+            "ultra_account_count": 0,
+            "model_account_counts": {"gemini-nano-banana-3": 1, "gemini-2.5-flash": 4},
+        }
+        self.assertEqual(account_probe.count_model_accounts("aistudio2api", "gemini-nano-banana-3", ais_cap), 1)
+        self.assertEqual(account_probe.count_model_accounts("aistudio2api", "gemini-2.5-flash", ais_cap), 4)
+
+        # Flow2API 按最低订阅等级过滤
+        flow_cap = {"account_count": 4, "paid_account_count": 1, "ultra_account_count": 0, "tier1p5_account_count": 0}
+        self.assertEqual(account_probe.count_model_accounts("flow2api", "veo_3_1080p", flow_cap), 1)
+        self.assertEqual(account_probe.count_model_accounts("flow2api", "veo_3_4k", flow_cap), 0)
+        self.assertEqual(account_probe.count_model_accounts("flow2api", "veo_2_fast", flow_cap), 4)
+
+        # Vids2API 同时考虑健康账号数和分模态配额
+        vids_cap = {"account_count": 2, "quota_account_counts": {"image": 1, "video": 2, "audio": 2}}
+        self.assertEqual(account_probe.count_model_accounts("vids2api", "vids-img", vids_cap, category="image"), 1)
+        self.assertEqual(account_probe.count_model_accounts("vids2api", "vids-vid", vids_cap, category="video"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

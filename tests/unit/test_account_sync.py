@@ -2,12 +2,13 @@
 """AccountSyncManager 自动续登触发链、防风控冷却锁与四合一双轨导入的单元测试（零侵入）。"""
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from core import account_sync
 
@@ -251,6 +252,97 @@ class TestAccountSyncAutoHeal(unittest.TestCase):
         acc = self.mgr._find("a@gmail.com")
         self.assertNotIn("flow2api", acc.get("heal_paused_targets") or [])
         self.assertNotIn("flow2api", acc.get("heal_failures") or {})
+
+    def test_aistudio_auto_heal_collects_profile_cookies(self) -> None:
+        fake_cookies = [{"name": "SID", "value": "v", "domain": ".google.com", "path": "/"}]
+        with (
+            patch.object(account_sync, "find_system_chrome", return_value="chrome.exe"),
+            patch.object(self.mgr, "_is_headed_alive", return_value=(False, 0)),
+            patch.object(account_sync.subprocess, "Popen") as mock_popen,
+            patch.object(account_sync, "_wait_cdp_ws_url", return_value="ws://127.0.0.1:9999/dev"),
+            patch.object(account_sync, "_cdp_collect_cookies", return_value=fake_cookies),
+            patch.object(account_sync, "_cdp_close_browser"),
+            patch.object(account_sync.time, "sleep"),
+            patch.object(self.mgr, "_push_to_aistudio2api", return_value=(True, "AIStudio2API: 独立环境 Cookie 导入成功")) as mock_push,
+        ):
+            mock_proc = MagicMock()
+            mock_proc.poll.return_value = None
+            mock_popen.return_value = mock_proc
+            ok, msg = self.mgr.sync_account("a@gmail.com", is_auto_heal=True, only_targets={"aistudio2api"})
+            self.assertTrue(ok)
+            self.assertIn("独立环境", msg)
+            mock_popen.assert_called_once()
+            # 确认把采到的 cookies 传给了 _push_to_aistudio2api，而不是 None
+            self.assertTrue(mock_push.call_args.args[1])
+
+    def test_vids2api_only_missing_profile_fails_fast_and_sets_backoff(self) -> None:
+        self.mgr.upsert_account({"email": "new@gmail.com"})
+        with (
+            patch.object(account_sync, "find_system_chrome", return_value="chrome.exe"),
+            patch.object(self.mgr, "_is_headed_alive", return_value=(False, 0)),
+            patch.object(self.mgr, "_push_to_vids2api") as mock_push,
+        ):
+            ok, msg = self.mgr.sync_account("new@gmail.com", is_auto_heal=True, only_targets={"vids2api"})
+        self.assertFalse(ok)
+        self.assertIn("尚未建立独立环境", msg)
+        mock_push.assert_not_called()
+        acc = self.mgr._find("new@gmail.com")
+        self.assertEqual(acc["heal_failures"]["vids2api"], 1)
+
+    def test_admin_proxy_retry_on_401_and_vids_cookie_expiry_preserved(self) -> None:
+        import io
+        import urllib.error
+
+        tokens = {"flowmusic2api": "stale-token"}
+        self.mgr.admin_token_getter = lambda sid: tokens.get(sid, "")
+        seen_urls: list[str] = []
+
+        class _FakeResp:
+            def __init__(self, body: bytes):
+                self._body = body
+
+            def read(self) -> bytes:
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        class _FakeOpener:
+            def open(self, req, timeout=15):
+                seen_urls.append(req.full_url)
+                if ":8008/" in req.full_url:
+                    raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b""))
+                tokens["flowmusic2api"] = "fresh-token"
+                return _FakeResp(b'[{"id": 1}]')
+
+        headers = {"Authorization": "Bearer stale-token", "Content-Type": "application/json"}
+        body = self.mgr._open_with_admin_proxy_retry("flowmusic2api", "/api/tokens", headers, _FakeOpener(), method="GET")
+        self.assertEqual(body, b'[{"id": 1}]')
+        self.assertEqual(seen_urls, ["http://127.0.0.1:8008/api/tokens", "http://127.0.0.1:18992/api/tokens"])
+        self.assertEqual(headers["Authorization"], "Bearer fresh-token")
+
+        # 验证 _push_to_vids2api 保留非会话 Cookie 的 expirationDate
+        captured_payload: dict = {}
+
+        def _fake_retry(sid, path, hdrs, opener, method="GET", data=None, timeout=15.0):
+            if path == "/api/accounts":
+                return json.dumps({"data": [{"id": 7, "email": "a@gmail.com", "is_active": True}]}).encode("utf-8")
+            captured_payload["body"] = json.loads((data or b"{}").decode("utf-8"))
+            return b'{"ok": true}'
+
+        self.mgr.admin_token_getter = lambda sid: "tok"
+        with patch.object(self.mgr, "_open_with_admin_proxy_retry", side_effect=_fake_retry):
+            ok, _ = self.mgr._push_to_vids2api(
+                "a@gmail.com",
+                [{"name": "SID", "value": "abc", "domain": ".google.com", "path": "/", "secure": True, "session": False, "expirationDate": 1900000000.0}],
+            )
+        self.assertTrue(ok)
+        cks = json.loads(captured_payload["body"]["cookies"])
+        self.assertFalse(cks[0]["session"])
+        self.assertEqual(cks[0]["expirationDate"], 1900000000.0)
 
 
 if __name__ == "__main__":

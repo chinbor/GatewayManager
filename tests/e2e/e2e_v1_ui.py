@@ -133,7 +133,7 @@ def _build_handler(state: _MockGatewayState):
                 self._send_bytes(200, (UI_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
                 return
             if path in ("/style.css", "/app.js", "/access.js", "/access.css",
-                        "/history.js", "/history.css", "/model_details.js", "/model_details.css"):
+                        "/history.js", "/history.css", "/model_details.js", "/model_details.css", "/ops.js"):
                 mime = "text/css" if path.endswith(".css") else "application/javascript"
                 self._send_bytes(200, (UI_DIR / path[1:]).read_bytes(), mime + "; charset=utf-8")
                 return
@@ -309,6 +309,32 @@ def _build_handler(state: _MockGatewayState):
                     "database": {"ready": True}}})
                 return
 
+            if path == "/api/v1-gateway/route-preview":
+                self._send_json(200, {"ok": True, "route": {"reason": "策略：免费优先（free）；选中 aistudio2api/gemini-nano-banana-3"}})
+                return
+
+            if path == "/api/v1-gateway/analytics":
+                self._send_json(200, {
+                    "ok": True,
+                    "analytics": {
+                        "summary": {"last_30d": {"total": 147, "succeeded": 106, "failed": 40, "cancelled": 1, "success_rate": 72.6}},
+                        "by_kind": {"image": 77, "video": 67, "audio": 3},
+                        "failover_succeeded": 5,
+                        "cost_note": "本地仅记录调用量与状态，不伪造费用金额",
+                    },
+                })
+                return
+
+            if path == "/api/v1-gateway/diagnostics":
+                self._send_json(200, {"ok": True, "diagnostics": {"redacted": True, "gateways_online": 6}})
+                return
+
+            if path == "/api/v1-gateway/keys":
+                with state.lock:
+                    keys = list(getattr(state, "ops_keys", []))
+                self._send_json(200, {"ok": True, "keys": keys})
+                return
+
             self._send_json(404, {"ok": False, "message": "not found"})
 
         def do_POST(self):
@@ -316,6 +342,29 @@ def _build_handler(state: _MockGatewayState):
             length = int(self.headers.get("Content-Length") or "0")
             raw = self.rfile.read(length) if length > 0 else b"{}"
             payload = json.loads(raw.decode("utf-8") or "{}")
+
+            if parsed.path == "/api/v1-gateway/keys":
+                with state.lock:
+                    keys = list(getattr(state, "ops_keys", []))
+                    item = {
+                        "id": "key-demo-1",
+                        "name": payload.get("name") or "Demo",
+                        "client_id": payload.get("client_id") or "",
+                        "key_prefix": "pgk-demo****",
+                        "revoked": False,
+                    }
+                    keys.append(item)
+                    state.ops_keys = keys
+                self._send_json(200, {"ok": True, "key": {**item, "api_key": "pgk-demo-secret-once"}})
+                return
+
+            if parsed.path == "/api/v1-gateway/keys/revoke":
+                with state.lock:
+                    for k in getattr(state, "ops_keys", []):
+                        if k["id"] == payload.get("id"):
+                            k["revoked"] = True
+                self._send_json(200, {"ok": True})
+                return
 
             if parsed.path == "/api/v1-gateway/queue":
                 state.paused = payload["action"] == "pause"
@@ -646,6 +695,42 @@ class V1UiPlaywrightE2ETests(unittest.TestCase):
             self.assertIsNotNone(focus_info)
             self.assertNotEqual(focus_info["outlineStyle"], "none")
             self.assertNotEqual(focus_info["outlineWidth"], "0px")
+        finally:
+            ctx.close()
+
+    def test_04_ops_drawer_interactions(self):
+        self.state.gateway_fail = False
+        self.state.ops_keys = []
+        ctx, page = self._new_page()
+        try:
+            page.click("#btnV1Gateway")
+            page.wait_for_selector("#v1Overlay.show")
+            page.click(".v1-ops-drawer > summary")
+            page.wait_for_selector("#opsRouteStrategy")
+
+            # 1. 路由预检
+            page.select_option("#opsRouteStrategy", "free")
+            page.get_by_role("button", name="预检路由").click()
+            page.wait_for_function("() => document.getElementById('opsOutput').textContent.includes('免费优先')")
+
+            # 2. 30 天统计
+            page.get_by_role("button", name="30天统计").click()
+            page.wait_for_function("() => document.getElementById('opsOutput').textContent.includes('147')")
+
+            # 3. 导出脱敏诊断包
+            with page.expect_download() as dl_info:
+                page.get_by_role("button", name="导出诊断包").click()
+            self.assertEqual(dl_info.value.suggested_filename, "prismgate-diagnostics.json")
+
+            # 4. 创建与吊销子 API Key
+            page.fill("#opsKeyName", "PrismCanvas")
+            page.fill("#opsKeyClient", "canvas-dev")
+            page.get_by_role("button", name="创建子 Key").click()
+            page.wait_for_function("() => document.getElementById('opsOutput').textContent.includes('pgk-demo-secret-once')")
+            page.wait_for_function("() => document.getElementById('opsKeysList').textContent.includes('PrismCanvas')")
+
+            page.locator("#opsKeysList").get_by_role("button", name="吊销").click()
+            page.wait_for_function("() => document.getElementById('opsKeysList').textContent.includes('已吊销')")
         finally:
             ctx.close()
 

@@ -582,7 +582,10 @@ def aggregate_models(
     disabled, pinned = _load_model_overrides()
     lifecycle = model_health.read_lifecycle()
     now_wall = time.time()
-    tier_caps = account_probe.get_gateway_tier_capabilities(getattr(gm_config, "WORKSPACE_DIR", ""))
+    tier_caps = account_probe.get_gateway_tier_capabilities(
+        getattr(gm_config, "WORKSPACE_DIR", ""),
+        get_api_key=get_api_key,
+    )
     route_metrics = get_route_metrics()
     seen: set[str] = set()
     published_ids: set[str] = set()
@@ -597,17 +600,33 @@ def aggregate_models(
             if not is_pinned and (_is_model_disabled(svc["id"], mid, pub, disabled) or _is_auto_excluded(mid)):
                 continue
 
+            flow_min_tier = account_probe.infer_flow2api_min_tier(mid) if svc["id"] == "flow2api" else "free"
             lc_entry = lifecycle.get(f"{svc['id']}/{mid}") or {}
             lc_state = str(lc_entry.get("state") or "")
             is_requires_ultra = (
                 lc_state == "requires_ultra"
+                or flow_min_tier in ("ultra", "tier1p5")
                 or mid.lower() in _KNOWN_ULTRA_MODELS
                 or f"{svc['id']}/{mid}".lower() in _KNOWN_ULTRA_MODELS
             )
             is_requires_pro = is_requires_ultra or (
                 lc_state == "requires_pro"
+                or flow_min_tier == "pro"
                 or mid.lower() in _KNOWN_PRO_MODELS
                 or f"{svc['id']}/{mid}".lower() in _KNOWN_PRO_MODELS
+            )
+            requires_tier = (
+                "tier1p5"
+                if flow_min_tier == "tier1p5"
+                else ("ultra" if is_requires_ultra else ("pro" if is_requires_pro else "free"))
+            )
+            eligible_accounts = account_probe.count_model_accounts(
+                svc["id"],
+                mid,
+                gw_cap,
+                category=str(m.get("category") or ""),
+                requires_pro=is_requires_pro,
+                requires_ultra=is_requires_ultra,
             )
 
             if not is_pinned:
@@ -649,8 +668,10 @@ def aggregate_models(
                     "cost_type": m.get("cost_type", "unknown"),
                     "cost_label": m.get("cost_label", "未知"),
                     "metrics": route_metrics.get(f"{svc['id']}/{mid}"),
-                    "available_accounts": gw_cap.get("account_count") if isinstance(gw_cap.get("account_count"), int) else None,
+                    "available_accounts": eligible_accounts,
+                    "gateway_total_accounts": gw_cap.get("account_count") if isinstance(gw_cap.get("account_count"), int) else None,
                     "requires_pro": is_requires_pro,
+                    "requires_tier": requires_tier,
                     "circuit_open": model_health.is_circuit_open(svc["id"], mid),
                     "is_alias": False,
                     "protocols": m.get("protocols") or [],
@@ -996,15 +1017,28 @@ def get_capabilities_catalog(
             "cost_type": item.get("cost_type", "unknown"),
             "cost_label": item.get("cost_label", "未知"),
             "available_accounts": item.get("available_accounts"),
+            "gateway_total_accounts": item.get("gateway_total_accounts"),
+            "requires_pro": bool(item.get("requires_pro", False)),
+            "requires_tier": item.get("requires_tier", "free"),
             "circuit_open": bool(item.get("circuit_open", False)),
             "metrics": item.get("metrics"),
             "supported_params": item.get("supported_params") or {},
             "protocols": item.get("protocols") or [],
         })
+    tier_caps_raw = account_probe.get_gateway_tier_capabilities(
+        getattr(gm_config, "WORKSPACE_DIR", ""),
+        get_api_key=get_api_key,
+    )
+    tier_caps_public = {
+        gw: {k: v for k, v in info.items() if k != "model_account_counts"}
+        for gw, info in (tier_caps_raw or {}).items()
+        if isinstance(info, dict)
+    }
     return {
         "routing_strategies": [
             {"id": s, "label": _STRATEGY_LABELS.get(s, s)} for s in ROUTING_STRATEGIES
         ],
+        "tier_capabilities": tier_caps_public,
         "count": len(models),
         "models": models,
     }

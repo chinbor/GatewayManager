@@ -201,8 +201,83 @@ def sync_flow2api_paygate_tiers(workspace_dir: str, google_tiers: dict[str, str]
     return changed
 
 
-def get_gateway_tier_capabilities(workspace_dir: str = "", force_refresh: bool = False) -> dict[str, dict[str, Any]]:
-    """返回各网关当前在线账号的订阅能力摘要（带 60s 缓存），供 v1_gateway 动态决定 requires_pro 模型可见性。"""
+_VIDS_BAD_STATUS_TOKENS = ("error", "expired", "banned", "fail", "unauth", "invalid", "disabled")
+
+
+def _is_vids_account_healthy(is_active: Any, status: Any) -> bool:
+    if int(is_active or 0) != 1:
+        return False
+    st = str(status or "").strip().lower()
+    return not any(tok in st for tok in _VIDS_BAD_STATUS_TOKENS)
+
+
+def infer_flow2api_min_tier(model_id: str) -> str:
+    """对齐 Flow2API src/core/account_tiers.py，从模型名推断最低订阅等级（free/pro/ultra/tier1p5）。"""
+    low = str(model_id or "").strip().lower()
+    if not low:
+        return "free"
+    if low.endswith("-8k") or low.endswith("_8k"):
+        return "tier1p5"
+    if low.endswith("-4k") or low.endswith("_4k") or "_ultra" in low:
+        return "ultra"
+    if (
+        low.endswith("_1080p")
+        or low in {"gemini-flow-svg", "gemini-flow-layers"}
+        or ("omni" in low and any(f"{sec}s" in low for sec in (11, 12, 13, 14, 15)))
+    ):
+        return "pro"
+    return "free"
+
+
+def count_model_accounts(
+    service_id: str,
+    model_id: str,
+    gw_cap: dict[str, Any] | None,
+    category: str = "",
+    requires_pro: bool = False,
+    requires_ultra: bool = False,
+) -> int | None:
+    """计算某个 (service, model) 在当前在线账号池里真正可用的账号数，而非粗略返回网关总数。"""
+    if not isinstance(gw_cap, dict) or not gw_cap:
+        return None
+    mid_low = str(model_id or "").strip().lower()
+    per_model = gw_cap.get("model_account_counts")
+    if isinstance(per_model, dict) and mid_low in per_model:
+        return int(per_model[mid_low])
+
+    total = gw_cap.get("account_count")
+    total_i = int(total) if isinstance(total, int) else None
+    if service_id == "flow2api":
+        min_tier = infer_flow2api_min_tier(mid_low)
+        if min_tier == "tier1p5":
+            return int(gw_cap.get("tier1p5_account_count") or 0)
+        if min_tier == "ultra" or requires_ultra:
+            return int(gw_cap.get("ultra_account_count") or 0)
+        if min_tier == "pro" or requires_pro:
+            return int(gw_cap.get("paid_account_count") or 0)
+        return total_i
+
+    if service_id == "vids2api":
+        healthy = int(gw_cap.get("account_count") or 0)
+        quota_counts = gw_cap.get("quota_account_counts")
+        cat = str(category or "").strip().lower()
+        if isinstance(quota_counts, dict) and cat in quota_counts:
+            return min(healthy, int(quota_counts[cat] or 0))
+        return healthy
+
+    if requires_ultra and isinstance(gw_cap.get("ultra_account_count"), int):
+        return int(gw_cap["ultra_account_count"])
+    if requires_pro and isinstance(gw_cap.get("paid_account_count"), int):
+        return int(gw_cap["paid_account_count"])
+    return total_i
+
+
+def get_gateway_tier_capabilities(
+    workspace_dir: str = "",
+    force_refresh: bool = False,
+    get_api_key: Callable[[str], str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """返回各网关当前在线账号的订阅能力、单模型可用数与积分/配额摘要（带 60s 缓存）。"""
     global _TIER_CAPS_CACHE
     now = time.monotonic()
     with _TIER_CAPS_LOCK:
@@ -215,80 +290,201 @@ def get_gateway_tier_capabilities(workspace_dir: str = "", force_refresh: bool =
 
     def _summarize(tiers: list[str]) -> dict[str, Any]:
         norm = [_normalize_tier_label(t) for t in tiers if _normalize_tier_label(t)]
-        has_ultra = "Ultra" in norm
-        has_pro = has_ultra or ("Pro" in norm) or ("Plus" in norm)
+        ultra_cnt = sum(1 for t in norm if t == "Ultra")
+        paid_cnt = sum(1 for t in norm if t in ("Ultra", "Pro", "Plus"))
+        has_ultra = ultra_cnt > 0
+        has_pro = paid_cnt > 0
         return {
             "has_paid": has_pro,
             "has_pro": has_pro,
             "has_ultra": has_ultra,
             "tiers": sorted(set(norm)),
             "account_count": len(norm),
+            "paid_account_count": paid_cnt,
+            "ultra_account_count": ultra_cnt,
+            "free_account_count": max(0, len(norm) - paid_cnt),
         }
 
-    # AIStudio2API
+    # AIStudio2API（使用 callable_models 精确统计每个模型的可用账号数）
     try:
         ais = _http_get_json(2048, "/api/accounts", timeout=1.5)
         accs = ais.get("accounts") if isinstance(ais, dict) else (ais if isinstance(ais, list) else [])
-        ais_tiers = [
-            tmap.get(str(a.get("label") or a.get("email") or "").strip().lower()) or a.get("benefit_tier") or a.get("tier") or ""
-            for a in (accs or [])
-            if isinstance(a, dict) and a.get("enabled", True) and str(a.get("state") or "ready").lower() == "ready"
-        ]
+        ais_tiers: list[str] = []
+        ais_model_counts: dict[str, int] = {}
+        for a in (accs or []):
+            if not (isinstance(a, dict) and a.get("enabled", True) and str(a.get("state") or "ready").lower() == "ready"):
+                continue
+            em = str(a.get("label") or a.get("email") or "").strip().lower()
+            ais_tiers.append(tmap.get(em) or a.get("benefit_tier") or a.get("tier") or "")
+            raw_models = a.get("callable_models")
+            if raw_models is None:
+                raw_models = a.get("models")
+            if isinstance(raw_models, list):
+                for mid in {str(x).strip().lower() for x in raw_models if x}:
+                    ais_model_counts[mid] = ais_model_counts.get(mid, 0) + 1
         if ais_tiers:
-            caps["aistudio2api"] = _summarize(ais_tiers)
+            item = _summarize(ais_tiers)
+            if ais_model_counts:
+                item["model_account_counts"] = ais_model_counts
+                item["model_limited_count"] = sum(1 for c in ais_model_counts.values() if c < item["account_count"])
+            caps["aistudio2api"] = item
     except Exception:
         pass
 
-    # Gemini2API
+    # Gemini2API（同样精确统计各账号 models 集合，识别如 gemini-neon 等 Pro 独占模型）
     try:
         gem = _http_get_json(8007, "/api/accounts", timeout=1.5)
         accs = gem.get("accounts") if isinstance(gem, dict) else (gem if isinstance(gem, list) else [])
-        gem_tiers = [
-            tmap.get(str(a.get("email") or a.get("label") or "").strip().lower()) or a.get("tier") or ""
-            for a in (accs or [])
-            if isinstance(a, dict) and a.get("enabled", True)
-        ]
+        gem_tiers: list[str] = []
+        gem_model_counts: dict[str, int] = {}
+        for a in (accs or []):
+            if not (isinstance(a, dict) and a.get("enabled", True)):
+                continue
+            st = str(a.get("state") or "ready").strip().lower()
+            if st and st != "ready":
+                continue
+            em = str(a.get("email") or a.get("label") or "").strip().lower()
+            gem_tiers.append(tmap.get(em) or a.get("tier") or "")
+            raw_models = a.get("models")
+            if isinstance(raw_models, list):
+                for mid in {str(x).strip().lower() for x in raw_models if x}:
+                    gem_model_counts[mid] = gem_model_counts.get(mid, 0) + 1
         if gem_tiers:
-            caps["gemini2api"] = _summarize(gem_tiers)
+            item = _summarize(gem_tiers)
+            if gem_model_counts:
+                item["model_account_counts"] = gem_model_counts
+                item["model_limited_count"] = sum(1 for c in gem_model_counts.values() if c < item["account_count"])
+            caps["gemini2api"] = item
     except Exception:
         pass
 
-    # Flow2API
+    # Flow2API（保留真实 PAYGATE 等级分布与积分汇总）
     if workspace_dir:
         fdb = gateway_path(workspace_dir, "Flow2API", "data", "flow.db")
         if os.path.isfile(fdb):
             try:
                 conn = sqlite3.connect(fdb, timeout=2.0)
                 try:
-                    rows = conn.execute("SELECT email, user_paygate_tier FROM tokens WHERE is_active = 1").fetchall()
+                    cols = {c[1] for c in conn.execute("PRAGMA table_info(tokens)").fetchall()}
+                    cred_col = "credits" if "credits" in cols else "0"
+                    rows = conn.execute(f"SELECT email, user_paygate_tier, {cred_col} FROM tokens WHERE is_active = 1").fetchall()
                 finally:
                     conn.close()
-                f_tiers = [
-                    tmap.get(str(em or "").strip().lower()) or pg or ""
-                    for em, pg in rows
-                ]
+                f_tiers: list[str] = []
+                credits_total = 0
+                tier1p5_cnt = 0
+                ultra_pg_cnt = 0
+                paid_pg_cnt = 0
+                for em, pg, cr in rows:
+                    em_l = str(em or "").strip().lower()
+                    pg_u = str(pg or "").strip().upper()
+                    t_lbl = tmap.get(em_l) or pg or ""
+                    f_tiers.append(t_lbl)
+                    credits_total += int(cr or 0)
+                    if pg_u == "PAYGATE_TIER_TIER1P5":
+                        tier1p5_cnt += 1
+                        ultra_pg_cnt += 1
+                        paid_pg_cnt += 1
+                    elif pg_u == "PAYGATE_TIER_TWO":
+                        ultra_pg_cnt += 1
+                        paid_pg_cnt += 1
+                    elif pg_u == "PAYGATE_TIER_ONE" or _normalize_tier_label(t_lbl) in ("Pro", "Plus", "Ultra"):
+                        paid_pg_cnt += 1
                 if f_tiers:
-                    caps["flow2api"] = _summarize(f_tiers)
+                    item = _summarize(f_tiers)
+                    item["paid_account_count"] = max(item["paid_account_count"], paid_pg_cnt)
+                    item["ultra_account_count"] = max(item["ultra_account_count"], ultra_pg_cnt)
+                    item["tier1p5_account_count"] = tier1p5_cnt
+                    item["has_pro"] = item["paid_account_count"] > 0
+                    item["has_paid"] = item["has_pro"]
+                    item["has_ultra"] = item["ultra_account_count"] > 0
+                    item["credits_total"] = credits_total
+                    caps["flow2api"] = item
             except Exception:
                 pass
 
-        # FlowMusic2API
+        # FlowMusic2API（汇总等级分布与积分）
         fmdb = gateway_path(workspace_dir, "FlowMusic2API", "data", "flowmusic2api.db")
         if os.path.isfile(fmdb):
             try:
                 conn = sqlite3.connect(fmdb, timeout=2.0)
                 try:
-                    rows = conn.execute("SELECT email, subscription_tier FROM accounts WHERE is_active = 1").fetchall()
+                    cols = {c[1] for c in conn.execute("PRAGMA table_info(accounts)").fetchall()}
+                    cred_col = "credits" if "credits" in cols else "0"
+                    rows = conn.execute(f"SELECT email, subscription_tier, {cred_col} FROM accounts WHERE is_active = 1").fetchall()
                 finally:
                     conn.close()
                 fm_tiers = [
                     st or tmap.get(str(em or "").strip().lower()) or ""
-                    for em, st in rows
+                    for em, st, _cr in rows
                 ]
                 if fm_tiers:
-                    caps["flowmusic2api"] = _summarize(fm_tiers)
+                    item = _summarize(fm_tiers)
+                    item["credits_total"] = sum(int(cr or 0) for _em, _st, cr in rows)
+                    caps["flowmusic2api"] = item
             except Exception:
                 pass
+
+        # Vids2API（按健康态与图片/视频/语音剩余配额统计真实可用账号数）
+        vdb = gateway_path(workspace_dir, "Vids2API", "data", "vids2api.db")
+        if os.path.isfile(vdb):
+            try:
+                conn = sqlite3.connect(vdb, timeout=2.0)
+                try:
+                    rows = conn.execute(
+                        "SELECT is_active, status, quota_image_available, quota_video_available, quota_speech_available FROM accounts"
+                    ).fetchall()
+                finally:
+                    conn.close()
+                if rows:
+                    healthy_rows = [r for r in rows if _is_vids_account_healthy(r[0], r[1])]
+                    q_img_total = sum(int(r[2] or 0) for r in healthy_rows if r[2] is not None)
+                    q_vid_total = sum(int(r[3] or 0) for r in healthy_rows if r[3] is not None)
+                    q_tts_total = sum(int(r[4] or 0) for r in healthy_rows if r[4] is not None)
+                    caps["vids2api"] = {
+                        "has_paid": False,
+                        "has_pro": False,
+                        "has_ultra": False,
+                        "tiers": [],
+                        "account_count": len(healthy_rows),
+                        "total_account_count": len(rows),
+                        "quotas": {"image": q_img_total, "video": q_vid_total, "audio": q_tts_total},
+                        "quota_account_counts": {
+                            "image": sum(1 for r in healthy_rows if int(r[2] or 0) > 0),
+                            "video": sum(1 for r in healthy_rows if int(r[3] or 0) > 0),
+                            "audio": sum(1 for r in healthy_rows if int(r[4] or 0) > 0),
+                        },
+                    }
+            except Exception:
+                pass
+
+    # Muse2API（补齐可用账号数与平均周额度使用率）
+    if get_api_key is not None:
+        try:
+            mkey = get_api_key("muse2api")
+            st = _http_get_json(18610, "/admin/status", headers={"Authorization": f"Bearer {mkey}"} if mkey else {}, timeout=1.5)
+            accs = st.get("accounts") or []
+            if accs:
+                ok_accs = [
+                    a for a in accs
+                    if not a.get("disabled") and a.get("status") != "expired" and a.get("has_storage_state", True)
+                ]
+                pcts = [
+                    float((a.get("quota") or {}).get("weekly_used_pct"))
+                    for a in ok_accs
+                    if isinstance((a.get("quota") or {}).get("weekly_used_pct"), (int, float))
+                ]
+                caps["muse2api"] = {
+                    "has_paid": False,
+                    "has_pro": False,
+                    "has_ultra": False,
+                    "tiers": ["Free"],
+                    "account_count": len(ok_accs),
+                    "total_account_count": len(accs),
+                    "avg_weekly_used_pct": round(sum(pcts) / len(pcts), 1) if pcts else None,
+                }
+        except Exception:
+            pass
 
     with _TIER_CAPS_LOCK:
         _TIER_CAPS_CACHE = (time.monotonic(), caps)
@@ -693,30 +889,50 @@ def _probe_vids2api(workspace_dir: str) -> dict[str, Any]:
     if not rows:
         return {"state": "warn", "summary": "0 个账号（待导入）", "detail": "请打开 Vids2API 后台导入 Google 账号 Cookie", "total": 0}
     total = len(rows)
-    active = sum(1 for r in rows if int(r[1] or 0) == 1 and str(r[2] or "").lower() not in ("banned", "error", "expired"))
+    healthy_rows = [r for r in rows if _is_vids_account_healthy(r[1], r[2])]
+    active = len(healthy_rows)
     bad_emails = [
         str(r[0]).strip().lower()
         for r in rows
-        if r[0] and (int(r[1] or 0) == 0 or str(r[2] or "").lower() in ("banned", "error", "expired"))
+        if r[0] and not _is_vids_account_healthy(r[1], r[2])
     ]
-    q_img = sum(int(r[3]) for r in rows if r[3] is not None)
-    q_vid = sum(int(r[4]) for r in rows if r[4] is not None)
-    q_tts = sum(int(r[5]) for r in rows if r[5] is not None)
+    q_img = sum(int(r[3]) for r in healthy_rows if r[3] is not None)
+    q_vid = sum(int(r[4]) for r in healthy_rows if r[4] is not None)
+    q_tts = sum(int(r[5]) for r in healthy_rows if r[5] is not None)
     quota_note = f" · 图{q_img}/视{q_vid}/音{q_tts}" if (q_img or q_vid or q_tts) else ""
-    state = "ok" if active > 0 else "err"
-    summary = f"{active}/{total} 在线{quota_note}" if active > 0 else f"0/{total} 可用"
-    per_account: dict[str, dict[str, str]] = {}
+    if active == 0:
+        state = "err"
+        summary = f"0/{total} 可用 · 需重新登录"
+    elif active < total:
+        state = "warn"
+        summary = f"{active}/{total} 在线{quota_note} · {total - active}号异常"
+    else:
+        state = "ok"
+        summary = f"{active}/{total} 在线{quota_note}"
+    per_account: dict[str, dict[str, Any]] = {}
     for r in rows:
         em = str(r[0] or "").strip().lower()
         if not em:
             continue
-        is_ok = int(r[1] or 0) == 1 and str(r[2] or "").lower() not in ("banned", "error", "expired")
+        is_ok = _is_vids_account_healthy(r[1], r[2])
         per_account[em] = {
             "state": "ok" if is_ok else "err",
             "label": "正常" if is_ok else (str(r[2] or "异常")),
+            "quota_image": int(r[3]) if r[3] is not None else None,
+            "quota_video": int(r[4]) if r[4] is not None else None,
+            "quota_speech": int(r[5]) if r[5] is not None else None,
         }
     detail_lines = [f"{r[0] or 'account'}: {r[2] or 'active'}" + (f" ({r[6][:40]})" if r[6] else "") for r in rows[:6]]
-    return {"state": state, "summary": summary, "detail": "\n".join(detail_lines), "total": total, "active": active, "bad_emails": bad_emails, "per_account": per_account}
+    return {
+        "state": state,
+        "summary": summary,
+        "detail": "\n".join(detail_lines),
+        "total": total,
+        "active": active,
+        "bad_emails": bad_emails,
+        "per_account": per_account,
+        "quotas": {"image": q_img, "video": q_vid, "audio": q_tts},
+    }
 
 
 def _probe_gemini2api(workspace_dir: str) -> dict[str, str]:
@@ -834,7 +1050,7 @@ def refresh_accounts_once(
     google_tiers = _get_google_tier_map(workspace_dir)
     if google_tiers:
         sync_flow2api_paygate_tiers(workspace_dir, google_tiers)
-        get_gateway_tier_capabilities(workspace_dir, force_refresh=True)
+    get_gateway_tier_capabilities(workspace_dir, force_refresh=True, get_api_key=get_api_key)
     for svc in services:
         sid = svc["id"]
         rt = runtime_cache.get(sid) or {}
