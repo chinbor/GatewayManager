@@ -435,7 +435,7 @@ class V1UiPlaywrightE2ETests(unittest.TestCase):
             });
             """
         )
-        page.goto(f"http://127.0.0.1:{self.port}/", wait_until="domcontentloaded")
+        page.goto(f"http://127.0.0.1:{self.port}/", wait_until="load")
         return ctx, page
 
     def test_01_connect_panel_masking_reveal_copy_and_failure_guard(self):
@@ -642,18 +642,30 @@ class V1UiPlaywrightE2ETests(unittest.TestCase):
                 # 快速接入页在 1100x660 下不超出视口且无横向溢出
                 page.click(".v1-tab[data-tab='connect']")
                 connect_metrics = page.evaluate(
-                    """() => {
+                    """async () => {
+                      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                      const ov = document.querySelector('#v1Overlay');
                       const modal = document.querySelector('#v1Overlay .v1-modal');
                       const body = document.querySelector('#v1Overlay .modal-body');
                       const rect = modal.getBoundingClientRect();
+                      const cs = getComputedStyle(modal);
+                      const ocs = getComputedStyle(ov);
                       return {
                         inViewport: rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight + 1 && rect.right <= window.innerWidth + 1,
                         noHorizontalOverflow: body.scrollWidth <= body.clientWidth + 2,
+                        rect: { top: rect.top, left: rect.left, bottom: rect.bottom, right: rect.right, height: rect.height, width: rect.width },
+                        iw: window.innerWidth,
+                        ih: window.innerHeight,
+                        maxHeight: cs.maxHeight,
+                        scrollWidth: body.scrollWidth,
+                        clientWidth: body.clientWidth,
+                        ovDisplay: ocs.display,
+                        ovPadding: ocs.padding,
                       };
                     }"""
                 )
-                self.assertTrue(connect_metrics["inViewport"], f"{theme} 快速接入弹窗超出 1100x660 视口")
-                self.assertTrue(connect_metrics["noHorizontalOverflow"], f"{theme} 快速接入面板存在横向溢出")
+                self.assertTrue(connect_metrics["inViewport"], f"{theme} 快速接入弹窗超出 1100x660 视口: {connect_metrics}")
+                self.assertTrue(connect_metrics["noHorizontalOverflow"], f"{theme} 快速接入面板存在横向溢出: {connect_metrics}")
 
                 # 调用监控页在 1100x660 下不超出视口且无横向溢出
                 page.click(".v1-tab[data-tab='monitor']")
