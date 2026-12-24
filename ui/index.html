@@ -355,6 +355,34 @@
           <div class="v1-mon-list v1-mon-call-list" id="v1RecentCalls"></div>
         </div>
       </div>
+      <details class="v1-ops-drawer" style="margin-top:12px;border:1px solid var(--border,rgba(148,163,184,.28));border-radius:10px;padding:10px 12px;">
+        <summary style="cursor:pointer;font-size:12px;font-weight:600;" onclick="setTimeout(function(){if(window.opsLoadKeys)window.opsLoadKeys();},50)">高级工具：路由预检 / 30天统计 / 子 API Key / 诊断包</summary>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px;">
+          <input type="text" id="opsRouteModel" value="auto/image-best" placeholder="模型或别名" style="height:30px;padding:0 8px;border:1px solid var(--border,#cbd5e1);border-radius:6px;font-size:12px;width:150px;">
+          <select id="opsRouteStrategy" style="height:30px;padding:0 6px;border:1px solid var(--border,#cbd5e1);border-radius:6px;font-size:12px;">
+            <option value="balanced">均衡模式</option>
+            <option value="free">免费优先</option>
+            <option value="fast">速度优先</option>
+            <option value="quality">质量优先</option>
+            <option value="stable">稳定优先</option>
+            <option value="cost">成本优先</option>
+          </select>
+          <button class="btn btn-sm" type="button" onclick="opsPreviewRoute()">预检路由</button>
+          <button class="btn btn-sm" type="button" onclick="opsLoadAnalytics()">30天统计</button>
+          <button class="btn btn-sm" type="button" onclick="opsDownloadDiagnostics()">导出诊断包</button>
+          <a class="btn btn-sm" href="/openapi.json" target="_blank" rel="noopener">OpenAPI</a>
+        </div>
+        <div id="opsOutput" style="margin-top:8px;font-size:12px;line-height:1.5;word-break:break-all;"></div>
+        <div style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(148,163,184,.2);">
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px;">
+            <input type="text" id="opsKeyName" placeholder="子 Key 名称（如 PrismCanvas）" style="height:28px;padding:0 8px;border:1px solid var(--border,#cbd5e1);border-radius:6px;font-size:12px;width:180px;">
+            <input type="text" id="opsKeyClient" placeholder="绑定 client_id（可选）" style="height:28px;padding:0 8px;border:1px solid var(--border,#cbd5e1);border-radius:6px;font-size:12px;width:150px;">
+            <button class="btn btn-sm" type="button" onclick="opsCreateKey()">创建子 Key</button>
+            <button class="btn btn-sm" type="button" onclick="opsLoadKeys()">刷新</button>
+          </div>
+          <div id="opsKeysList" style="font-size:12px;"></div>
+        </div>
+      </details>
     </div>
   </div>
 </div>
@@ -693,5 +721,6 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
 <script src="/history.js?v=20261224hist"></script>
 <script src="/access.js?v=20261224access"></script>
 <script src="/model_details.js?v=20261224models"></script>
+<script src="/ops.js?v=20261224ops"></script>
 </body>
 </html>

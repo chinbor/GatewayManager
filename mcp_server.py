@@ -237,6 +237,52 @@ TOOLS = [
             },
         },
     },
+    {
+        "name": "get_capabilities",
+        "description": "查询本机 PrismGate 模型能力档案与支持的路由策略。",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "route_preview",
+        "description": "预检指定模型别名在某路由策略下的选中节点与原因。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["model"],
+            "properties": {
+                "model": {"type": "string"},
+                "strategy": {"type": "string", "enum": ["balanced", "free", "fast", "quality", "stable", "cost"], "default": "balanced"},
+            },
+        },
+    },
+    {
+        "name": "get_analytics",
+        "description": "查询本机 PrismGate 近 N 天真实任务统计分析。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"days": {"type": "integer", "default": 30}},
+        },
+    },
+    {
+        "name": "get_task",
+        "description": "按 ID 和模态查询本机 PrismGate 异步任务状态。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["task_id"],
+            "properties": {
+                "task_id": {"type": "string"},
+                "kind": {"type": "string", "enum": ["image", "video", "audio"], "default": "image"},
+            },
+        },
+    },
+    {
+        "name": "cancel_task",
+        "description": "请求取消本机排队或运行中的异步任务。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["task_id"],
+            "properties": {"task_id": {"type": "string"}},
+        },
+    },
 ]
 
 
@@ -304,6 +350,28 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> Any:
         res = _submit_and_poll("/v1/audio/tasks", "/v1/audio/tasks", payload, max_wait=120.0)
         return _materialize_large_media(res, save_path=str(args.get("save_path") or ""))
 
+    if name == "get_capabilities":
+        return _req_json("GET", "/api/v1-gateway/capabilities")
+
+    if name == "route_preview":
+        model = urllib.parse.quote(str(args.get("model") or ""), safe="")
+        strat = urllib.parse.quote(str(args.get("strategy") or "balanced"), safe="")
+        return _req_json("GET", f"/api/v1-gateway/route-preview?model={model}&strategy={strat}")
+
+    if name == "get_analytics":
+        days = int(args.get("days") or 30)
+        return _req_json("GET", f"/api/v1-gateway/analytics?days={days}")
+
+    if name == "get_task":
+        tid = urllib.parse.quote(str(args.get("task_id") or ""), safe="")
+        kind = str(args.get("kind") or "image")
+        ep = "/v1/videos" if kind == "video" else ("/v1/audio/tasks" if kind == "audio" else "/v1/images/tasks")
+        return _req_json("GET", f"{ep}/{tid}")
+
+    if name == "cancel_task":
+        tid = str(args.get("task_id") or "").strip()
+        return _req_json("POST", "/api/v1-gateway/tasks/cancel", {"id": tid})
+
     if name == "transcribe_audio":
         file_path = str(args.get("file_path") or "").strip()
         audio_b64 = str(args.get("audio_base64") or "").strip()
@@ -353,7 +421,7 @@ def main() -> None:
                 "result": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "gateway-manager-local", "version": "1.1.0"},
+                    "serverInfo": {"name": "gateway-manager-local", "version": "1.2.0"},
                 },
             })
         elif method == "notifications/initialized":

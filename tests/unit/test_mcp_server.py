@@ -83,7 +83,7 @@ class McpServerTests(unittest.TestCase):
         lines = [json.loads(ln) for ln in fake_out.getvalue().strip().splitlines()]
         self.assertEqual([m["id"] for m in lines], [1, 2, 3, 4])
         self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "gateway-manager-local")
-        self.assertEqual(len(lines[1]["result"]["tools"]), 6)
+        self.assertEqual(len(lines[1]["result"]["tools"]), 11)
         self.assertTrue(lines[2]["result"]["isError"])
         self.assertEqual(lines[3]["error"]["code"], -32601)
 

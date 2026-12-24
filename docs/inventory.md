@@ -16,7 +16,7 @@
 | 本机免密管理代理 | **3** | 来自 `core/admin_auth.py`：`flowmusic2api` (`:18992`)、`flow2api` (`:18991`)、`vids2api` (`:18993`) |
 | Colab 开源算力虚拟模型（`colab/*`） | **13** | 来自 `core/colab_studio.py`（分层：CPU 4 / T4 8 / A100 1）；已包含在 `GET /v1/models` 目录中，统计模型总数时不再重复相加 |
 | 智能路由别名（`auto/*`） | **7** | 来自 `core/v1_gateway.py`；首页「模型」计数会排除路由别名，单独计作「自动路由」 |
-| 本机 MCP Server 工具 | **6** | 来自 `mcp_server.py` 的 `TOOLS` 声明 |
+| 本机 MCP Server 工具 | **11** | 来自 `mcp_server.py` 的 `TOOLS` 声明 |
 
 ## 1. 内置 2API 网关服务（`config/services.json`）
 
@@ -67,7 +67,7 @@
 
 ## 4. 本机 MCP Server 工具（`mcp_server.py`）
 
-共声明 **6** 个 stdio JSON-RPC 2.0 工具：
+共声明 **11** 个 stdio JSON-RPC 2.0 工具：
 
 | 工具名 | 必填参数 | 可选参数 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -77,3 +77,8 @@
 | `generate_music` | `prompt` | `model="auto/music-best"`, `save_path` | 调用本机 PrismGate 生成音乐/BGM，默认使用 auto/music-best。 |
 | `text_to_speech` | `prompt` | `model="auto/tts-best"`, `voice`, `save_path` | 调用本机 PrismGate 语音合成配音（TTS），默认使用 auto/tts-best。 |
 | `transcribe_audio` | 无 | `file_path`, `audio_base64`, `model="gemini-transcribe-1"`, `prompt` | 调用本机 PrismGate 将本地音频文件转写为文字（ASR）。 |
+| `get_capabilities` | 无 | 无 | 查询本机 PrismGate 模型能力档案与支持的路由策略。 |
+| `route_preview` | `model` | `strategy="balanced"` | 预检指定模型别名在某路由策略下的选中节点与原因。 |
+| `get_analytics` | 无 | `days=30` | 查询本机 PrismGate 近 N 天真实任务统计分析。 |
+| `get_task` | `task_id` | `kind="image"` | 按 ID 和模态查询本机 PrismGate 异步任务状态。 |
+| `cancel_task` | `task_id` | 无 | 请求取消本机排队或运行中的异步任务。 |

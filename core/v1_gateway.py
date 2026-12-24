@@ -40,7 +40,7 @@ from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from core import account_probe, colab_studio, colab_voice_clone, config as gm_config, model_catalog, model_health, model_tester, task_history, v1_task_store
+from core import account_probe, asset_store, colab_studio, colab_voice_clone, config as gm_config, model_catalog, model_health, model_tester, task_history, v1_task_store
 
 # 按上游网关粒度的并发保护（如 flow2api 浏览器打码队列偏串行，限制为 1 并发自动排队）
 _GATEWAY_SEMAPHORES: dict[str, threading.Semaphore] = {
@@ -71,6 +71,10 @@ def _init_task_db() -> None:
             return
         _DB_HEALTH["ready"] = True
         _TASK_DB_READY = True
+        try:
+            warm_route_metrics_from_db(_TASK_DB_PATH, days=7)
+        except Exception:
+            pass
 
 
 _DB_HEALTH = {"ready": False, "errors": 0}
@@ -92,9 +96,45 @@ def _db_error(exc):
     logging.error("任务数据库异常 (%s)，请检查磁盘空间和目录权限", type(exc).__name__)
 
 
+def _offload_large_media(task: dict[str, Any]) -> None:
+    """将超过 256KB 的内联 data URL 自动落盘至 data/assets/ 并替换为可访问的相对路径。"""
+    raw_media = task.get("media")
+    if not isinstance(raw_media, dict):
+        return
+    assets_dir = os.path.join(os.path.dirname(os.path.abspath(_TASK_DB_PATH)), "..", "assets")
+    if os.path.basename(os.path.dirname(os.path.abspath(_TASK_DB_PATH))) != "databases":
+        assets_dir = os.path.join(os.path.dirname(os.path.abspath(_TASK_DB_PATH)), "assets")
+    kind = str(task.get("kind") or "media")
+    task_id = str(task.get("id") or "")
+    service = str(task.get("service") or "")
+    model = str(task.get("model") or "")
+    for key in ("images", "videos", "audios"):
+        vals = raw_media.get(key)
+        if not isinstance(vals, list):
+            continue
+        new_vals: list[str] = []
+        changed = False
+        for u in vals:
+            if isinstance(u, str) and u.startswith("data:") and len(u) > 256_000:
+                try:
+                    saved = asset_store.save_data_url_asset(
+                        assets_dir, _TASK_DB_PATH, u,
+                        kind=kind, task_id=task_id, service=service, model=model,
+                    )
+                    new_vals.append(f"/api/v1-gateway/assets/{saved['id']}")
+                    changed = True
+                    continue
+                except Exception as exc:
+                    logging.warning("大文件资产自动落盘失败 (%s)", type(exc).__name__)
+            new_vals.append(u)
+        if changed:
+            raw_media[key] = new_vals
+
+
 def _persist_task(task: dict[str, Any]) -> bool:
-    """将任务状态轻量落盘，忽略超大内联 data URL 防止数据库膨胀。"""
+    """将任务状态轻量落盘，大尺寸内联 data URL 自动转存 data/assets/。"""
     try:
+        _offload_large_media(task)
         v1_task_store.persist_task(_TASK_DB_PATH, task)
         task.pop("_new_key", None)
         _DIRTY.pop(task["id"], None)
@@ -245,6 +285,50 @@ def get_route_metrics() -> dict[str, dict[str, Any]]:
                 "avg_latency_ms": round(float(rm["latency_sum_ms"]) / total, 1),
             }
         return out
+
+
+def warm_route_metrics_from_db(db_path: str, days: int = 7) -> int:
+    """重启后从 SQLite v1_tasks 表预热近期真实成功率与耗时（不覆盖已有内存样本）。"""
+    cutoff = time.time() - max(1, int(days)) * 86400
+    conn = sqlite3.connect(db_path, timeout=3)
+    loaded = 0
+    try:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v1_tasks'"
+        ).fetchone()
+        if not exists:
+            return 0
+        rows = conn.execute(
+            """
+            SELECT service, model, status, created_at, updated_at
+            FROM v1_tasks
+            WHERE created_at >= ? AND status IN ('succeeded', 'failed')
+            """,
+            (cutoff,),
+        ).fetchall()
+    finally:
+        conn.close()
+    buckets: dict[str, dict[str, Any]] = {}
+    for service, model, status, created_at, updated_at in rows:
+        if not service or not model:
+            continue
+        rk = f"{service}/{model}"
+        b = buckets.setdefault(rk, {"total": 0, "ok": 0, "fail": 0, "latency_sum_ms": 0.0})
+        b["total"] += 1
+        if status == "succeeded":
+            b["ok"] += 1
+        else:
+            b["fail"] += 1
+        c = float(created_at or 0)
+        u = float(updated_at or 0)
+        if u >= c > 0:
+            b["latency_sum_ms"] += (u - c) * 1000.0
+    with _METRICS_LOCK:
+        for rk, b in buckets.items():
+            if rk not in _METRICS_BY_ROUTE:
+                _METRICS_BY_ROUTE[rk] = b
+                loaded += 1
+    return loaded
 
 
 def reset_stats() -> None:
@@ -2112,6 +2196,10 @@ def create_task(
         return {"body": _error_body(e.message), "status": e.status}
 
     service_id, model, meta = candidates[0]
+    routing_reason = (
+        f"策略：{_STRATEGY_LABELS.get(strategy, strategy)}（{strategy}）；"
+        f"选中 {service_id}/{model}（{meta.get('cost_label', '未知')}、梯队 {meta.get('tier', 'A')}）"
+    )
     try:
         params = normalize_media_params(payload, meta, kind, is_alias=is_alias)
     except V1Error as e:
@@ -2140,6 +2228,7 @@ def create_task(
             "requested_model": model_ref or model,
             "service": service_id,
             "routing_strategy": strategy,
+            "routing_reason": routing_reason,
             "prompt": params["prompt"][:200],
             "request_snapshot": req_snapshot,
             "created_at": time.time(),
@@ -2155,7 +2244,17 @@ def create_task(
         _QUEUE.pending[task_id] = Job(task_id, _digest(client), priority, account,
                                      (kind, candidates, params, services, get_api_key), time.monotonic())
         _dispatch()
-    return {"body": {"id": task_id, "status": "queued", "model": model, "service": service_id, "routing_strategy": strategy}, "status": 200}
+    return {
+        "body": {
+            "id": task_id,
+            "status": "queued",
+            "model": model,
+            "service": service_id,
+            "routing_strategy": strategy,
+            "routing_reason": routing_reason,
+        },
+        "status": 200,
+    }
 
 
 def _lookup_task(task_id):

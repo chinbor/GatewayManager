@@ -1036,6 +1036,7 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
 
     def _check_v1_auth(self) -> bool:
         """校验聚合网关 Bearer Key；未开启鉴权时直接放行。失败时已写回响应。"""
+        self._authed_client_id = ""
         if not _v1_auth_required():
             return True
         expected = str(_SETTINGS.get("v1_api_key") or "").strip()
@@ -1046,8 +1047,11 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             token = (self.headers.get("x-api-key") or self.headers.get("x-goog-api-key") or "").strip()
         if secrets.compare_digest(token, expected):
             return True
-        if token and api_keys.verify_key(v1_gateway._TASK_DB_PATH, token) is not None:
-            return True
+        if token:
+            sub = api_keys.verify_key(v1_gateway._TASK_DB_PATH, token)
+            if sub is not None:
+                self._authed_client_id = str(sub.get("client_id") or "").strip()
+                return True
         self._send_json(
             v1_gateway._error_body("缺少或错误的 API Key；请在管家面板的「聚合网关」区块查看", "invalid_api_key"),
             status=401,
@@ -1073,7 +1077,7 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             "/style.css", "/app.js",
             "/access.css", "/access.js",
             "/history.css", "/history.js",
-            "/model_details.css", "/model_details.js",
+            "/model_details.css", "/model_details.js", "/ops.js",
         ):
             fpath = os.path.join(UI_DIR, path.lstrip("/"))
             ctype = "text/css; charset=utf-8" if path.endswith(".css") else "application/javascript; charset=utf-8"
@@ -1190,6 +1194,24 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             except ValueError:
                 lim = 50
             self._send_json({"ok": True, "assets": asset_store.list_assets(v1_gateway._TASK_DB_PATH, limit=lim, kind=kind)})
+            return
+
+        if path.startswith("/api/v1-gateway/assets/"):
+            asset_id = path[len("/api/v1-gateway/assets/"):].strip()
+            db_dir = os.path.dirname(os.path.abspath(v1_gateway._TASK_DB_PATH))
+            assets_dir = os.path.join(db_dir, "..", "assets") if os.path.basename(db_dir) == "databases" else os.path.join(db_dir, "assets")
+            resolved = asset_store.resolve_asset_path(assets_dir, v1_gateway._TASK_DB_PATH, asset_id)
+            if resolved is None:
+                self._send_json({"ok": False, "error": "资产不存在"}, status=404)
+                return
+            file_path, mime_type = resolved
+            data = file_path.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", mime_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "private, max-age=3600")
+            self.end_headers()
+            self.wfile.write(data)
             return
 
         if path == "/api/v1-gateway/diagnostics":
@@ -1615,7 +1637,7 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             self._v1_call(lambda: v1_gateway.create_task(
                 task_kinds[path], payload, SERVICES, _get_service_api_key, runtime_cache=_RUNTIME_CACHE,
                 idempotency_key=self.headers.get("Idempotency-Key", "").strip(),
-                client=self.headers.get("X-Client-Id", "").strip(),
+                client=(getattr(self, "_authed_client_id", "") or self.headers.get("X-Client-Id", "").strip()),
                 priority=int(priority) if priority in ("0", "1", "2") else -1,
                 routing_strategy=self.headers.get("X-Routing-Strategy", "").strip(),
             ))

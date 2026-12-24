@@ -52,7 +52,26 @@ def build_openapi_spec(port: int = 18999) -> dict[str, Any]:
                         {"name": "X-Task-Priority", "in": "header", "schema": {"type": "integer", "enum": [0, 1, 2]}},
                         {"name": "X-Routing-Strategy", "in": "header", "schema": {"type": "string", "enum": ["balanced", "free", "fast", "quality", "stable", "cost"]}},
                     ],
-                    "responses": {"200": {"description": "任务已排队"}, "409": {"description": "幂等键冲突"}, "429": {"description": "队列已满"}},
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["model", "prompt"],
+                                    "properties": {
+                                        "model": {"type": "string"},
+                                        "prompt": {"type": "string"},
+                                        "n": {"type": "integer", "default": 1},
+                                        "aspect_ratio": {"type": "string"},
+                                        "images": {"type": "array", "items": {"type": "string"}},
+                                        "routing_strategy": {"type": "string", "enum": ["balanced", "free", "fast", "quality", "stable", "cost"]},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "任务已排队（含 routing_reason）"}, "409": {"description": "幂等键冲突"}, "429": {"description": "队列已满"}},
                 }
             },
             "/v1/videos": {
@@ -95,12 +114,26 @@ def build_openapi_spec(port: int = 18999) -> dict[str, Any]:
             "/api/v1-gateway/assets": {
                 "get": {"summary": "列出本地资产索引", "responses": {"200": {"description": "资产列表"}}}
             },
+            "/api/v1-gateway/assets/{id}": {
+                "get": {
+                    "summary": "读取或下载本地落盘资产文件",
+                    "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "资产二进制内容"}, "404": {"description": "资产不存在"}},
+                }
+            },
             "/api/v1-gateway/diagnostics": {
                 "get": {"summary": "导出脱敏诊断包 JSON", "responses": {"200": {"description": "脱敏诊断报告"}}}
             },
             "/api/v1-gateway/keys": {
                 "get": {"summary": "列出子 API Key（脱敏）", "responses": {"200": {"description": "Key 列表"}}},
                 "post": {"summary": "创建新的客户端子 API Key", "responses": {"200": {"description": "返回新 Key（明文仅展示一次）"}}},
+            },
+            "/api/v1-gateway/keys/revoke": {
+                "post": {
+                    "summary": "吊销指定子 API Key",
+                    "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}}}},
+                    "responses": {"200": {"description": "已吊销"}, "404": {"description": "未找到或已吊销"}},
+                }
             },
         },
     }

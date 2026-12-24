@@ -51,7 +51,7 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(counts["auto_aliases"], 7)
 
         self.assertEqual(counts["mcp_tools"], len(mcp_server.TOOLS))
-        self.assertEqual(counts["mcp_tools"], 6)
+        self.assertEqual(counts["mcp_tools"], 11)
         tool_names = [t["name"] for t in inv["mcp_tools"]]
         self.assertIn("transcribe_audio", tool_names)
 
@@ -70,7 +70,7 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("独立账号服务 | **1**", md1)
         self.assertIn("Colab 开源算力虚拟模型（`colab/*`） | **13**", md1)
         self.assertIn("不再重复相加", md1)
-        self.assertIn("本机 MCP Server 工具 | **6**", md1)
+        self.assertIn("本机 MCP Server 工具 | **11**", md1)
         self.assertIn("`transcribe_audio`", md1)
         self.assertIn("`vids2api`", md1)
         self.assertIn("`colab/talking-minimax-h3`", md1)
@@ -141,7 +141,7 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(parsed["counts"]["services_total"], 6)
         self.assertEqual(parsed["counts"]["google_services"], 5)
         self.assertEqual(parsed["counts"]["colab_models"], 13)
-        self.assertEqual(parsed["counts"]["mcp_tools"], 6)
+        self.assertEqual(parsed["counts"]["mcp_tools"], 11)
 
     def test_synthetic_registry_change_produces_diff(self):
         base_inv = generate_inventory.collect_inventory(repo_root=REPO_ROOT)
@@ -158,7 +158,7 @@ class InventoryTests(unittest.TestCase):
         changed_md = generate_inventory.render_inventory_markdown(changed_inv)
 
         self.assertNotEqual(base_md, changed_md)
-        self.assertEqual(changed_inv["counts"]["mcp_tools"], 7)
+        self.assertEqual(changed_inv["counts"]["mcp_tools"], 12)
         self.assertIn(r"测试漂移 \| 特殊管道符", changed_md)
 
     def test_docs_and_ci_drift_guards_aligned(self):
