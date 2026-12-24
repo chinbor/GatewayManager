@@ -23,7 +23,7 @@
 
 1. 为新增功能或逻辑修复补单元和端到端测试。涉及 HTTP、静态白名单或持久化时补集成测试。注册表变动（网关、`auto/*`、`colab/*`、MCP 工具）用 `python scripts/generate_inventory.py` 重新生成清单。
 2. 执行 `python scripts/check.py --e2e`，覆盖 Python 编译、全部控制台 JS 语法、清单漂移、单元、集成和端到端测试。涉及 CLI 中文输出时加验 `$env:PYTHONIOENCODING='cp1252'`。修改外部插件后另跑 `node --check` 和插件测试。
-3. 推送 `main` 后关注 GitHub Actions `CI` 全部 3 个 Job（`Unit Tests, Syntax & Core E2E`、`UI E2E`、`Secret Leak Scan`）均跑绿。
+3. 从功能分支开 Pull Request，等 GitHub Actions `CI` 全部 3 个 Job（`Unit Tests, Syntax & Core E2E`、`UI E2E`、`Secret Leak Scan`）跑绿后再合并。当前单人维护，审查人数为 0，作者可在 CI 通过后自行合并。`main` 禁止直接推送和强制推送。
 4. 运行中服务代码变动后，先确认无排队或处理中的任务，按端口、进程路径和命令行锁定本仓实例。重启对应服务，避免终止其他 Python 进程。管理器可用本仓 `.venv\Scripts\pythonw.exe app.py --no-window` 启动。
 5. 在独立命令中读取 `/api/status`，核对各网关状态，带鉴权读取 `/v1/models` 并验证实际改动端点。不要用目录读取代替付费生成验证。未授权的付费调用、发布和账号变更不执行。
 6. 交付时说明变更、运行命令、通过数、跳过项、在线验证和剩余风险。未跑的检查如实列出。

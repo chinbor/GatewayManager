@@ -4,7 +4,7 @@
 
 ## 在 Windows 上准备环境
 
-在自己的 Fork 中创建功能分支。下列命令从仓库根目录运行，使用 Python 3.12 和 Node.js 20 或 22。前端无需安装 npm 包。只跑离线检查时可跳过桌面依赖。
+在自己的 Fork 中创建功能分支。`main` 受保护：禁止直接推送和强制推送，合并前必须开 Pull Request 并通过全部 CI。当前仓库由单人维护，审查人数为 0，作者可以在 CI 通过后自行合并；GitHub 仍不允许给自己的 PR 点批准。有第二位维护者后，再把审查人数改回至少 1 人。下列命令从仓库根目录运行，使用 Python 3.12 和 Node.js 20 或 22。前端无需安装 npm 包。只跑离线检查时可跳过桌面依赖。
 
 ```powershell
 git switch -c fix/short-description
@@ -84,7 +84,7 @@ python scripts/check.py --e2e
 推荐使用 Conventional Commits 前缀：`feat`（新功能）、`fix`（修复）、`refactor`（重构）、`perf`（性能）、`docs`（文档）、`test`（测试）、`ci`（流水线）、`chore`（杂项），格式如 `fix(v1): 修复视频参数归一化`。
 
 - **`CHANGELOG.md` 人工按里程碑维护**：不在 `main` 上挂载自动回写 bot，避免污染提交历史和引发推送冲突。
-- **GitHub Release 说明自动生成**：打 `v*` tag 发版时由 `.github/workflows/release-windows.yml`（`generate_release_notes: true` + `.github/release.yml`）在远端 Release 页生成中文分类说明。若直接 `push` 到 `main`（无 PR 标签），提交会归入「其他变更」；重要版本建议顺手补全 `CHANGELOG.md` 摘要。
+- **GitHub Release 说明自动生成**：打 `v*` tag 发版时由 `.github/workflows/release-windows.yml`（`generate_release_notes: true` + `.github/release.yml`）在远端 Release 页生成中文分类说明。合并进 `main` 的提交都应来自带标签的 Pull Request；重要版本建议顺手补全 `CHANGELOG.md` 摘要。
 
 ### 常见踩坑与硬性约束
 
@@ -97,7 +97,7 @@ python scripts/check.py --e2e
 
 - 功能改动补充单元和端到端用例。使用临时数据库和虚拟凭据，显式关闭 SQLite 连接。本地请求直连 `127.0.0.1` 并禁用系统代理。
 - 修改服务、路由别名、Colab 或 MCP 清单后执行 `python scripts/generate_inventory.py`，检查 [生成结果](docs/inventory.md)。
-- 本地跑通 `python scripts/check.py --e2e`（涉及 CLI 中文输出时可加 `$env:PYTHONIOENCODING='cp1252'` 自检）；推送后确认 GitHub Actions `CI` 全部 3 个 Job 通过。
+- 本地跑通 `python scripts/check.py --e2e`（涉及 CLI 中文输出时可加 `$env:PYTHONIOENCODING='cp1252'` 自检）；推送功能分支并开 PR 后，确认 GitHub Actions `CI` 全部 3 个 Job 通过，再自行合并。
 - 服务代码变动后确认没有活动任务，重启目标服务，验证 `/api/status`、鉴权后的 `/v1/models` 和改动路径。记录真实验证范围，标明未验证的外部依赖。
 - 检查 `git status --short` 和 `git diff --cached`。不要提交本机配置、账号、数据库、Cookie、令牌、日志、个人路径、浏览器资料或生成产物。
 - PR 写清问题、复现步骤、方案、兼容性、测试结果与回退方法。界面截图先脱敏。
