@@ -178,13 +178,13 @@ class DailyRadarTests(unittest.TestCase):
         ]
 
         def fake_gh_get(path, token=""):
-            if path.endswith("&page=1"):
+            if "/issues?" in path and path.endswith("&page=1"):
                 return page1
-            if path.endswith("&page=2"):
+            if "/issues?" in path and path.endswith("&page=2"):
                 return page2
-            if "/issues/1/comments" in path:
+            if "/issues/comments" in path:
                 return [
-                    {"user": {"login": "charlie"}, "created_at": "2026-12-22T07:00:00Z", "body": "复现日志：HTTP 502"}
+                    {"issue_url": "o/r/issues/1", "user": {"login": "charlie"}, "created_at": "2026-12-22T07:00:00Z", "body": "复现日志：HTTP 502"}
                 ]
             return []
 
@@ -204,11 +204,11 @@ class DailyRadarTests(unittest.TestCase):
         self.assertNotIn("暂无开放中的用户 Issue", report)
         entries = [{"number": 1, "labels": [{"name": "radar/daily"}]},
                    {"number": 2, "comments": 1, "updated_at": now.isoformat()}]
-        with mock.patch.object(daily_radar, "_gh_api_get", side_effect=[entries, TimeoutError()]):
+        with mock.patch.object(daily_radar, "_gh_api_get", side_effect=[entries, [], TimeoutError(), []]):
             snapshot["self"] = daily_radar.collect_self_issues(
                 "o/r", "radar/daily", since=now - dt.timedelta(hours=1))
         self.assertEqual([i["number"] for i in snapshot["self"]["issues"]], [2])
-        self.assertIn("请单独核对 #2", daily_radar.render_markdown_report(snapshot))
+        self.assertIn("issues/comments: TimeoutError", daily_radar.render_markdown_report(snapshot))
 
     def test_render_markdown_respects_github_issue_size_limit(self):
         big_commits = [

@@ -41,7 +41,7 @@ jobs:
         run: python scripts/check.py
 
       - name: Run non-browser E2E tests
-        run: python -m unittest tests.e2e.e2e_task_service tests.e2e.e2e_launchers tests.e2e.e2e_layout -v
+        run: python -m unittest tests.e2e.e2e_task_service tests.e2e.e2e_launchers tests.e2e.e2e_layout tests.e2e.e2e_radar -v
 
   ui-e2e:
     name: UI E2E (Playwright + Edge, Windows)
