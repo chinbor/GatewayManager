@@ -198,7 +198,8 @@ def collect_upstream_repo(
         try:
             cmp_data = _gh_api_get(f"/repos/{repo}/compare/{synced_sha}...{branch}", token=token)
             if isinstance(cmp_data, dict) and "commits" in cmp_data:
-                used_compare = True
+                if cmp_data.get("status") in ("behind", "diverged"):
+                    raise ValueError("baseline is not an ancestor")
                 raw_commits = list(cmp_data.get("commits") or [])
                 ahead_by = int(cmp_data.get("ahead_by") or len(raw_commits))
                 result["ahead_by"] = ahead_by
@@ -213,6 +214,9 @@ def collect_upstream_repo(
                 base_meta = base_commit.get("commit") or {}
                 base_ts = str(((base_meta.get("committer") or {}).get("date")) or ((base_meta.get("author") or {}).get("date")) or "")
                 base_commit_dt = _parse_iso(base_ts)
+                used_compare = True
+            else:
+                raise ValueError("invalid compare response")
         except Exception as exc:
             result["mode"] = "since_fallback"
             result["error"] = f"compare({synced_sha}...{branch}) failed, fallback to time window: {exc}"
@@ -225,12 +229,14 @@ def collect_upstream_repo(
                 result["commits"] = [_parse_commit(c) for c in commits]
                 result["ahead_by"] = len(result["commits"])
         except Exception as exc:
-            result["error"] = f"commits fetch failed: {exc}"
+            result["error"] = (result["error"] + f" commits fetch failed: {exc}").strip()
 
     release_cutoff = base_commit_dt if base_commit_dt is not None else since
     try:
         rels = _gh_api_get(f"/repos/{repo}/releases?per_page=5", token=token)
-        if isinstance(rels, list) and rels:
+        if not isinstance(rels, list):
+            raise ValueError("invalid releases response")
+        if rels:
             top = rels[0]
             result["latest_release"] = {
                 "tag": str(top.get("tag_name") or ""),
@@ -247,79 +253,70 @@ def collect_upstream_repo(
                         "url": str(r.get("html_url") or ""),
                         "published_at": str(r.get("published_at") or r.get("created_at") or ""),
                     })
-    except Exception:
-        pass
+    except Exception as exc:
+        result["error"] = (result["error"] + f" releases fetch failed: {exc}").strip()
     return result
 
 
-def collect_self_issues(
-    repo: str,
-    board_label: str,
-    since: dt.datetime,
-    token: str = "",
-    max_pages: int = 10,
-    max_comment_issues: int = 15,
-) -> dict[str, Any]:
-    out: dict[str, Any] = {"repo": repo, "issues": [], "prs": [], "error": ""}
+def collect_self_issues(repo: str, board_label: str, since: dt.datetime, token: str = "",
+                        max_pages: int = 10) -> dict[str, Any]:
+    """独立读取 PR，按仓库分页拉取讨论与代码行评论，保留部分成功结果。"""
+    out = {"repo": repo, "issues": [], "prs": [], "error": "", "errors": {}}
     if not repo:
+        out["error"] = "missing self_repo"
         return out
-    since_iso = since.strftime("%Y-%m-%dT%H:%M:%SZ")
-    comment_fetched = 0
-    try:
-        for page in range(1, max_pages + 1):
-            items = _gh_api_get(
-                f"/repos/{repo}/issues?state=open&sort=updated&direction=desc&per_page=100&page={page}",
-                token=token,
-            )
-            if not isinstance(items, list) or not items:
-                break
-            for it in items:
-                labels = [str(lb.get("name") or "") for lb in (it.get("labels") or []) if isinstance(lb, dict)]
-                if board_label and board_label in labels:
-                    continue
-                updated_at = str(it.get("updated_at") or "")
-                created_at = str(it.get("created_at") or "")
-                upd_dt = _parse_iso(updated_at)
-                is_recent = bool(upd_dt and upd_dt >= since)
-                comments_count = int(it.get("comments") or 0)
-                latest_comments: list[dict[str, str]] = []
-                if is_recent and comments_count > 0 and comment_fetched < max_comment_issues:
-                    num = it.get("number")
-                    if num is not None:
-                        comment_fetched += 1
-                        try:
-                            cq = urllib.parse.urlencode({"since": since_iso, "per_page": 20})
-                            cmts = _gh_api_get(f"/repos/{repo}/issues/{num}/comments?{cq}", token=token)
-                            if isinstance(cmts, list):
-                                for cm in cmts[-2:]:
-                                    latest_comments.append({
-                                        "author": str(((cm.get("user") or {}).get("login")) or ""),
-                                        "created_at": str(cm.get("created_at") or ""),
-                                        "body_preview": re.sub(r"\s+", " ", str(cm.get("body") or "")).strip()[:180],
-                                    })
-                        except Exception:
-                            out.setdefault("comment_errors", []).append(num)
-                entry = {
-                    "number": it.get("number"),
-                    "title": str(it.get("title") or "").strip(),
-                    "url": str(it.get("html_url") or ""),
-                    "author": str(((it.get("user") or {}).get("login")) or ""),
-                    "labels": labels,
-                    "comments": comments_count,
-                    "latest_comments": latest_comments,
-                    "created_at": created_at,
-                    "updated_at": updated_at,
-                    "recent": is_recent,
-                    "body_preview": re.sub(r"\s+", " ", str(it.get("body") or "")).strip()[:200],
-                }
-                if "pull_request" in it:
-                    out["prs"].append(entry)
-                else:
-                    out["issues"].append(entry)
-            if len(items) < 100:
-                break
-    except Exception as exc:
-        out["error"] = f"issues fetch failed: {exc}"
+    entries = {}
+    excluded = set()
+
+    def pages(endpoint, params):
+        try:
+            for page in range(1, max_pages + 1):
+                query = urllib.parse.urlencode({**params, "per_page": 100, "page": page})
+                rows = _gh_api_get(f"/repos/{repo}/{endpoint}?{query}", token=token)
+                if not isinstance(rows, list):
+                    raise ValueError("invalid response")
+                yield from rows
+                if len(rows) < 100:
+                    return
+            out["errors"][endpoint] = "page limit reached"
+        except Exception as exc:
+            out["errors"][endpoint] = f"{type(exc).__name__}: {exc}"
+
+    for endpoint in ("issues", "pulls"):
+        for item in pages(endpoint, {"state": "open", "sort": "updated", "direction": "desc"}):
+            number = item["number"]
+            labels = [x["name"] for x in item.get("labels", []) if isinstance(x, dict)]
+            if board_label in labels:
+                excluded.add(number)
+                entries.pop(number, None)
+            if number in excluded:
+                continue
+            updated = _parse_iso(item.get("updated_at") or "")
+            previous = entries.get(number, {})
+            entries[number] = {
+                "kind": "prs" if endpoint == "pulls" or "pull_request" in item else "issues",
+                "number": number, "labels": labels, "title": item.get("title", ""),
+                "url": item.get("html_url", ""), "author": (item.get("user") or {}).get("login", ""),
+                "created_at": item.get("created_at"), "updated_at": item.get("updated_at"),
+                "recent": bool(updated and updated >= since),
+                "comments": item.get("comments", previous.get("comments")),
+                "latest_comments": [],
+                "body_preview": " ".join((item.get("body") or "").split())[:200],
+            }
+    for endpoint, field in (("issues/comments", "issue_url"), ("pulls/comments", "pull_request_url")):
+        for cm in pages(endpoint, {"since": since.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                   "sort": "updated", "direction": "desc"}):
+            number = cm.get(field, "").rsplit("/", 1)[-1]
+            if number.isdigit() and int(number) in entries:
+                entries[int(number)]["latest_comments"].append({
+                    "kind": endpoint, "author": (cm.get("user") or {}).get("login", ""),
+                    "created_at": cm.get("created_at"), "updated_at": cm.get("updated_at"),
+                    "body_preview": " ".join((cm.get("body") or "").split())[:180],
+                })
+    for entry in entries.values():
+        entry["latest_comments"].sort(key=lambda c: c["updated_at"] or c["created_at"] or "")
+        out[entry.pop("kind")].append(entry)
+    out["error"] = " | ".join(f"{key}: {value}" for key, value in out["errors"].items())
     return out
 
 
@@ -380,6 +377,8 @@ def collect_social_feed(feed: dict[str, Any], since: dt.datetime) -> dict[str, A
         "error": "",
     }
     url = str(feed.get("url") or "").strip()
+    if out["enabled"] and not url:
+        out["error"] = "missing feed URL"
     if not out["enabled"] or not url:
         return out
     keywords = list(feed.get("keywords") or [])
@@ -387,7 +386,9 @@ def collect_social_feed(feed: dict[str, Any], since: dt.datetime) -> dict[str, A
         raw = _http_get(url, timeout=20.0)
         if out["type"] == "json_feed":
             data = json.loads(raw.decode("utf-8", "replace"))
-            raw_items = data.get("items") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+            raw_items = data.get("items") if isinstance(data, dict) else data
+            if not isinstance(raw_items, list):
+                raise ValueError("missing feed items")
             kw_low = [k.strip().lower() for k in keywords if k and k.strip()]
             for it in raw_items or []:
                 if not isinstance(it, dict):
@@ -445,6 +446,8 @@ def render_markdown_report(snapshot: dict[str, Any]) -> str:
         high_signal_commits += hs
         base_tag = f" · 基线 `{synced}...{up.get('branch', 'main')}`" if synced else ""
         badge = f"🔴 高信号 {hs} / 未同步 {ahead_by} 提交" if hs else (f"🟢 未同步 {ahead_by} 提交" if ahead_by else "✅ 与 main 同步")
+        if up.get("error") or up.get("mode") in ("since", "since_fallback"):
+            badge = "⚠️ 数据不完整"
         lines.append(f"### {up['name']} (`{up['repo']}`{base_tag}) — {badge}")
         if up.get("error"):
             lines.append(f"- ⚠️ 抓取异常：`{up['error']}`")
@@ -470,9 +473,6 @@ def render_markdown_report(snapshot: dict[str, Any]) -> str:
     self_data = snapshot.get("self") or {}
     if self_data.get("error"):
         lines.append(f"- ⚠️ 抓取异常：`{self_data['error']}`")
-    if self_data.get("comment_errors"):
-        missed = "、".join(f"#{num}" for num in self_data["comment_errors"])
-        lines.append(f"- ⚠️ 以下条目的近期评论未能采集，请单独核对 {missed}")
     issues = self_data.get("issues") or []
     prs = self_data.get("prs") or []
     if not issues and not self_data.get("error"):
@@ -493,6 +493,8 @@ def render_markdown_report(snapshot: dict[str, Any]) -> str:
         lines.append("**开放中的 Pull Requests：**")
         for pr in prs[:15]:
             lines.append(f"- [#{pr['number']} {pr['title']}]({pr['url']})（@{pr['author']}）")
+            for cm in pr.get("latest_comments", [])[-2:]:
+                lines.append(f"  - 💬 {cm['body_preview']}")
         if len(prs) > 15:
             lines.append(f"- ... 其余 {len(prs) - 15} 个 Open PR 见下方 JSON 快照与 Actions Artifact")
 
@@ -596,10 +598,10 @@ def render_markdown_report(snapshot: dict[str, Any]) -> str:
     if len(full_md) <= MAX_ISSUE_BODY_CHARS:
         return full_md
 
-    # 第 3 级兜底：硬截断 JSON 块，保证永不超限
-    budget = max(1000, MAX_ISSUE_BODY_CHARS - len(header_md) - len(footer_md) - 120)
-    safe_json = trimmed_json[:budget] + "\n... (truncated; see radar-snapshot.json artifact)"
-    return f"{header_md}\n{safe_json}{footer_md}"
+    # 超大看板仍保留合法 JSON，禁止截断到字符串中间。
+    notice = json.dumps({"json_truncated": True, "generated_at": now_str})
+    tail = f"\n请下载 radar-snapshot.json Artifact。\n```json\n{notice}{footer_md}"
+    return header_md.split("<details>")[0][:MAX_ISSUE_BODY_CHARS - len(tail)] + tail
 
 
 def upsert_board_issue(repo: str, title: str, label: str, body: str, token: str) -> str:
@@ -675,7 +677,9 @@ def mark_repo_synced(config_path: str, repo_id: str, new_sha: str) -> tuple[str,
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="GatewayManager 每日多源巡检雷达")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    parser = argparse.ArgumentParser(description="PrismGate 每日多源巡检雷达")
     parser.add_argument("--config", default="config/radar-sources.json", help="信号源配置文件路径")
     parser.add_argument("--hours", type=int, default=None, help="覆盖回溯小时数")
     parser.add_argument("--out-md", default="", help="输出 Markdown 文件路径")
