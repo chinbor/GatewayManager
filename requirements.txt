@@ -1,5 +1,5 @@
 # 可选桌面端与系统托盘依赖（核心 HTTP 聚合服务与 MCP Server 仅依赖 Python 标准库）
-pywebview>=5.0
+pywebview>=6.2.1
 pystray>=0.19
 Pillow>=10.0
 bcrypt>=4.2.1
