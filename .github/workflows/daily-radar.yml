@@ -69,7 +69,7 @@ jobs:
             echo "T3_RADAR_WEBHOOK_URL not configured, skipping."
             exit 0
           fi
-          curl -fsSL -X POST "$WEBHOOK_URL" \
+          curl -fsSL --retry 5 --retry-connrefused --retry-max-time 180 --connect-timeout 10 --max-time 25 --output /dev/null -X POST "$WEBHOOK_URL" \
             -H "Content-Type: application/json" \
             -d "{\"event\":\"daily_radar\",\"status\":\"${RADAR_STATUS}\",\"repo\":\"${{ github.repository }}\",\"run_id\":\"${{ github.run_id }}\",\"triggered_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
           echo "Webhook delivered successfully (status=${RADAR_STATUS})."
