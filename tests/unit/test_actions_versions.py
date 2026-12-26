@@ -17,4 +17,6 @@ class ActionsVersions(unittest.TestCase):
                     self.assertEqual(set(re.findall(r"uses:\s*" + re.escape(action) + r"@(\S+)", body)), {expected})
             if name == "release-windows":
                 self.assertIn("if: startsWith(github.ref, 'refs/tags/v')", body)
+                self.assertIn('go-version: "1.27.x"', body)
+                self.assertIn("tests.e2e.windows_archive $zipName --first-boot", body)
                 self.assertLess(body.index("tests.e2e.windows_archive"), body.index("uses: actions/upload-artifact"))

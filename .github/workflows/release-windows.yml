@@ -33,7 +33,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version: "1.26.x"
+          go-version: "1.27.x"
           cache: false
 
       - name: Set up Node.js 24
@@ -214,7 +214,7 @@ jobs:
 
           $zipName = "PrismGate-$ver-windows-amd64.zip"
           Compress-Archive -Path "$stage/*" -DestinationPath $zipName -Force
-          python -m tests.e2e.windows_archive $zipName
+          python -m tests.e2e.windows_archive $zipName --first-boot
           if ($LASTEXITCODE) { throw 'Windows archive validation failed' }
           python -m tests.integration.grok_package_check $zipName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
